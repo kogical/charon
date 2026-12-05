@@ -11,8 +11,8 @@ just play 2551991523             # same, in a window rendered with wgpu (until t
 just play 2551991523 15 --screenshot frame.png   # save the presented frame every ~2 s
 ```
 
-`charon run --place <id> [--window] [--screenshot PATH] [--seconds N] [--client-version version-...] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
-Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
+`charon run --place <id> [--window] [--screenshot PATH] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
+Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
 
