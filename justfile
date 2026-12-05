@@ -4,6 +4,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 import 'scripts/just/rust.just'
 import 'scripts/just/browser.just'
 import 'scripts/just/webclient.just'
+import 'scripts/just/secrets.just'
 import 'scripts/just/engine.just'
 
 # List available recipes
