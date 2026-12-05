@@ -113,6 +113,7 @@ pub fn register_all(linker: &mut Linker<Ctx>, module: &Module) -> wasmtime::Resu
     crate::input::register(&mut r)?;
     crate::text_input::register(&mut r)?;
     crate::platform::register(&mut r)?;
+    crate::websocket::register(&mut r)?;
     crate::webtransport::register(&mut r)?;
 
     let mut stubs = 0;

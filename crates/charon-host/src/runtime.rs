@@ -304,6 +304,8 @@ pub struct Runtime {
     pub text_input: crate::text_input::TextInput,
     /// Native audio output (`audio.rs`).
     pub audio: crate::audio::Audio,
+    /// Emscripten WebSockets (`websocket.rs`).
+    pub websockets: crate::websocket::WebSockets,
 }
 
 impl fmt::Debug for Runtime {
@@ -351,6 +353,7 @@ impl Runtime {
             input: crate::input::Input::default(),
             text_input: crate::text_input::TextInput::default(),
             audio: crate::audio::Audio::default(),
+            websockets: crate::websocket::WebSockets::default(),
         }
     }
 
