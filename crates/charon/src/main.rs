@@ -1,7 +1,8 @@
 //! charon: run the web client natively.
 
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
@@ -20,15 +21,124 @@ enum Command {
         /// Path to the index file.
         path: PathBuf,
     },
+    /// Boot the engine and join an experience.
+    Run {
+        /// Place id to join.
+        #[arg(long)]
+        place: Option<u64>,
+        /// Stop after this many seconds (default: run until the engine exits).
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Client version (`version-...`); defaults to the current production build.
+        #[arg(long)]
+        client_version: Option<String>,
+        /// Cache directory.
+        #[arg(long, default_value = ".cache")]
+        cache: PathBuf,
+        /// File holding the `.ROBLOSECURITY` cookie.
+        #[arg(long, default_value = ".secrets/roblosecurity")]
+        cookie_file: PathBuf,
+        /// Only compile and instantiate the engine, then exit (rung 1).
+        #[arg(long)]
+        instantiate_only: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stdout)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("info,cranelift=warn,wasmtime=warn")
+            }),
+        )
         .init();
 
     match Cli::parse().command {
         Command::Fsindex { path } => fsindex(&path),
+        Command::Run {
+            place,
+            seconds,
+            client_version,
+            cache,
+            cookie_file,
+            instantiate_only,
+        } => {
+            let opts = charon_host::LaunchOptions {
+                place_id: place,
+                cache_dir: cache,
+                version: client_version,
+                run_for: seconds.map(Duration::from_secs_f64),
+                gpu: false,
+            };
+            run(&opts, &cookie_file, instantiate_only)
+        }
+    }
+}
+
+/// Read the login cookie. Its value is never logged or put in errors.
+fn read_cookie(path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        _ => {
+            tracing::warn!("no login cookie at {}; running signed out", path.display());
+            None
+        }
+    }
+}
+
+fn run(
+    opts: &charon_host::LaunchOptions,
+    cookie_file: &Path,
+    instantiate_only: bool,
+) -> anyhow::Result<()> {
+    // The main thread is reserved for the window event loop, so tokio is built by hand and the
+    // engine's main thread is a dedicated OS thread.
+    let tokio = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("charon-io")
+        .build()?;
+    let net = charon_host::net::Net::new(tokio.handle().clone(), read_cookie(cookie_file))?;
+    let config = tokio.block_on(charon_host::prepare(&net, opts))?;
+    let rt = charon_host::load(config, net)?;
+    if instantiate_only {
+        let t = std::time::Instant::now();
+        let store =
+            charon_host::runtime::instantiate(&rt, rt.main_queue.clone(), true, "main".into())?;
+        tracing::info!(
+            "instantiated in {:?}; {} globals exported",
+            t.elapsed(),
+            store.data().ex()?.globals.len()
+        );
+        return Ok(());
+    }
+    let engine_rt = Arc::clone(&rt);
+    let main = std::thread::Builder::new()
+        .name("wasm-main".into())
+        .stack_size(charon_host::runtime::THREAD_STACK)
+        .spawn(move || charon_host::run_main_thread(&engine_rt))
+        .context("spawning engine main thread")?;
+    let result = main
+        .join()
+        .map_err(|_| anyhow::anyhow!("engine main thread panicked"))?;
+    tracing::info!("{}", charon_host::import_report(&rt));
+    match result {
+        Ok(()) => {
+            tracing::info!(
+                "engine stopped cleanly after {:.1}s",
+                rt.started.elapsed().as_secs_f64()
+            );
+            // Engine pthreads are blocked inside wasm; don't wait for them.
+            std::process::exit(0);
+        }
+        Err(e) => {
+            tracing::error!(
+                "engine failed after {:.1}s: {e:?}",
+                rt.started.elapsed().as_secs_f64()
+            );
+            std::process::exit(1);
+        }
     }
 }
 
@@ -36,12 +146,11 @@ fn fsindex(path: &std::path::Path) -> anyhow::Result<()> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let entries = charon_webclient::parse_fsindex(&data)?;
     let total: u64 = entries.iter().map(|e| e.size).sum();
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{} assets, {total} bytes", entries.len())?;
+    tracing::info!("{} assets, {total} bytes", entries.len());
     let mut largest: Vec<_> = entries.iter().collect();
     largest.sort_by_key(|e| std::cmp::Reverse(e.size));
     for e in largest.iter().take(10) {
-        writeln!(out, "{:>12}  {}", e.size, e.path)?;
+        tracing::info!("{:>12}  {}", e.size, e.path);
     }
     Ok(())
 }

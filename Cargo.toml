@@ -11,9 +11,34 @@ repository = "https://github.com/kogical/charon"
 publish = false
 
 [workspace.dependencies]
+charon-host = { path = "crates/charon-host" }
 charon-webclient = { path = "crates/charon-webclient" }
 
 anyhow = "1.0.105"
+getrandom = "0.3"
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls",
+    "http2",
+    "gzip",
+    "brotli",
+    "json",
+] }
+serde_json = "1"
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
+wasmtime = { version = "51.0.1", default-features = false, features = [
+    "addr2line",
+    "anyhow",
+    "async",
+    "backtrace",
+    "cranelift",
+    "demangle",
+    "gc",
+    "gc-drc",
+    "parallel-compilation",
+    "runtime",
+    "std",
+    "threads",
+] }
 clap = { version = "4.6.10", features = ["derive"] }
 thiserror = "2.0.21"
 tracing = "0.1"
