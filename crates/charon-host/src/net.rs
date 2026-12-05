@@ -100,6 +100,17 @@ impl Net {
         &self.handle
     }
 
+    /// `.ROBLOSECURITY=<val>` header value if `url` is a `*.roblox.com` host and a cookie is set.
+    #[must_use]
+    pub(crate) fn cookie_header_for(&self, url: &str) -> Option<String> {
+        if !is_roblox_host(url) {
+            return None;
+        }
+        self.cookie
+            .as_deref()
+            .map(|c| format!(".ROBLOSECURITY={c}"))
+    }
+
     /// Perform `req` on tokio.
     pub async fn fetch(&self, req: Request) -> wasmtime::Result<Response> {
         let method =

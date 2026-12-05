@@ -25,6 +25,7 @@ Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch deta
 | 5. In game | Done: WebTransport to the game server (`webtransport.rs`); the replicator joins and the world, the place's UI and the live player list render |
 | 6. Input | Done: keyboard, mouse, wheel, focus, pointer lock (`input.rs`) and text-input overlay + IME (`text_input.rs`, `gpu/overlay.rs`). Clicking PLAY spawns the avatar; typing into in-game text boxes works. No touch or gamepad yet |
 | 7. Audio | Done: FMOD AudioWorklet fastpath on `cpal` (`audio.rs`), reading the shared planar double buffer with the `atomic_notify` futex handshake |
+| 8. WebSocket | Done: `emscripten_websocket_*` on `tokio-tungstenite` over rustls (`websocket.rs`); SignalR (`realtime-signalr.roblox.com/userhub`) connects and stays up |
 
 ## Threads
 
@@ -125,6 +126,10 @@ The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport
 - Because there is no browser autoplay gate natively, we call the `resume_audio()` embind function once FMOD registers its fastpath buffer.
 - A small `audio-ctl` thread owns the `cpal::Stream`. On the realtime audio callback, each time a half-buffer starts (`frame_pos == 0`) it writes `(buffer_flag ^ 1) + 1` (`1` = fill half 0, `2` = fill half 1) to `sync_offset` and wakes FMOD's mixer thread with `SharedMemory::atomic_notify`, then interleaves samples from `buffer_flag` into the output buffer. No allocations, locks or wasm calls happen on the audio thread.
 
+## WebSocket
+
+`websocket.rs` implements the `emscripten_websocket_*` imports on [`tokio-tungstenite`](https://docs.rs/tokio-tungstenite) over rustls (`rustls-tls-native-roots`). Each socket runs on a tokio task and posts `onopen`, `onmessage`, `onerror` and `onclose` callbacks to `rt.main_queue`, using one reusable 520-byte `EmscriptenWebSocket*Event` struct. The `.ROBLOSECURITY` cookie is attached only to `*.roblox.com` URLs (via `Net::cookie_header_for`) and query strings are stripped from logs.
+
 ## Not implemented (no-ops by design)
 
-Touch, gamepad, WebGL, telemetry, crash reporting. WebSocket is also unimplemented: `emscripten_websocket_new` returns -1, so SignalR (`realtime-signalr.roblox.com`, friend/notification events) keeps retrying. The game itself doesn't need it.
+Touch, gamepad, WebGL, telemetry, crash reporting.

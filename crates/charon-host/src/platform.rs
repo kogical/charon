@@ -150,10 +150,6 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         |_c, _t: u32, _s: i32| { Ok(()) }
     );
 
-    // Networking we don't provide yet (WebTransport lives in `webtransport.rs`).
-    imp!(r, "emscripten_websocket_new", |_c, _a: u32| -> i32 {
-        Ok(-1)
-    });
     imp!(r, "getWebGpuTimestampInterval", |_c| -> i32 { Ok(4) });
     Ok(())
 }

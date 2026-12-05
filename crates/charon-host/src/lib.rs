@@ -49,6 +49,7 @@ mod stats;
 mod sys;
 pub mod text_input;
 mod threads;
+mod websocket;
 mod webtransport;
 
 use std::sync::Arc;
