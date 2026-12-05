@@ -7,6 +7,7 @@
 
 mod enums;
 mod imports;
+mod overlay;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ pub struct Gpu {
     pub preferred_format: wgpu::TextureFormat,
     /// Last configuration the engine gave the surface, to reconfigure after `Outdated`.
     surface_config: Mutex<Option<wgpu::SurfaceConfiguration>>,
+    /// Lazily-created focused text-box overlay renderer.
+    text_overlay: Mutex<Option<overlay::TextOverlay>>,
 }
 
 /// Features `WasmPlayer.js` requests when the adapter has them.
@@ -113,6 +116,7 @@ impl Gpu {
             surface,
             preferred_format,
             surface_config: Mutex::new(None),
+            text_overlay: Mutex::new(None),
         })
     }
 }

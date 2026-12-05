@@ -1536,9 +1536,14 @@ fn surface_configure(c: &mut C<'_>, _surface: u32, cfg: u32) -> R<()> {
         (w, h) = crate::platform::canvas_size();
     }
     let alpha = e::composite_alpha_mode(mem.u32(cfg + 40)?);
+    let mut usage = wgpu::TextureUsages::from_bits_truncate(mem.u32(cfg + 16)?)
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::RENDER_ATTACHMENT;
+    if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+        usage |= wgpu::TextureUsages::COPY_SRC;
+    }
     let config = wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::from_bits_truncate(mem.u32(cfg + 16)?)
-            | wgpu::TextureUsages::COPY_DST,
+        usage,
         format: format(mem.u32(cfg + 8)?)?,
         width: w.max(1),
         height: h.max(1),
@@ -1601,17 +1606,35 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
         depth_or_array_layers: 1,
     };
     enc.copy_texture_to_texture(src.as_image_copy(), frame.texture.as_image_copy(), size);
+    if let Some(snap) = rt.text_input.overlay_snapshot() {
+        let mut guard = crate::runtime::Runtime::lock(&gpu.text_overlay);
+        let fmt = frame.texture.format();
+        let overlay = match guard.as_mut() {
+            Some(o) if o.format() == fmt => o,
+            _ => guard.insert(super::overlay::TextOverlay::new(&gpu.device, fmt)),
+        };
+        overlay.draw(&gpu.device, &gpu.queue, &mut enc, &frame.texture, &snap);
+    }
     gpu.queue.submit([enc.finish()]);
-    gpu.queue.present(frame);
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
     if let Some(path) = rt.gpu.screenshot_path()
         && (n == 30 || (n > 0 && n.is_multiple_of(120)))
     {
-        match super::capture(gpu, &src, path) {
+        let cap_tex = if frame
+            .texture
+            .usage()
+            .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            &frame.texture
+        } else {
+            &src
+        };
+        match super::capture(gpu, cap_tex, path) {
             Ok(()) => tracing::debug!("[WebGPU] frame {n} saved to {}", path.display()),
             Err(e) => tracing::warn!("[WebGPU] screenshot failed: {e:#}"),
         }
     }
+    gpu.queue.present(frame);
     if n == 0 {
         tracing::info!(
             "[WebGPU] first frame presented ({}x{})",

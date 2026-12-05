@@ -15,6 +15,7 @@ charon-host = { path = "crates/charon-host" }
 charon-webclient = { path = "crates/charon-webclient" }
 
 anyhow = "1.0.105"
+ab_glyph = "0.2.32"
 base64 = "0.22.1"
 getrandom = "0.3"
 reqwest = { version = "0.13", default-features = false, features = [

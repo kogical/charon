@@ -1,0 +1,667 @@
+//! Hidden text-input overlay (`#input-textarea` / `#input-input`): the `*_text_input`,
+//! `sync_text_and_pos`, `copy_pending_text` and `update_text_box_rect` imports.
+//!
+//! The engine renders text boxes itself and only delegates editing state and IME to a hidden
+//! browser `<input>` / `<textarea>`. When the text changes we store the UTF-8 bytes in
+//! `pending_bytes` and call the `on_virtual_text_changed(len, sel_start, sel_end)` wasm export;
+//! the engine immediately reads those bytes back through `copy_pending_text(dst)`. Pressing Enter
+//! on a single-line input calls `on_return_pressed()`.
+
+use std::sync::Mutex;
+
+use wasmtime::{Store, Val};
+
+use crate::imp;
+use crate::imports::Reg;
+use crate::input::{Key, Modifiers};
+use crate::runtime::{Ctx, Runtime, handle_call};
+
+/// Commands from the engine to the window's IME.
+#[derive(Debug, Clone, Copy)]
+pub enum ImeCommand {
+    /// Enable or disable IME (`focus_text_input` / `blur_text_input` / `reset_current_text_input`).
+    Allowed(bool),
+    /// Text box rectangle in canvas pixels (`update_text_box_rect`).
+    CursorArea { x: f32, y: f32, w: f32, h: f32 },
+}
+
+/// Snapshot of the active text-box overlay for wgpu compositing.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OverlaySnapshot {
+    pub value: String,
+    pub sel_start: usize,
+    pub sel_end: usize,
+    pub rect: [f32; 4],
+    pub color: [f32; 4],
+    pub font_size: f32,
+    pub h_align: String,
+    pub v_align: String,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug)]
+struct State {
+    /// Whether a text input is currently selected (`d.currentInput != null`).
+    active: bool,
+    /// Whether the active input is focused.
+    focused: bool,
+    /// Whether the active input is multiline (`d.currentInputMultiline`).
+    multiline: bool,
+    /// Whether the engine hid its own text and expects the overlay (`set_text_box_overlay`).
+    overlay: bool,
+    /// Text box rect in canvas pixels (`[x, y, w, h]`).
+    rect: [f32; 4],
+    /// Text color RGBA (`0.0..=1.0`).
+    color: [f32; 4],
+    /// Font size in pixels (`setup_font`).
+    font_size: f32,
+    h_align: String,
+    v_align: String,
+    /// Current UTF-8 value (`d.currentInput.value`).
+    value: String,
+    /// Selection start as a UTF-8 byte offset into `value`.
+    sel_start: usize,
+    /// Selection end as a UTF-8 byte offset into `value` (`>= sel_start`).
+    sel_end: usize,
+    /// Active IME preedit byte range inside `value`, if any.
+    preedit: Option<(usize, usize)>,
+    /// UTF-8 bytes awaiting `copy_pending_text` (`d.pendingBytes`).
+    pending_bytes: Vec<u8>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            active: false,
+            focused: false,
+            multiline: false,
+            overlay: false,
+            rect: [0.0; 4],
+            color: [1.0, 1.0, 1.0, 1.0],
+            font_size: 16.0,
+            h_align: "left".to_owned(),
+            v_align: "center".to_owned(),
+            value: String::new(),
+            sel_start: 0,
+            sel_end: 0,
+            preedit: None,
+            pending_bytes: Vec::new(),
+        }
+    }
+}
+
+type ImeHook = Box<dyn Fn(ImeCommand) + Send + Sync>;
+
+/// Text-input state shared by the window and the engine.
+#[derive(Default)]
+pub struct TextInput {
+    state: Mutex<State>,
+    ime_hook: Mutex<Option<ImeHook>>,
+}
+
+impl std::fmt::Debug for TextInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextInput").finish_non_exhaustive()
+    }
+}
+
+impl TextInput {
+    /// Register a hook to drive the window's IME (`set_ime_allowed`, `set_ime_cursor_area`).
+    pub fn set_ime_hook(&self, hook: impl Fn(ImeCommand) + Send + Sync + 'static) {
+        *Runtime::lock(&self.ime_hook) = Some(Box::new(hook));
+    }
+
+    /// Whether a text input is currently focused.
+    pub fn is_focused(&self) -> bool {
+        let s = Runtime::lock(&self.state);
+        s.active && s.focused
+    }
+
+    /// Whether the currently focused text input accepts newlines on Enter.
+    pub fn is_multiline(&self) -> bool {
+        let s = Runtime::lock(&self.state);
+        s.active && s.multiline
+    }
+
+    /// Snapshot of the focused overlay for rendering on top of the frame, if active.
+    pub(crate) fn overlay_snapshot(&self) -> Option<OverlaySnapshot> {
+        let s = Runtime::lock(&self.state);
+        if !(s.active && s.focused && s.overlay && s.rect[2] > 1.0 && s.rect[3] > 1.0) {
+            return None;
+        }
+        Some(OverlaySnapshot {
+            value: s.value.clone(),
+            sel_start: s.sel_start,
+            sel_end: s.sel_end,
+            rect: s.rect,
+            color: s.color,
+            font_size: s.font_size,
+            h_align: s.h_align.clone(),
+            v_align: s.v_align.clone(),
+        })
+    }
+
+    fn emit_ime(&self, cmd: ImeCommand) {
+        if let Some(h) = Runtime::lock(&self.ime_hook).as_ref() {
+            h(cmd);
+        }
+    }
+
+    /// Notify the engine that Return/Enter was pressed on a single-line input.
+    pub(crate) fn on_return(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
+        call_export(store, "on_return_pressed", &[])
+    }
+
+    /// Apply a `keydown` event to the focused text input buffer and notify the engine if it changed.
+    pub(crate) fn handle_key(
+        &self,
+        store: &mut Store<Ctx>,
+        k: &Key,
+        mods: Modifiers,
+    ) -> wasmtime::Result<()> {
+        let update = {
+            let mut s = Runtime::lock(&self.state);
+            if !s.active || !s.focused {
+                return Ok(());
+            }
+            if !apply_key(&mut s, k, mods) {
+                return Ok(());
+            }
+            snapshot_pending(&mut s)
+        };
+        notify_changed(store, update)
+    }
+
+    /// Apply an IME commit string to the focused text input buffer.
+    pub(crate) fn handle_ime_commit(
+        &self,
+        store: &mut Store<Ctx>,
+        text: &str,
+    ) -> wasmtime::Result<()> {
+        let update = {
+            let mut s = Runtime::lock(&self.state);
+            if !s.active || !s.focused {
+                return Ok(());
+            }
+            clear_preedit(&mut s);
+            if text.is_empty() {
+                return Ok(());
+            }
+            insert_text(&mut s, text);
+            snapshot_pending(&mut s)
+        };
+        notify_changed(store, update)
+    }
+
+    /// Apply an IME preedit update to the focused text input buffer.
+    pub(crate) fn handle_ime_preedit(
+        &self,
+        store: &mut Store<Ctx>,
+        text: &str,
+        cursor: Option<(usize, usize)>,
+    ) -> wasmtime::Result<()> {
+        let update = {
+            let mut s = Runtime::lock(&self.state);
+            if !s.active || !s.focused {
+                return Ok(());
+            }
+            let had_preedit = s.preedit.is_some();
+            clear_preedit(&mut s);
+            if text.is_empty() {
+                if !had_preedit {
+                    return Ok(());
+                }
+            } else {
+                let start = s.sel_start;
+                insert_text(&mut s, text);
+                let end = start + text.len();
+                s.preedit = Some((start, end));
+                if let Some((cs, ce)) = cursor {
+                    let cs = snap_boundary(text, cs);
+                    let ce = snap_boundary(text, ce).max(cs);
+                    s.sel_start = start + cs;
+                    s.sel_end = start + ce;
+                }
+            }
+            snapshot_pending(&mut s)
+        };
+        notify_changed(store, update)
+    }
+}
+
+fn snapshot_pending(s: &mut State) -> (i32, i32, i32) {
+    s.pending_bytes.clear();
+    s.pending_bytes.extend_from_slice(s.value.as_bytes());
+    (
+        s.pending_bytes.len() as i32,
+        s.sel_start as i32,
+        s.sel_end as i32,
+    )
+}
+
+fn notify_changed(
+    store: &mut Store<Ctx>,
+    (len, start, end): (i32, i32, i32),
+) -> wasmtime::Result<()> {
+    call_export(
+        store,
+        "on_virtual_text_changed",
+        &[Val::I32(len), Val::I32(start), Val::I32(end)],
+    )
+}
+
+fn call_export(store: &mut Store<Ctx>, name: &str, args: &[Val]) -> wasmtime::Result<()> {
+    let rt = store.data().rt.clone();
+    let inst = store
+        .data()
+        .instance
+        .ok_or_else(|| wasmtime::format_err!("no instance"))?;
+    let Some(f) = inst.get_func(&mut *store, name) else {
+        tracing::warn!("text input export {name} not found");
+        return Ok(());
+    };
+    let mut out: Vec<Val> = f.ty(&*store).results().map(|_| Val::I32(0)).collect();
+    let r = f.call(&mut *store, args, &mut out);
+    if let Err(e) = handle_call(store, name, r) {
+        if rt.exiting.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(e);
+        }
+        tracing::error!("{name} failed: {e:?}");
+    }
+    Ok(())
+}
+
+fn clear_preedit(s: &mut State) {
+    if let Some((ps, pe)) = s.preedit.take()
+        && ps <= pe
+        && pe <= s.value.len()
+        && s.value.is_char_boundary(ps)
+        && s.value.is_char_boundary(pe)
+    {
+        s.value.replace_range(ps..pe, "");
+        s.sel_start = ps;
+        s.sel_end = ps;
+    }
+}
+
+fn insert_text(s: &mut State, text: &str) {
+    let start = s.sel_start.min(s.value.len());
+    let end = s.sel_end.clamp(start, s.value.len());
+    s.value.replace_range(start..end, text);
+    let caret = start + text.len();
+    s.sel_start = caret;
+    s.sel_end = caret;
+}
+
+fn snap_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn prev_char_boundary(s: &str, idx: usize) -> usize {
+    let i = snap_boundary(s, idx);
+    s[..i].char_indices().next_back().map_or(0, |(p, _)| p)
+}
+
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    let i = snap_boundary(s, idx);
+    s[i..].chars().next().map_or(s.len(), |c| i + c.len_utf8())
+}
+
+fn prev_word_boundary(s: &str, idx: usize) -> usize {
+    let i = snap_boundary(s, idx);
+    let prefix = &s[..i];
+    let trimmed = prefix.trim_end_matches(char::is_whitespace);
+    trimmed
+        .rfind(char::is_whitespace)
+        .map_or(0, |p| next_char_boundary(trimmed, p))
+}
+
+fn next_word_boundary(s: &str, idx: usize) -> usize {
+    let i = snap_boundary(s, idx);
+    let rest = &s[i..];
+    let after_ws = rest.trim_start_matches(char::is_whitespace);
+    let ws_len = rest.len() - after_ws.len();
+    let word_len = after_ws.find(char::is_whitespace).unwrap_or(after_ws.len());
+    i + ws_len + word_len
+}
+
+/// Apply one keydown to `s`. Returns `true` if `value` or selection changed.
+fn apply_key(s: &mut State, k: &Key, mods: Modifiers) -> bool {
+    if !k.pressed {
+        return false;
+    }
+    clear_preedit(s);
+
+    // Ctrl+A / Cmd+A: select all.
+    if (mods.ctrl || mods.meta) && !mods.alt && k.key.eq_ignore_ascii_case("a") {
+        let changed = s.sel_start != 0 || s.sel_end != s.value.len();
+        s.sel_start = 0;
+        s.sel_end = s.value.len();
+        return changed;
+    }
+
+    match k.key.as_str() {
+        "Backspace" => {
+            if s.sel_start != s.sel_end {
+                s.value.replace_range(s.sel_start..s.sel_end, "");
+                s.sel_end = s.sel_start;
+                return true;
+            }
+            if s.sel_start == 0 {
+                return false;
+            }
+            let from = if mods.ctrl {
+                prev_word_boundary(&s.value, s.sel_start)
+            } else {
+                prev_char_boundary(&s.value, s.sel_start)
+            };
+            s.value.replace_range(from..s.sel_start, "");
+            s.sel_start = from;
+            s.sel_end = from;
+            true
+        }
+        "Delete" => {
+            if s.sel_start != s.sel_end {
+                s.value.replace_range(s.sel_start..s.sel_end, "");
+                s.sel_end = s.sel_start;
+                return true;
+            }
+            if s.sel_start >= s.value.len() {
+                return false;
+            }
+            let to = if mods.ctrl {
+                next_word_boundary(&s.value, s.sel_start)
+            } else {
+                next_char_boundary(&s.value, s.sel_start)
+            };
+            s.value.replace_range(s.sel_start..to, "");
+            true
+        }
+        "ArrowLeft" => {
+            let old = (s.sel_start, s.sel_end);
+            if mods.shift {
+                s.sel_start = if mods.ctrl {
+                    prev_word_boundary(&s.value, s.sel_start)
+                } else {
+                    prev_char_boundary(&s.value, s.sel_start)
+                };
+            } else if s.sel_start != s.sel_end {
+                s.sel_end = s.sel_start;
+            } else {
+                let p = if mods.ctrl {
+                    prev_word_boundary(&s.value, s.sel_start)
+                } else {
+                    prev_char_boundary(&s.value, s.sel_start)
+                };
+                s.sel_start = p;
+                s.sel_end = p;
+            }
+            old != (s.sel_start, s.sel_end)
+        }
+        "ArrowRight" => {
+            let old = (s.sel_start, s.sel_end);
+            if mods.shift {
+                s.sel_end = if mods.ctrl {
+                    next_word_boundary(&s.value, s.sel_end)
+                } else {
+                    next_char_boundary(&s.value, s.sel_end)
+                };
+            } else if s.sel_start != s.sel_end {
+                s.sel_start = s.sel_end;
+            } else {
+                let p = if mods.ctrl {
+                    next_word_boundary(&s.value, s.sel_end)
+                } else {
+                    next_char_boundary(&s.value, s.sel_end)
+                };
+                s.sel_start = p;
+                s.sel_end = p;
+            }
+            old != (s.sel_start, s.sel_end)
+        }
+        "Home" => {
+            let old = (s.sel_start, s.sel_end);
+            s.sel_start = 0;
+            if !mods.shift {
+                s.sel_end = 0;
+            }
+            old != (s.sel_start, s.sel_end)
+        }
+        "End" => {
+            let old = (s.sel_start, s.sel_end);
+            s.sel_end = s.value.len();
+            if !mods.shift {
+                s.sel_start = s.value.len();
+            }
+            old != (s.sel_start, s.sel_end)
+        }
+        "Enter" if s.multiline => {
+            insert_text(s, "\n");
+            true
+        }
+        _ => {
+            if mods.ctrl || mods.alt || mods.meta {
+                return false;
+            }
+            let Some(text) = k.text.as_deref() else {
+                return false;
+            };
+            // Filter out ASCII control characters (Enter, Backspace, Tab, Escape, Delete).
+            if text.is_empty() || text.chars().all(char::is_control) {
+                return false;
+            }
+            let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+            if filtered.is_empty() {
+                return false;
+            }
+            insert_text(s, &filtered);
+            true
+        }
+    }
+}
+
+pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
+    imp!(
+        r,
+        "choose_current_text_input",
+        |c, kind: u32, multiline: i32, _show_suggestions: i32| {
+            let rt = c.data().rt.clone();
+            let kind = rt.mem.cstr(kind)?;
+            tracing::debug!("text_input: choose kind={kind:?} multiline={multiline}");
+            let mut s = Runtime::lock(&rt.text_input.state);
+            s.active = true;
+            s.multiline = multiline != 0;
+            Ok(())
+        }
+    );
+    imp!(r, "focus_text_input", |c| {
+        let rt = c.data().rt.clone();
+        let active = {
+            let mut s = Runtime::lock(&rt.text_input.state);
+            if s.active {
+                s.focused = true;
+            }
+            s.active
+        };
+        tracing::debug!("text_input: focus (active={active})");
+        if active {
+            rt.text_input.emit_ime(ImeCommand::Allowed(true));
+        }
+        Ok(())
+    });
+    imp!(r, "blur_text_input", |c| {
+        let rt = c.data().rt.clone();
+        let active = {
+            let mut s = Runtime::lock(&rt.text_input.state);
+            let was = s.active;
+            if was {
+                s.focused = false;
+                s.preedit = None;
+            }
+            was
+        };
+        tracing::debug!("text_input: blur (active={active})");
+        if active {
+            rt.text_input.emit_ime(ImeCommand::Allowed(false));
+        }
+        Ok(())
+    });
+    imp!(r, "reset_current_text_input", |c| {
+        let rt = c.data().rt.clone();
+        tracing::debug!("text_input: reset");
+        {
+            let mut s = Runtime::lock(&rt.text_input.state);
+            s.active = false;
+            s.focused = false;
+            s.multiline = false;
+            s.overlay = false;
+            s.preedit = None;
+        }
+        rt.text_input.emit_ime(ImeCommand::Allowed(false));
+        Ok(())
+    });
+    imp!(
+        r,
+        "sync_text_and_pos",
+        |c, text: u32, sel_start: i32, sel_end: i32| {
+            let rt = c.data().rt.clone();
+            let text = rt.mem.cstr(text)?;
+            let mut s = Runtime::lock(&rt.text_input.state);
+            if !s.active {
+                tracing::debug!("text_input: sync_text_and_pos with no active input");
+                return Ok(());
+            }
+            let start = snap_boundary(&text, sel_start.max(0) as usize);
+            let end = snap_boundary(&text, sel_end.max(0) as usize).max(start);
+            // The engine echoes `sync_text_and_pos(text, 0, 0)` after edits when cursor sync is
+            // off; keep our caret position if the text matches.
+            let keep_sel = text == s.value
+                && !text.is_empty()
+                && sel_start == 0
+                && sel_end == 0
+                && s.sel_end > 0;
+            tracing::debug!(
+                "text_input: sync text={text:?} raw_sel={sel_start}..{sel_end} keep_sel={keep_sel}"
+            );
+            s.value = text;
+            if !keep_sel {
+                s.sel_start = start;
+                s.sel_end = end;
+            }
+            s.preedit = None;
+            Ok(())
+        }
+    );
+    imp!(r, "copy_pending_text", |c, dst: u32| {
+        let rt = c.data().rt.clone();
+        let bytes = Runtime::lock(&rt.text_input.state).pending_bytes.clone();
+        if !bytes.is_empty() {
+            rt.mem.write_bytes(dst, &bytes)?;
+        }
+        Ok(())
+    });
+    imp!(
+        r,
+        "update_text_box_rect",
+        |c, x: f32, y: f32, w: f32, h: f32| {
+            let rt = c.data().rt.clone();
+            let active = {
+                let mut s = Runtime::lock(&rt.text_input.state);
+                s.rect = [x, y, w, h];
+                s.active
+            };
+            if active {
+                rt.text_input
+                    .emit_ime(ImeCommand::CursorArea { x, y, w, h });
+            }
+            Ok(())
+        }
+    );
+    imp!(r, "set_text_color", |c,
+                               r_ch: f32,
+                               g: f32,
+                               b: f32,
+                               a: f32| {
+        Runtime::lock(&c.data().rt.text_input.state).color = [r_ch, g, b, a];
+        Ok(())
+    });
+    imp!(r, "set_text_box_horiz_alignment", |c, p: u32| {
+        let rt = c.data().rt.clone();
+        Runtime::lock(&rt.text_input.state).h_align = rt.mem.cstr(p)?;
+        Ok(())
+    });
+    imp!(r, "set_text_box_vert_alignment", |c, p: u32| {
+        let rt = c.data().rt.clone();
+        Runtime::lock(&rt.text_input.state).v_align = rt.mem.cstr(p)?;
+        Ok(())
+    });
+    imp!(r, "set_text_box_overlay", |c, v: i32| {
+        tracing::debug!("text_input: set_text_box_overlay({v})");
+        Runtime::lock(&c.data().rt.text_input.state).overlay = v != 0;
+        Ok(())
+    });
+    imp!(r, "setup_font", |c,
+                           _name: u32,
+                           _path: u32,
+                           _weight: i32,
+                           size: f32,
+                           _italic: i32,
+                           _from_buf: i32| {
+        if size.is_finite() && size > 0.0 {
+            Runtime::lock(&c.data().rt.text_input.state).font_size = size;
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: &str, text: Option<&str>) -> Key {
+        Key {
+            pressed: true,
+            key: k.to_owned(),
+            code: String::new(),
+            key_code: 0,
+            location: 0,
+            repeat: false,
+            text: text.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn editing_and_utf8_boundaries() {
+        let mut s = State {
+            active: true,
+            focused: true,
+            ..Default::default()
+        };
+        let none = Modifiers::default();
+        assert!(apply_key(&mut s, &key("h", Some("h")), none));
+        assert!(apply_key(&mut s, &key("é", Some("é")), none));
+        assert!(apply_key(&mut s, &key("!", Some("!")), none));
+        assert_eq!(s.value, "hé!");
+        assert_eq!((s.sel_start, s.sel_end), (4, 4));
+
+        assert!(apply_key(&mut s, &key("ArrowLeft", None), none));
+        assert_eq!((s.sel_start, s.sel_end), (3, 3));
+        assert!(apply_key(&mut s, &key("Backspace", None), none));
+        assert_eq!(s.value, "h!");
+        assert_eq!((s.sel_start, s.sel_end), (1, 1));
+
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert!(apply_key(&mut s, &key("a", Some("a")), ctrl));
+        assert_eq!((s.sel_start, s.sel_end), (0, 2));
+        assert!(apply_key(&mut s, &key("x", Some("x")), none));
+        assert_eq!(s.value, "x");
+    }
+}

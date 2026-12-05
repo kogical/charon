@@ -137,41 +137,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(r, "js_keyboard_layout_status", |_c| -> i32 { Ok(-1) });
     imp!(r, "js_request_keyboard_layout", |_c| { Ok(()) });
 
-    // Text input overlay: nothing to show.
-    imp!(r, "focus_text_input", |_c| { Ok(()) });
-    imp!(r, "blur_text_input", |_c| { Ok(()) });
-    imp!(r, "reset_current_text_input", |_c| { Ok(()) });
-    imp!(
-        r,
-        "choose_current_text_input",
-        |_c, _k: u32, _m: i32, _s: i32| { Ok(()) }
-    );
-    imp!(r, "copy_pending_text", |_c, _p: u32| { Ok(()) });
-    imp!(r, "sync_text_and_pos", |_c, _p: u32, _a: i32, _b: i32| {
-        Ok(())
-    });
-    imp!(
-        r,
-        "set_text_color",
-        |_c, _r: f32, _g: f32, _b: f32, _a: f32| { Ok(()) }
-    );
-    imp!(r, "set_text_box_horiz_alignment", |_c, _p: u32| { Ok(()) });
-    imp!(r, "set_text_box_vert_alignment", |_c, _p: u32| { Ok(()) });
-    imp!(r, "set_text_box_overlay", |_c, _v: i32| { Ok(()) });
-    imp!(
-        r,
-        "update_text_box_rect",
-        |_c, _x: f32, _y: f32, _w: f32, _h: f32| { Ok(()) }
-    );
-    imp!(r, "setup_font", |_c,
-                           _n: u32,
-                           _p: u32,
-                           _w: i32,
-                           _s: f32,
-                           _i: i32,
-                           _f: i32| {
-        Ok(())
-    });
+    // Text input overlay lives in `text_input.rs`; mobile virtual-keyboard canvas shift is unused.
     imp!(r, "shift_canvas", |_c, _y: f32| { Ok(()) });
 
     // Linking / sharing: refuse quietly.

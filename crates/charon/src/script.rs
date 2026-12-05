@@ -77,6 +77,29 @@ fn parse_one(s: &str) -> anyhow::Result<Step> {
                 dy: num(&mut it, "dy")?,
             },
         )],
+        "type" => {
+            let text = it.collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                bail!("missing text");
+            }
+            let mut evs = Vec::with_capacity(text.chars().count() * 2);
+            for (i, ch) in text.chars().enumerate() {
+                let t = Duration::from_millis(i as u64 * 40);
+                evs.push((t, Event::Key(input::key_from_char(ch, true))));
+                evs.push((
+                    t + Duration::from_millis(20),
+                    Event::Key(input::key_from_char(ch, false)),
+                ));
+            }
+            evs
+        }
+        "ime" => {
+            let text = it.collect::<Vec<_>>().join(" ");
+            if text.is_empty() {
+                bail!("missing text");
+            }
+            vec![(now, Event::ImeCommit(text))]
+        }
         a => bail!("unknown action {a:?}"),
     };
     Ok(Step { at, events })

@@ -300,6 +300,8 @@ pub struct Runtime {
     pub rna: crate::webtransport::Rna,
     /// Keyboard/mouse handlers and state (`input.rs`).
     pub input: crate::input::Input,
+    /// Hidden text-input overlay and IME state (`text_input.rs`).
+    pub text_input: crate::text_input::TextInput,
 }
 
 impl fmt::Debug for Runtime {
@@ -345,6 +347,7 @@ impl Runtime {
             gpu: crate::gpu::GpuState::default(),
             rna: crate::webtransport::Rna::default(),
             input: crate::input::Input::default(),
+            text_input: crate::text_input::TextInput::default(),
         }
     }
 
