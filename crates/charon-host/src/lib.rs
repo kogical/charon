@@ -30,6 +30,7 @@
     clippy::missing_errors_doc
 )]
 
+pub mod abi;
 mod asmconst;
 pub mod audio;
 pub mod embind;
