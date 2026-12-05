@@ -7,7 +7,9 @@
 //! the engine immediately reads those bytes back through `copy_pending_text(dst)`. Pressing Enter
 //! on a single-line input calls `on_return_pressed()`.
 
-use std::sync::Mutex;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use wasmtime::{Store, Val};
 
@@ -25,7 +27,16 @@ pub enum ImeCommand {
     CursorArea { x: f32, y: f32, w: f32, h: f32 },
 }
 
-/// Snapshot of the active text-box overlay for wgpu compositing.
+/// A font downloaded from the engine's CDN via `setup_font`, ready to register with Parley.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedFont {
+    pub family: String,
+    pub weight: f32,
+    pub italic: bool,
+    pub data: Arc<Vec<u8>>,
+}
+
+/// Snapshot of the active text-box overlay for Vello + Parley compositing.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OverlaySnapshot {
     pub value: String,
@@ -33,7 +44,11 @@ pub(crate) struct OverlaySnapshot {
     pub sel_end: usize,
     pub rect: [f32; 4],
     pub color: [f32; 4],
+    pub font_family: Option<String>,
+    pub font_weight: f32,
+    pub font_italic: bool,
     pub font_size: f32,
+    pub multiline: bool,
     pub h_align: String,
     pub v_align: String,
 }
@@ -53,6 +68,12 @@ struct State {
     rect: [f32; 4],
     /// Text color RGBA (`0.0..=1.0`).
     color: [f32; 4],
+    /// Font family requested by `setup_font` (`rbx-<name>`).
+    font_family: Option<String>,
+    /// Font weight requested by `setup_font` (CSS 100..=900, default 400).
+    font_weight: f32,
+    /// Italic flag requested by `setup_font`.
+    font_italic: bool,
     /// Font size in pixels (`setup_font`).
     font_size: f32,
     h_align: String,
@@ -78,6 +99,9 @@ impl Default for State {
             overlay: false,
             rect: [0.0; 4],
             color: [1.0, 1.0, 1.0, 1.0],
+            font_family: None,
+            font_weight: 400.0,
+            font_italic: false,
             font_size: 16.0,
             h_align: "left".to_owned(),
             v_align: "center".to_owned(),
@@ -97,6 +121,10 @@ type ImeHook = Box<dyn Fn(ImeCommand) + Send + Sync>;
 pub struct TextInput {
     state: Mutex<State>,
     ime_hook: Mutex<Option<ImeHook>>,
+    /// Keys (`family\0path`) whose font fetch has already been kicked off.
+    font_requests: Mutex<HashSet<String>>,
+    /// Fonts downloaded by `setup_font` awaiting registration into the overlay's `FontContext`.
+    pending_fonts: Mutex<Vec<LoadedFont>>,
 }
 
 impl std::fmt::Debug for TextInput {
@@ -135,10 +163,23 @@ impl TextInput {
             sel_end: s.sel_end,
             rect: s.rect,
             color: s.color,
+            font_family: s.font_family.clone(),
+            font_weight: s.font_weight,
+            font_italic: s.font_italic,
             font_size: s.font_size,
+            multiline: s.multiline,
             h_align: s.h_align.clone(),
             v_align: s.v_align.clone(),
         })
+    }
+
+    /// Take any newly downloaded `setup_font` faces to register in the overlay's `FontContext`.
+    pub(crate) fn take_loaded_fonts(&self) -> Vec<LoadedFont> {
+        let mut pending = Runtime::lock(&self.pending_fonts);
+        if pending.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut *pending)
     }
 
     fn emit_ime(&self, cmd: ImeCommand) {
@@ -464,6 +505,25 @@ fn apply_key(s: &mut State, k: &Key, mods: Modifiers) -> bool {
     }
 }
 
+fn font_url_and_cache(rt: &Runtime, path: &str) -> Option<(String, Option<PathBuf>)> {
+    if path.is_empty() {
+        return None;
+    }
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_owned()
+    } else if path.starts_with('/') {
+        format!("{}{path}", rt.config.engine_base_url)
+    } else {
+        format!("{}/{path}", rt.config.engine_base_url)
+    };
+    let rel = url
+        .strip_prefix(&rt.config.engine_base_url)
+        .and_then(|s| s.strip_prefix('/'))
+        .filter(|s| !s.is_empty() && !s.contains("..") && !s.contains('?'));
+    let cache = rel.map(|r| rt.config.asset_dir.join(r));
+    Some((url, cache))
+}
+
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(
         r,
@@ -605,14 +665,70 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         Ok(())
     });
     imp!(r, "setup_font", |c,
-                           _name: u32,
-                           _path: u32,
-                           _weight: i32,
+                           name: u32,
+                           path: u32,
+                           weight: i32,
                            size: f32,
-                           _italic: i32,
+                           italic: i32,
                            _from_buf: i32| {
-        if size.is_finite() && size > 0.0 {
-            Runtime::lock(&c.data().rt.text_input.state).font_size = size;
+        let rt = c.data().rt.clone();
+        let name = if name != 0 {
+            rt.mem.cstr(name)?
+        } else {
+            String::new()
+        };
+        let path = if path != 0 {
+            rt.mem.cstr(path)?
+        } else {
+            String::new()
+        };
+        let css_weight = if weight > 0 { weight as f32 } else { 400.0 };
+        let is_italic = italic != 0;
+        let family = (!name.is_empty()).then(|| format!("rbx-{name}"));
+        {
+            let mut s = Runtime::lock(&rt.text_input.state);
+            if size.is_finite() && size > 0.0 {
+                s.font_size = size;
+            }
+            s.font_family.clone_from(&family);
+            s.font_weight = css_weight;
+            s.font_italic = is_italic;
+        }
+        if let Some(family) = family
+            && let Some((url, cache_path)) = font_url_and_cache(&rt, &path)
+        {
+            let key = format!("{family}\0{path}");
+            let is_new = Runtime::lock(&rt.text_input.font_requests).insert(key);
+            if is_new {
+                tracing::debug!(
+                    "text_input: setup_font family={family:?} weight={css_weight} italic={is_italic} size={size} url={url}"
+                );
+                let rt_bg = Arc::clone(&rt);
+                rt.net.handle().clone().spawn(async move {
+                    match rt_bg.net.get_cached(&url, cache_path).await {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            tracing::debug!(
+                                "text_input: loaded font {family:?} ({} bytes)",
+                                bytes.len()
+                            );
+                            Runtime::lock(&rt_bg.text_input.pending_fonts).push(LoadedFont {
+                                family,
+                                weight: css_weight,
+                                italic: is_italic,
+                                data: Arc::new(bytes),
+                            });
+                        }
+                        Ok(_) => {
+                            tracing::debug!("text_input: empty font response for {family:?}");
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "text_input: failed to fetch font {family:?} from {url}: {e:#}"
+                            );
+                        }
+                    }
+                });
+            }
         }
         Ok(())
     });
