@@ -54,8 +54,15 @@ pub struct Gpu {
     pub preferred_format: wgpu::TextureFormat,
     /// Last configuration the engine gave the surface, to reconfigure after `Outdated`.
     surface_config: Mutex<Option<wgpu::SurfaceConfiguration>>,
-    /// Lazily-created focused text-box overlay renderer.
-    text_overlay: Mutex<Option<overlay::TextOverlay>>,
+    /// Cached adapter display name and backend for the debug HUD.
+    pub(crate) adapter_name: String,
+    pub(crate) adapter_backend: String,
+    /// Lazily-created Vello + Parley overlay renderer (TextBox + `--show-debug` HUD).
+    pub(crate) overlay: Mutex<Option<overlay::OverlayRenderer>>,
+    /// Rolling frame-timing tracker for the `--show-debug` HUD.
+    pub(crate) frame_metrics: Mutex<overlay::FrameMetrics>,
+    /// Last process RSS reading for the HUD: `(frame it was read on, MiB)`.
+    pub(crate) rss_cache: Mutex<(u64, Option<u64>)>,
 }
 
 /// Features `WasmPlayer.js` requests when the adapter has them.
@@ -140,7 +147,11 @@ impl Gpu {
             surface,
             preferred_format,
             surface_config: Mutex::new(None),
-            text_overlay: Mutex::new(None),
+            adapter_name: info.name,
+            adapter_backend: format!("{:?}", info.backend),
+            overlay: Mutex::new(None),
+            frame_metrics: Mutex::new(overlay::FrameMetrics::default()),
+            rss_cache: Mutex::new((0, None)),
         })
     }
 }
@@ -212,6 +223,8 @@ pub struct GpuState {
     pub(crate) objects: Mutex<Objects>,
     /// Where to save periodic captures of the presented frame (`--screenshot`).
     screenshot: OnceLock<PathBuf>,
+    /// Whether the `--show-debug` Vello + Parley stats HUD is visible.
+    show_debug: AtomicBool,
     /// Stops the poll thread at shutdown.
     stopping: Arc<AtomicBool>,
     /// Wakes the poll thread when GPU work or async maps are submitted.
@@ -273,6 +286,16 @@ impl GpuState {
     /// Save the presented frame to `path` every couple of seconds.
     pub fn set_screenshot(&self, path: PathBuf) {
         let _ = self.screenshot.set(path);
+    }
+
+    /// Show or hide the Vello + Parley debug stats HUD (`--show-debug`).
+    pub fn set_show_debug(&self, show: bool) {
+        self.show_debug.store(show, Ordering::Relaxed);
+    }
+
+    /// Whether the debug stats HUD is currently enabled.
+    pub fn show_debug(&self) -> bool {
+        self.show_debug.load(Ordering::Relaxed)
     }
 
     pub(crate) fn screenshot_path(&self) -> Option<&Path> {

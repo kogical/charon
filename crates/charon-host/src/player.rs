@@ -41,6 +41,8 @@ pub struct LaunchOptions {
     pub collect_stats: bool,
     /// Run a build even if its ABI has breaking changes against `compat/baseline.json`.
     pub allow_abi_drift: bool,
+    /// Render the Vello + Parley FPS and runtime debug stats HUD (`--show-debug`).
+    pub show_debug: bool,
 }
 
 impl Default for LaunchOptions {
@@ -56,6 +58,7 @@ impl Default for LaunchOptions {
             fflags: HashMap::new(),
             collect_stats: false,
             allow_abi_drift: false,
+            show_debug: false,
         }
     }
 }
@@ -99,6 +102,7 @@ pub struct HostConfig {
     pub gpu: bool,
     pub memory_mb: Option<u32>,
     pub collect_stats: bool,
+    pub show_debug: bool,
 }
 
 const WEBSITE_HOST: &str = "www.roblox.com";
@@ -250,6 +254,7 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         gpu: opts.gpu,
         memory_mb: opts.memory_mb,
         collect_stats: opts.collect_stats,
+        show_debug: opts.show_debug,
     };
     // The page only passes the user id when realtime-on-startup is enabled.
     if cfg.fflag("WebClientStartRealtimeOnStartup") {
