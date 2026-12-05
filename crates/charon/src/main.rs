@@ -5,6 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+
+mod window;
+
+/// Outcome of the engine's main thread.
+type EngineResult = Result<(), charon_host::Error>;
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -41,6 +46,12 @@ enum Command {
         /// Only compile and instantiate the engine, then exit (rung 1).
         #[arg(long)]
         instantiate_only: bool,
+        /// Open a window and render with WebGPU (wgpu). Without it the engine runs headless.
+        #[arg(long)]
+        window: bool,
+        /// With `--window`: save the presented frame to this PNG every ~2 s.
+        #[arg(long)]
+        screenshot: Option<PathBuf>,
     },
 }
 
@@ -64,15 +75,17 @@ fn main() -> anyhow::Result<()> {
             cache,
             cookie_file,
             instantiate_only,
+            window,
+            screenshot,
         } => {
             let opts = charon_host::LaunchOptions {
                 place_id: place,
                 cache_dir: cache,
                 version: client_version,
                 run_for: seconds.map(Duration::from_secs_f64),
-                gpu: false,
+                gpu: window,
             };
-            run(&opts, &cookie_file, instantiate_only)
+            run(&opts, &cookie_file, instantiate_only, screenshot)
         }
     }
 }
@@ -92,6 +105,7 @@ fn run(
     opts: &charon_host::LaunchOptions,
     cookie_file: &Path,
     instantiate_only: bool,
+    screenshot: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     // The main thread is reserved for the window event loop, so tokio is built by hand and the
     // engine's main thread is a dedicated OS thread.
@@ -118,15 +132,16 @@ fn run(
         );
         return Ok(());
     }
-    let engine_rt = Arc::clone(&rt);
-    let main = std::thread::Builder::new()
-        .name("wasm-main".into())
-        .stack_size(charon_host::runtime::THREAD_STACK)
-        .spawn(move || charon_host::run_main_thread(&engine_rt))
-        .context("spawning engine main thread")?;
-    let result = main
-        .join()
-        .map_err(|_| anyhow::anyhow!("engine main thread panicked"))?;
+    if let Some(path) = screenshot {
+        rt.gpu.set_screenshot(path);
+    }
+    let result = if opts.gpu {
+        window::run(&rt, tokio.handle())?
+    } else {
+        spawn_engine(&rt, |_| {})?
+            .join()
+            .map_err(|_| anyhow::anyhow!("engine main thread panicked"))?
+    };
     tracing::info!("{}", charon_host::import_report(&rt));
     match result {
         Ok(()) => {
@@ -145,6 +160,23 @@ fn run(
             std::process::exit(1);
         }
     }
+}
+
+/// Run the engine's main thread on a dedicated OS thread; `done` is called with its result.
+fn spawn_engine(
+    rt: &Arc<charon_host::Runtime>,
+    done: impl FnOnce(&EngineResult) + Send + 'static,
+) -> anyhow::Result<std::thread::JoinHandle<EngineResult>> {
+    let engine_rt = Arc::clone(rt);
+    std::thread::Builder::new()
+        .name("wasm-main".into())
+        .stack_size(charon_host::runtime::THREAD_STACK)
+        .spawn(move || {
+            let r = charon_host::run_main_thread(&engine_rt);
+            done(&r);
+            r
+        })
+        .context("spawning engine main thread")
 }
 
 fn fsindex(path: &std::path::Path) -> anyhow::Result<()> {

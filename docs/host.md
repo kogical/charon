@@ -7,9 +7,11 @@ How `charon run` hosts `WebClient.wasm`. Facts were checked against client `vers
 ```
 just engine-instantiate          # compile (30 s first time, cached after) + instantiate, then exit
 just engine 2551991523 10        # boot the engine for place 2551991523, run 10 s headless, print import hits
+just play 2551991523             # same, in a window rendered with wgpu (until the window closes)
+just play 2551991523 15 --screenshot frame.png   # save the presented frame every ~2 s
 ```
 
-`charon run --place <id> [--seconds N] [--client-version version-...] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
+`charon run --place <id> [--window] [--screenshot PATH] [--seconds N] [--client-version version-...] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
 Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
@@ -18,7 +20,8 @@ Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch deta
 |---|---|
 | 1. Instantiate | Done. Compile ~30 s, cached at `.cache/compiled/<version>-<hash>.cwasm` (403 MB), load 7 ms, instantiate 2 ms |
 | 2. Survive | Done. Constructors, `WasmPlayer.js` setup, `main()`; `main_loop_iteration` runs ~950/s with no traps. The engine fetches the place, gets a server and fails at the transport (WebTransport unsupported) |
-| 3. Pixel | Not started: no WebGPU device is offered, so the engine logs `Mode 4 failed: WebGPU browser device was not initialized` and runs without a `RenderView` |
+| 3. Pixel | Done (`just play`). wgpu (Vulkan) device in a winit window; ~55 presented frames/s, no validation errors |
+| 4. Loading screen | Done: the engine's own loading screen for the place (thumbnail, art, status text) renders, then its "Disconnected (Error Code: 256)" dialog, because the game-server transport (WebTransport) is unimplemented |
 
 ## Threads
 
@@ -69,6 +72,23 @@ Release builds keep `EM_ASM` source only in `WebClient.js`'s `ASM_CONSTS` (`Gr={
 
 `emscripten_fetch_t` layout and the readystate/progress/success sequence are documented at the top of `fetch.rs`. The cookie is attached only to `credentials` requests for `*.roblox.com` hosts. Request logs print the method, the URL without its query, and header names only. `js_fetch_file` (CDN assets from the fsindex) is cached under `.cache/webclient/<version>/assets/`.
 
+## Rendering
+
+`--window` makes `main` (the process main thread) run a winit event loop. Before the engine starts it creates a wgpu device for the window's surface. This mirrors `WasmPlayer.js`: a high-performance adapter, `requiredFeatures` = the adapter's subset of BC, BC-sliced-3D, ETC2, ASTC, rg11b10ufloat-renderable, float32-filterable and timestamp-query, and default limits. The engine runs on `wasm-main` and renders from there; wgpu objects are `Send + Sync`.
+
+`gpu/imports.rs` ports the 57 WebGPU imports from the glue, with the glue's struct offsets:
+
+- The engine allocates every WebGPU object in wasm (`emwgpuCreate<Kind>(0)`). `Objects` maps that address to the wgpu object, like the glue's `WebGPU.Internals.jsObjects`. `emwgpuDelete` drops it.
+- `emscripten_webgpu_get_device` wraps the pre-made device with `emwgpuCreateQueue` and `emwgpuCreateDevice`, like `importJsDevice`.
+- Enum tables are in `gpu/enums.rs`. They are 1-based (0 = undefined), except the binding-type enums, which start at 2.
+- Render and compute passes are stored as `RenderPass<'static>` (`forget_lifetime`). Objects are cloned out of the table (wgpu handles are reference-counted) to avoid borrowing two entries at once.
+- `presentBrowserFrame(device, texture, commandBuffer)` submits the frame, copies `texture` into the surface's current texture and calls `Queue::present`. The engine configures the surface itself (`wgpuSurfaceConfigure`, preferred format bgra8unorm). We add `COPY_DST` to the usage.
+- `mapAsync` and `getCompilationInfo` complete through `emwgpuOn*Completed`, posted to the calling thread's queue. A `wgpu-poll` thread calls `Device::poll`.
+- WebGPU reports errors through the device, so a failing import logs (rate-limited) and returns 0 instead of trapping, and wgpu panics are caught. Uncaptured device errors are logged.
+- The EM_ASM blocks `rbxDeviceLost?1:0` / `.lost.then` must answer "not lost". If they answer "lost", the engine recreates its renderer every frame and never draws.
+
+Shutdown stops the poll thread and keeps the window alive until `process::exit`. Dropping the window while the surface lives segfaults in the Vulkan driver.
+
 ## Not implemented (no-ops by design)
 
-Audio, input, text input, gamepad, WebGL, telemetry, crash reporting. WebSocket (`emscripten_websocket_new` → -1, so SignalR retries) and WebTransport (`rbx_wasm_rna_is_supported_js` → unsupported) are also unimplemented.
+Audio, input, text input, gamepad, WebGL, telemetry, crash reporting. WebSocket (`emscripten_websocket_new` → -1, so SignalR retries) and WebTransport (`rbx_wasm_rna_is_supported_js` → unsupported) are also unimplemented. WebTransport is the next blocker: joining a server fails with `WasmMultiplexedConnection::connect WebTransport unsupported` and the engine shows "Disconnected (Error Code: 256)".
