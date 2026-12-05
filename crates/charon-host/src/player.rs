@@ -16,6 +16,7 @@ use crate::net::Net;
 use crate::runtime::{Ctx, handle_call, host_alloc_bytes, host_alloc_cstr, host_free};
 
 /// What the user (or a GUI frontend) asked for.
+#[allow(clippy::struct_excessive_bools)] // independent launch switches
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     /// Experience to join (`?placeId=`).
@@ -38,6 +39,8 @@ pub struct LaunchOptions {
     pub fflags: HashMap<String, String>,
     /// Record per-import hit counts (off by default to avoid atomic contention on hot imports).
     pub collect_stats: bool,
+    /// Run a build even if its ABI has breaking changes against `compat/baseline.json`.
+    pub allow_abi_drift: bool,
 }
 
 impl Default for LaunchOptions {
@@ -52,6 +55,7 @@ impl Default for LaunchOptions {
             desktop_graphics: true,
             fflags: HashMap::new(),
             collect_stats: false,
+            allow_abi_drift: false,
         }
     }
 }
@@ -151,6 +155,12 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         js_path.display()
     );
     tracing::info!("{} EM_ASM blocks in WebClient.js", asm_consts.len());
+    crate::abi::preflight(
+        &version,
+        &wasm_path,
+        asm_consts.values().map(String::as_str),
+        opts.allow_abi_drift,
+    )?;
 
     let (flags, locales, auth) = tokio::join!(
         net.get_json(FLAGS_URL),
