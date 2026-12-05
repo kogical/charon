@@ -291,7 +291,7 @@ fn rasterize(font: Option<&FontVec>, snap: &OverlaySnapshot, width: u32, height:
     positions.push((snap.value.len(), pen_x));
     let total_w = pen_x;
 
-    let pad_x = 2.0f32;
+    let pad_x = 6.0f32;
     let base_x = match snap.h_align.as_str() {
         "center" => ((width as f32 - total_w) * 0.5).max(pad_x),
         "right" => (width as f32 - total_w - pad_x).max(pad_x),

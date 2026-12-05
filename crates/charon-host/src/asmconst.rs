@@ -198,7 +198,65 @@ fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Resu
     if has("wasmOffsetConverter") {
         return Ok(0.0);
     }
-    // Audio (out of scope): report "no audio context" / "no worklet support".
+    // Audio: FMOD AudioWorklet fastpath (`audio.rs`).
+    if has("[FMOD] DSP buffer size override") {
+        return Ok(0.0);
+    }
+    if has("contextForCheck") {
+        return Ok(f64::from(c.data().rt.audio.probe_worklet()));
+    }
+    if has("infocontext") {
+        return Ok(f64::from(c.data().rt.audio.sample_rate()));
+    }
+    if has("mContext.destination.maxChannelCount") {
+        return Ok(f64::from(c.data().rt.audio.init_context()));
+    }
+    if has("FMOD_JS_MixerFastpathFunction") {
+        return Ok(f64::from(c.data().rt.audio.init_worklet()));
+    }
+    if has("mContext.audioWorklet.addModule(mUrl)") {
+        let rt = c.data().rt.clone();
+        rt.audio.load_module(&rt);
+        return Ok(0.0);
+    }
+    if has("mSharedArrayBuffers") {
+        let ch = args.first().map_or(2, |a| a.as_i64() as u32);
+        return Ok(f64::from(c.data().rt.audio.setup_shared(ch)));
+    }
+    if has("mFastpathPayload") && has("dataOffset") {
+        let data_off = args.first().map_or(0, |a| a.as_i64() as u32);
+        let sync_off = args.get(1).map_or(0, |a| a.as_i64() as u32);
+        let ch = args.get(2).map_or(2, |a| a.as_i64() as u32);
+        let frames = args.get(3).map_or(1024, |a| a.as_i64() as u32);
+        let rt = c.data().rt.clone();
+        rt.audio.set_fastpath(&rt, data_off, sync_off, ch, frames);
+        return Ok(0.0);
+    }
+    if has("mWorkletNode.connect(mContext.destination)") {
+        let rt = c.data().rt.clone();
+        rt.audio.connect(&rt);
+        return Ok(0.0);
+    }
+    if has("mContext.close()") {
+        c.data().rt.audio.close();
+        return Ok(0.0);
+    }
+    if has("mWorkletNode.disconnect()") {
+        c.data().rt.audio.disconnect();
+        return Ok(0.0);
+    }
+    if has("mContext.suspend()") {
+        c.data().rt.audio.suspend();
+        return Ok(0.0);
+    }
+    if has("mContext.resume()") {
+        let rt = c.data().rt.clone();
+        return Ok(f64::from(rt.audio.resume(&rt)));
+    }
+    if has("waitForAudioWorklet") {
+        return Ok(0.0);
+    }
+    // Legacy ScriptProcessor fallback (unused when AudioWorklet succeeds).
     if has("AudioContext")
         || has("mContext")
         || has("context.")
@@ -208,7 +266,7 @@ fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Resu
     {
         if first {
             tracing::debug!(
-                "audio EM_ASM stubbed: {}",
+                "audio EM_ASM ignored: {}",
                 src.chars().take(80).collect::<String>()
             );
         }

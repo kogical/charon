@@ -31,6 +31,7 @@
 )]
 
 mod asmconst;
+pub mod audio;
 pub mod embind;
 mod fetch;
 mod fiber;
