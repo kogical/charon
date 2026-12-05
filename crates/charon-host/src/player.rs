@@ -17,6 +17,7 @@ use crate::runtime::{Ctx, handle_call, host_alloc_bytes, host_alloc_cstr, host_f
 
 /// What the user (or a GUI frontend) asked for.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct LaunchOptions {
     /// Experience to join (`?placeId=`).
     pub place_id: Option<u64>,
@@ -38,6 +39,8 @@ pub struct LaunchOptions {
     pub fflags: HashMap<String, String>,
     /// Record per-import hit counts (off by default to avoid atomic contention on hot imports).
     pub collect_stats: bool,
+    /// Render the Vello + Parley FPS and runtime debug stats HUD (`--show-debug`).
+    pub show_debug: bool,
 }
 
 impl Default for LaunchOptions {
@@ -52,6 +55,7 @@ impl Default for LaunchOptions {
             desktop_graphics: true,
             fflags: HashMap::new(),
             collect_stats: false,
+            show_debug: false,
         }
     }
 }
@@ -95,6 +99,7 @@ pub struct HostConfig {
     pub gpu: bool,
     pub memory_mb: Option<u32>,
     pub collect_stats: bool,
+    pub show_debug: bool,
 }
 
 const WEBSITE_HOST: &str = "www.roblox.com";
@@ -240,6 +245,7 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         gpu: opts.gpu,
         memory_mb: opts.memory_mb,
         collect_stats: opts.collect_stats,
+        show_debug: opts.show_debug,
     };
     // The page only passes the user id when realtime-on-startup is enabled.
     if cfg.fflag("WebClientStartRealtimeOnStartup") {

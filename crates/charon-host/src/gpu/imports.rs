@@ -1637,14 +1637,31 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
         depth_or_array_layers: 1,
     };
     enc.copy_texture_to_texture(src.as_image_copy(), frame.texture.as_image_copy(), size);
-    if let Some(snap) = rt.text_input.overlay_snapshot() {
-        let mut guard = crate::runtime::Runtime::lock(&gpu.text_overlay);
+    let text_box = rt.text_input.overlay_snapshot();
+    let debug = rt.gpu.show_debug().then(|| {
+        super::overlay::DebugSnapshot::collect(
+            &rt,
+            gpu,
+            FRAMES.load(Ordering::Relaxed) + 1,
+            (frame.texture.width(), frame.texture.height()),
+        )
+    });
+    if text_box.is_some() || debug.is_some() {
+        let mut guard = crate::runtime::Runtime::lock(&gpu.overlay);
         let fmt = frame.texture.format();
         let overlay = match guard.as_mut() {
             Some(o) if o.format() == fmt => o,
-            _ => guard.insert(super::overlay::TextOverlay::new(&gpu.device, fmt)),
+            _ => guard.insert(super::overlay::OverlayRenderer::new(&gpu.device, fmt)),
         };
-        overlay.draw(&gpu.device, &gpu.queue, &mut enc, &frame.texture, &snap);
+        overlay.register_fonts(rt.text_input.take_loaded_fonts());
+        overlay.draw(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &frame.texture,
+            text_box.as_ref(),
+            debug.as_ref(),
+        );
     }
     let copy_cb = enc.finish();
     // Submit the engine's frame commands and the surface copy in a single queue submission.
