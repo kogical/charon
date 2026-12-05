@@ -1,0 +1,132 @@
+# Watch for new web client builds and check their engine ABI against compat/baseline.json.
+# Records every build in compat/versions.json and opens an `abi-drift` issue when the ABI changed.
+# The build is downloaded to the runner, fingerprinted and deleted; only signatures and hashes
+# are committed. See docs/version-drift.md.
+name: abi-watch
+
+on:
+  schedule:
+    - cron: "17 * * * *" # hourly; exits in seconds when the version is already known
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "clientVersionUpload to check (default: current production)"
+        required: false
+
+permissions:
+  contents: write # commit compat/versions.json
+  issues: write # open the drift issue
+
+concurrency:
+  group: abi-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          json="$(curl -fsS --retry 3 https://clientsettings.roblox.com/v2/client-version/WebClientApp)"
+          upload="$(jq -r .clientVersionUpload <<<"$json")"
+          human="$(jq -r .version <<<"$json")"
+          if [[ -n "$INPUT_VERSION" && "$INPUT_VERSION" != "$upload" ]]; then
+            upload="$INPUT_VERSION"
+            human=""
+          fi
+          [[ "$upload" =~ ^version-[0-9a-f]{16}$ ]] || { echo "::error::unexpected version '$upload'"; exit 1; }
+          [[ -z "$human" || "$human" =~ ^[0-9.]+$ ]] || human=""
+          echo "upload=$upload" >>"$GITHUB_OUTPUT"
+          echo "human=$human" >>"$GITHUB_OUTPUT"
+          if jq -e --arg v "$upload" '.versions | any(.version == $v)' compat/versions.json >/dev/null; then
+            echo "known=true" >>"$GITHUB_OUTPUT"
+            echo "$upload is already recorded"
+          else
+            echo "known=false" >>"$GITHUB_OUTPUT"
+            echo "new build: $upload ($human)"
+          fi
+
+      - name: Install Rust
+        if: steps.v.outputs.known == 'false'
+        run: rustup toolchain install --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.v.outputs.known == 'false'
+
+      - name: Build charon-abi
+        if: steps.v.outputs.known == 'false'
+        run: cargo build --release --locked -p charon-abi
+
+      - name: Download build
+        if: steps.v.outputs.known == 'false'
+        env:
+          UPLOAD: ${{ steps.v.outputs.upload }}
+        run: |
+          dir="$RUNNER_TEMP/webclient"
+          mkdir -p "$dir"
+          base="https://setup.rbxcdn.com/webclient/$UPLOAD-RobloxWebClient"
+          for f in WebClient.wasm WebClient.js; do
+            curl -fsS --retry 3 --compressed -o "$dir/$f" "$base/$f"
+          done
+
+      - name: Check ABI
+        id: check
+        if: steps.v.outputs.known == 'false'
+        env:
+          UPLOAD: ${{ steps.v.outputs.upload }}
+          HUMAN: ${{ steps.v.outputs.human }}
+        run: |
+          dir="$RUNNER_TEMP/webclient"
+          args=(--wasm "$dir/WebClient.wasm" --js "$dir/WebClient.js" --version "$UPLOAD")
+          [[ -n "$HUMAN" ]] && args+=(--client-version "$HUMAN")
+          status="$(target/release/charon-abi check "${args[@]}" --report "$RUNNER_TEMP/report.md")"
+          echo "status=$status" >>"$GITHUB_OUTPUT"
+          {
+            echo "## $UPLOAD: $status"
+            [[ "$status" == abi-changed ]] && cat "$RUNNER_TEMP/report.md"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Open issue
+        id: issue
+        if: steps.check.outputs.status == 'abi-changed'
+        env:
+          UPLOAD: ${{ steps.v.outputs.upload }}
+          HUMAN: ${{ steps.v.outputs.human }}
+        run: |
+          url="$(gh issue list --state all --search "$UPLOAD in:title" --json url --jq '.[0].url // empty')"
+          if [[ -z "$url" ]]; then
+            gh label create abi-drift --color B60205 \
+              --description "A web client update changed the engine ABI" 2>/dev/null || true
+            title="Web client $UPLOAD${HUMAN:+ ($HUMAN)} changes the engine ABI"
+            url="$(gh issue create --title "$title" --body-file "$RUNNER_TEMP/report.md" --label abi-drift)"
+          fi
+          echo "url=$url" >>"$GITHUB_OUTPUT"
+
+      - name: Record and clean up
+        if: steps.v.outputs.known == 'false'
+        env:
+          UPLOAD: ${{ steps.v.outputs.upload }}
+          HUMAN: ${{ steps.v.outputs.human }}
+          STATUS: ${{ steps.check.outputs.status }}
+          ISSUE: ${{ steps.issue.outputs.url }}
+        run: |
+          dir="$RUNNER_TEMP/webclient"
+          args=(--wasm "$dir/WebClient.wasm" --js "$dir/WebClient.js" --version "$UPLOAD")
+          [[ -n "$HUMAN" ]] && args+=(--client-version "$HUMAN")
+          [[ -n "$ISSUE" ]] && args+=(--issue "$ISSUE")
+          target/release/charon-abi check "${args[@]}" --record compat/versions.json --date "$(date -u +%F)" >/dev/null
+          rm -rf "$dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add compat/versions.json
+          git commit -m "compat: record $UPLOAD ($STATUS)"
+          git pull --rebase
+          git push
