@@ -584,6 +584,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "charon-abi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "charon-webclient",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "charon-host"
 version = "0.1.0"
 dependencies = [
@@ -611,7 +622,11 @@ dependencies = [
 name = "charon-webclient"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "wasmparser 0.264.0",
+ "wat",
 ]
 
 [[package]]

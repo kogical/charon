@@ -68,6 +68,9 @@ enum Command {
         /// Collect and print per-import hit counts at exit.
         #[arg(long)]
         stats: bool,
+        /// Run a client build even if its ABI breaks against the verified baseline.
+        #[arg(long)]
+        allow_abi_drift: bool,
         /// With `--window`: draw an FPS / frame-time / memory stats HUD over the game.
         #[arg(long)]
         show_debug: bool,
@@ -101,6 +104,7 @@ fn main() -> anyhow::Result<()> {
             no_desktop_graphics,
             fflag,
             stats,
+            allow_abi_drift,
             show_debug,
         } => {
             let input = script::parse(&input)?;
@@ -121,6 +125,7 @@ fn main() -> anyhow::Result<()> {
                 desktop_graphics: !no_desktop_graphics,
                 fflags,
                 collect_stats: stats,
+                allow_abi_drift,
                 show_debug,
             };
             run(&opts, &cookie_file, instantiate_only, screenshot, input)

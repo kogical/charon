@@ -12,8 +12,8 @@ just play 2551991523 15 --screenshot frame.png   # save the presented frame ever
 just play 2551991523 0 --show-debug              # draw the FPS / frame-time / memory stats HUD
 ```
 
-`charon run --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
-Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
+`charon run --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
+Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
 
