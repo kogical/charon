@@ -58,12 +58,14 @@ The engine uses them heavily: every task-scheduler worker runs its jobs on fiber
 - `__asyncjs__fiber_transfer_js(from, to)` parks the caller under `from` (unless 0) and resumes `to` with the value `from`.
 - `fiber_destroy_js(id)` resumes `id` with 0. The fiber traps and the glue swallows it (`_pendingFiberDestroys`).
 
-Natively (`fiber.rs`), each fiber is an OS thread with its own store and instance:
+Natively (`fiber.rs`), each fiber runs on a pooled worker, an OS thread with its own store and instance:
 
 - It copies every mutable global from the creating thread except 0, 6 and 7, then calls `set_stack_limits(sp, limit)` and `set_stack_ptr(sp)`, then `fiber_entry`.
 - A parked context blocks on a channel. Exactly one context of an engine thread runs at a time.
 - A destroy, or a transfer with `from == 0`, makes the parked side return a `FiberKilled` error. That unwinds the fiber without running more wasm, which matches the browser's trap.
-- Cost: one instantiation (~2 ms) and one OS thread per fiber. Pooling fiber threads/instances is the obvious optimisation if this shows up in profiles.
+- When a fiber ends (returns, or unwinds with `FiberKilled`), its worker joins an idle list (at most 512) and waits for the next `create`. A fiber's whole state is its globals and its stack in linear memory, and the next job overwrites both, so a used store is as good as a fresh one.
+- Why pool: in game the engine creates ~1000 fibers/s. A fresh instantiation is ~200 µs, plus a thread spawn. Without the pool that was about half the process's CPU: a 45 s in-game run (release) took 22.5 s CPU unpooled and 11.6 s pooled, with 66 instantiations instead of one per fiber. Transfers (~5k/s) are futex handoffs costing a few µs each, so they don't show up.
+- Rejected alternative: wasmtime async (user-space stack switching). Every host→wasm re-entry (malloc, embind, GPU and fetch callbacks) would have to become `call_async`, for switch costs that don't show up today.
 
 ## EM_ASM
 

@@ -9,7 +9,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 | `WebAssembly` (V8) | [wasmtime](https://docs.wasmtime.dev) (Cranelift) | Needs simd, threads, exception-handling (exnref), bulk-memory, reference-types, multi-value: all Tier 1 except threads (Tier 2, shared memory not supported by the pooling allocator) |
 | Web Workers (pthreads) | OS threads, one `Store` + `Instance` each, sharing one `Module` and `SharedMemory` | Same pattern as wasi-threads. TLS/stack setup follows the glue's `cmd: 1/2` worker messages |
 | JSPI (`__asyncjs__*`) | Plain blocking calls for I/O and futex | Native threads can block, so most async imports become sync |
-| JSPI fibers (`*_fiber_*`) | One OS thread + instance per fiber, handing off a baton | Every scheduler worker uses them. See [host.md](host.md#fibers) |
+| JSPI fibers (`*_fiber_*`) | Pooled OS threads + instances, handing off a baton | Every scheduler worker uses them. See [host.md](host.md#fibers) |
 | WebGPU (emdawnwebgpu ABI) | [wgpu](https://wgpu.rs) | Implemented: wasm object address → wgpu object table, like the glue's `jsObjects`. See [host.md](host.md#rendering) |
 | WebGL2 fallback | not planned | WebGPU path only |
 | Canvas, DOM events, pointer lock, gamepad | [winit](https://github.com/rust-windowing/winit) (+ gilrs for gamepads) | Translate to the HTML event structs Emscripten writes into wasm memory |
@@ -35,7 +35,7 @@ Add a crate when a subsystem (renderer, net, audio) grows big enough to justify 
 
 ## Open problems
 
-1. **Fibers.** Solved with OS threads; see [host.md](host.md#fibers). wasmtime async would need several suspended calls on one store at once, which it cannot do. A fiber is a thread with its own instance, so it shares memory and TLS but not wasm globals; this is fine as long as the engine only changes the stack globals per fiber.
+1. **Fibers.** Solved with pooled OS threads; see [host.md](host.md#fibers). wasmtime async would need several suspended calls on one store at once, which it cannot do. A fiber is a thread with its own instance, so it shares memory and TLS but not wasm globals; this is fine as long as the engine only changes the stack globals per fiber.
 2. **embind.** `_embind_register_*` builds a JS-side type registry at startup. The host has to mirror enough of it to call the setters in engine-api.md and to handle anything the engine calls through `emval`.
 3. **Emscripten glue behaviour.** Many imports assume details of the generated JS (memory layout of event structs, proxying queues). `WebClient.js` is the reference; check against it, not against Emscripten docs, because Roblox patches it.
 4. **Version drift.** The client updates often and imports can change. The host should check the import list at load time and fail clearly on anything unknown.

@@ -10,21 +10,23 @@
 //! `destroy(id)` resumes `id` with 0, which makes `fiber_entry` hit `unreachable`; the glue
 //! swallows that trap.
 //!
-//! Natively each fiber is an OS thread with its own store and instance. It gets the owning
+//! Natively each fiber runs on a pooled worker: an OS thread with its own store and instance. It gets the owning
 //! thread's globals (TLS base, thread pointer, ...) and its own stack pointer and limits. Exactly
 //! one context of an engine thread runs at a time: a parked context blocks on a channel until it
 //! is resumed. A destroyed fiber is resumed with [`FiberKilled`], which unwinds it without running
 //! more wasm, like the trap in the browser.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use wasmtime::error::Context as _;
 use wasmtime::{AsContextMut, Mutability, Store, Val};
 
 use crate::imp;
 use crate::imports::Reg;
-use crate::runtime::{Ctx, Runtime, THREAD_STACK, globals, handle_call, instantiate};
+use crate::runtime::{
+    Ctx, Queue, Runtime, THREAD_STACK, ThreadShared, globals, handle_call, instantiate,
+};
 
 enum Resume {
     Value(u32),
@@ -43,10 +45,15 @@ impl std::fmt::Display for FiberKilled {
 
 impl std::error::Error for FiberKilled {}
 
-/// Parked fiber contexts, by fiber id (`resumptions` in the glue).
+/// Idle fiber workers kept for reuse; more than this many exit instead.
+const MAX_IDLE_WORKERS: usize = 512;
+
+/// Parked fiber contexts, by fiber id (`resumptions` in the glue), and the worker pool.
 #[derive(Debug, Default)]
 pub struct Fibers {
     parked: Mutex<HashMap<u32, mpsc::Sender<Resume>>>,
+    /// Idle workers: OS threads with an instantiated store, waiting for their next fiber.
+    idle: Mutex<Vec<mpsc::Sender<Job>>>,
 }
 
 impl Fibers {
@@ -105,37 +112,99 @@ struct Spawn {
     globals: Vec<(usize, Val)>,
 }
 
-fn run_fiber(mut store: Store<Ctx>, s: Spawn) -> wasmtime::Result<()> {
+/// A fiber to run, with the owning engine thread's context.
+struct Job {
+    queue: Arc<Queue>,
+    is_main: bool,
+    shared: Arc<ThreadShared>,
+    name: String,
+    spawn: Spawn,
+}
+
+fn run_fiber(store: &mut Store<Ctx>, s: Spawn) -> wasmtime::Result<()> {
     let ex = store.data().ex()?;
     for (i, v) in s.globals {
-        ex.globals[i].set(&mut store, v)?;
+        ex.globals[i].set(&mut *store, v)?;
     }
-    ex.set_stack_limits.call(&mut store, (s.stack, s.limit))?;
-    ex.set_stack_ptr.call(&mut store, s.stack)?;
-    let r = ex.fiber_entry.call(&mut store, (s.id, s.func, s.arg));
-    handle_call(&mut store, "fiber_entry", r)?;
+    ex.set_stack_limits.call(&mut *store, (s.stack, s.limit))?;
+    ex.set_stack_ptr.call(&mut *store, s.stack)?;
+    let r = ex.fiber_entry.call(&mut *store, (s.id, s.func, s.arg));
+    handle_call(store, "fiber_entry", r)?;
     tracing::debug!("[{}] fiber returned", store.data().name);
     Ok(())
 }
 
+/// A fiber worker: runs one fiber after another on the same OS thread and store. A fiber's
+/// complete state is its globals (copied in by every job) and its stack in linear memory, so a
+/// store whose fiber ended (returned, or unwound with [`FiberKilled`]) is as good as new. This
+/// replaces a thread spawn and an instantiation per fiber with a channel send.
+fn worker(rt: &Arc<Runtime>, mut job: Job) {
+    let mut store = match instantiate(
+        rt,
+        job.queue.clone(),
+        job.is_main,
+        job.shared.clone(),
+        job.name.clone(),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!("[{}] fiber instantiation failed: {e:?}", job.name);
+            return;
+        }
+    };
+    loop {
+        let d = store.data_mut();
+        d.queue = job.queue;
+        d.is_main = job.is_main;
+        d.shared = job.shared;
+        d.name = job.name;
+        match run_fiber(&mut store, job.spawn) {
+            Ok(()) => {}
+            Err(e) if e.root_cause().downcast_ref::<FiberKilled>().is_some() => {
+                tracing::debug!("[{}] fiber destroyed", store.data().name);
+            }
+            Err(e) => tracing::error!("[{}] fiber died: {e:?}", store.data().name),
+        }
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut idle = Runtime::lock(&rt.fibers.idle);
+            if idle.len() >= MAX_IDLE_WORKERS {
+                return;
+            }
+            idle.push(tx);
+        }
+        match rx.recv() {
+            Ok(next) => job = next,
+            Err(_) => return,
+        }
+    }
+}
+
 fn spawn_fiber(owner: &Ctx, spawn: Spawn) -> wasmtime::Result<()> {
     let d = owner;
-    let (rt, queue, is_main, shared) = (d.rt.clone(), d.queue.clone(), d.is_main, d.shared.clone());
     let name = format!("{}/f{:x}", d.name.split('/').next().unwrap_or(""), spawn.id);
+    let mut job = Job {
+        queue: d.queue.clone(),
+        is_main: d.is_main,
+        shared: d.shared.clone(),
+        name,
+        spawn,
+    };
+    // Reuse an idle worker if there is one.
+    loop {
+        let Some(tx) = Runtime::lock(&d.rt.fibers.idle).pop() else {
+            break;
+        };
+        match tx.send(job) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::SendError(j)) => job = j,
+        }
+    }
+    let rt = d.rt.clone();
     std::thread::Builder::new()
-        .name(format!("em-fiber-{:x}", spawn.id))
+        .name("em-fiber".into())
         .stack_size(THREAD_STACK)
-        .spawn(move || {
-            let result = instantiate(&rt, queue, is_main, shared, name.clone())
-                .and_then(|store| run_fiber(store, spawn));
-            match result {
-                Ok(()) => {}
-                Err(e) if e.root_cause().downcast_ref::<FiberKilled>().is_some() => {
-                    tracing::debug!("[{name}] fiber destroyed");
-                }
-                Err(e) => tracing::error!("[{name}] fiber died: {e:?}"),
-            }
-        })?;
+        .spawn(move || worker(&rt, job))?;
     Ok(())
 }
 
