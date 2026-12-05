@@ -26,6 +26,9 @@ wgpu.workspace = true
 winit.workspace = true
 wtransport.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pipewire"] }
+
 [dev-dependencies]
 wat = "1"
 

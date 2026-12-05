@@ -120,7 +120,7 @@ The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport
 
 ## Audio
 
-`audio.rs` ports FMOD's `audio-processor-fast.js` AudioWorklet path onto [`cpal`](https://docs.rs/cpal), wired through the audio `EM_ASM` blocks in `asmconst.rs`:
+`audio.rs` ports FMOD's `audio-processor-fast.js` AudioWorklet path onto [`cpal`](https://docs.rs/cpal), wired through the audio `EM_ASM` blocks in `asmconst.rs`. On Linux it selects `HostId::PipeWire` first, falling back to `cpal::default_host()` (best-effort):
 
 - FMOD allocates a planar `f32` double buffer (`2 × channels × buffer_size` floats) and a 32-bit futex word in shared wasm memory, then passes their offsets in `mFastpathPayload`.
 - Because there is no browser autoplay gate natively, we call the `resume_audio()` embind function once FMOD registers its fastpath buffer.

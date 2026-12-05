@@ -25,13 +25,13 @@ Run `just` to list them. Main ones:
 | `just chrome` / `just chrome-refresh` | Debug Chrome on CDP port 9222 using `.chrome-debug/profile` (a copy of `~/.config/google-chrome`; `refresh` re-copies) |
 | `just inspect [url]` | Load a page in that Chrome; dump console, network errors, screenshot |
 
-## Platform policy: Wayland first
+## Platform policy: Wayland and PipeWire first
 
-On Linux, charon targets **Wayland**. X11 is best-effort: if it works, it works.
+On Linux, charon targets **Wayland** for windowing/input and **PipeWire** for audio. X11 and PulseAudio/ALSA are best-effort: if they work, they work.
 
-- Design and test the windowing and input code for Wayland. Run every manual or scripted window test in a Wayland session (`charon` logs `window backend: Wayland` at start-up).
-- Don't add X11-only workarounds or legacy patch-ups. Where winit offers a Wayland path with an X11 fallback (pointer lock: `CursorGrabMode::Locked`, falling back to `Confined`), keep the fallback trivial.
-- An X11-only bug is not a blocker.
+- Design and test windowing/input code for Wayland (`charon` logs `window backend: Wayland` at start-up) and audio code for PipeWire (`charon` logs `[Audio] backend: PipeWire`).
+- Don't add X11-only or PulseAudio/ALSA-only workarounds or legacy patch-ups. Where winit or cpal offers a Wayland/PipeWire path with a fallback (pointer lock: `CursorGrabMode::Locked`, falling back to `Confined`; audio: `HostId::PipeWire`, falling back to `default_host()`), keep the fallback trivial.
+- An X11-only or non-PipeWire audio bug is not a blocker.
 
 ## Testing input
 
