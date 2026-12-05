@@ -36,6 +36,7 @@ mod fetch;
 mod fiber;
 pub mod gpu;
 mod imports;
+pub mod input;
 pub mod mem;
 pub mod module;
 pub mod net;

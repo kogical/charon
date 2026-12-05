@@ -25,6 +25,25 @@ Run `just` to list them. Main ones:
 | `just chrome` / `just chrome-refresh` | Debug Chrome on CDP port 9222 using `.chrome-debug/profile` (a copy of `~/.config/google-chrome`; `refresh` re-copies) |
 | `just inspect [url]` | Load a page in that Chrome; dump console, network errors, screenshot |
 
+## Platform policy: Wayland first
+
+On Linux, charon targets **Wayland**. X11 is best-effort: if it works, it works.
+
+- Design and test the windowing and input code for Wayland. Run every manual or scripted window test in a Wayland session (`charon` logs `window backend: Wayland` at start-up).
+- Don't add X11-only workarounds or legacy patch-ups. Where winit offers a Wayland path with an X11 fallback (pointer lock: `CursorGrabMode::Locked`, falling back to `Confined`), keep the fallback trivial.
+- An X11-only bug is not a blocker.
+
+## Testing input
+
+`charon run --input "<seconds> <action>"` (repeatable) plays scripted input through the same path as the window: `move X Y`, `click X Y [button]`, `key CODE [hold]`, `down CODE`, `up CODE`, `wheel DY`. Coordinates are canvas pixels and codes are DOM codes (`KeyW`, `Space`). Example: in the default place (2551991523), clicking PLAY spawns the avatar:
+
+```
+cargo run -p charon -- run --window --place 2551991523 --seconds 38 --screenshot .cache/shot.png \
+    --input "25 click 640 455" --input "30 key KeyW 3"
+```
+
+Prefer this to OS-level injection (uinput, ydotool), which would drive the user's real desktop.
+
 ## Lints
 
 Workspace-wide lint levels are in `[workspace.lints]` in the root `Cargo.toml`; each crate opts in with `[lints] workspace = true`. `unsafe_code` is denied by default. Crates that must use it (the host, for raw wasm memory) allow it in their own `lib.rs` with a comment saying why.

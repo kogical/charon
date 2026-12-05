@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 
+mod script;
 mod window;
 
 /// Outcome of the engine's main thread.
@@ -52,6 +53,11 @@ enum Command {
         /// With `--window`: save the presented frame to this PNG every ~2 s.
         #[arg(long)]
         screenshot: Option<PathBuf>,
+        /// Scripted input, repeatable: `"<seconds> <action>"` with actions `move X Y`,
+        /// `click X Y [button]`, `key CODE [hold-seconds]`, `down CODE`, `up CODE`,
+        /// `wheel DY` (canvas pixels, DOM key codes like `KeyW`). Times count from start-up.
+        #[arg(long = "input")]
+        input: Vec<String>,
     },
 }
 
@@ -77,7 +83,9 @@ fn main() -> anyhow::Result<()> {
             instantiate_only,
             window,
             screenshot,
+            input,
         } => {
+            let input = script::parse(&input)?;
             let opts = charon_host::LaunchOptions {
                 place_id: place,
                 cache_dir: cache,
@@ -85,7 +93,7 @@ fn main() -> anyhow::Result<()> {
                 run_for: seconds.map(Duration::from_secs_f64),
                 gpu: window,
             };
-            run(&opts, &cookie_file, instantiate_only, screenshot)
+            run(&opts, &cookie_file, instantiate_only, screenshot, input)
         }
     }
 }
@@ -106,6 +114,7 @@ fn run(
     cookie_file: &Path,
     instantiate_only: bool,
     screenshot: Option<PathBuf>,
+    input: Vec<script::Step>,
 ) -> anyhow::Result<()> {
     // The main thread is reserved for the window event loop, so tokio is built by hand and the
     // engine's main thread is a dedicated OS thread.
@@ -134,6 +143,9 @@ fn run(
     }
     if let Some(path) = screenshot {
         rt.gpu.set_screenshot(path);
+    }
+    if !input.is_empty() {
+        script::spawn(&rt, input)?;
     }
     let result = if opts.gpu {
         window::run(&rt, tokio.handle())?

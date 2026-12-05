@@ -110,33 +110,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         }
     );
 
-    // Input: accept registrations, never deliver events (out of scope).
-    for n in [
-        "emscripten_set_mousedown_callback_on_thread",
-        "emscripten_set_mouseup_callback_on_thread",
-        "emscripten_set_mousemove_callback_on_thread",
-        "emscripten_set_mouseenter_callback_on_thread",
-        "emscripten_set_mouseleave_callback_on_thread",
-        "emscripten_set_keydown_callback_on_thread",
-        "emscripten_set_keyup_callback_on_thread",
-        "emscripten_set_touchstart_callback_on_thread",
-        "emscripten_set_touchend_callback_on_thread",
-        "emscripten_set_touchmove_callback_on_thread",
-        "emscripten_set_touchcancel_callback_on_thread",
-        "emscripten_set_wheel_callback_on_thread",
-        "emscripten_set_blur_callback_on_thread",
-        "emscripten_set_focus_callback_on_thread",
-        "emscripten_set_pointerlockerror_callback_on_thread",
-    ] {
-        if r.wants(n) {
-            r.linker.func_wrap(
-                "env",
-                n,
-                |_t: u32, _u: u32, _cap: i32, _f: u32, _th: u32| 0i32,
-            )?;
-            r.done(n);
-        }
-    }
+    // Input lives in `input.rs`; visibility and gamepads: accepted, never fired.
     for n in [
         "emscripten_set_visibilitychange_callback_on_thread",
         "emscripten_set_gamepadconnected_callback_on_thread",
@@ -154,11 +128,6 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         "preallocate_emscripten_key_event_buffer",
         |_c, _p: u32| { Ok(()) }
     );
-    imp!(r, "emscripten_request_pointerlock", |_c,
-                                               _t: u32,
-                                               _defer: i32|
-     -> i32 { Ok(-1) });
-    imp!(r, "emscripten_exit_pointerlock", |_c| -> i32 { Ok(-1) });
     imp!(r, "emscripten_sample_gamepad_data", |_c| -> i32 { Ok(-1) });
     imp!(r, "emscripten_get_num_gamepads", |_c| -> i32 { Ok(0) });
     imp!(r, "emscripten_get_gamepad_status", |_c,

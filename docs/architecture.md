@@ -12,7 +12,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 | JSPI fibers (`*_fiber_*`) | Pooled OS threads + instances, handing off a baton | Every scheduler worker uses them. See [host.md](host.md#fibers) |
 | WebGPU (emdawnwebgpu ABI) | [wgpu](https://wgpu.rs) | Implemented: wasm object address → wgpu object table, like the glue's `jsObjects`. See [host.md](host.md#rendering) |
 | WebGL2 fallback | not planned | WebGPU path only |
-| Canvas, DOM events, pointer lock, gamepad | [winit](https://github.com/rust-windowing/winit) (+ gilrs for gamepads) | Translate to the HTML event structs Emscripten writes into wasm memory |
+| Canvas, DOM events, pointer lock, gamepad | [winit](https://github.com/rust-windowing/winit) (+ gilrs for gamepads, not yet) | Keyboard, mouse, wheel, focus and pointer lock are done: they are translated into the glue's event structs (see [host.md](host.md#input)). Linux targets Wayland; X11 is best-effort |
 | Text input overlay (`#input-textarea`) | winit IME + our own text state | Engine draws the text box; we only own the editing state |
 | AudioWorklet | [cpal](https://github.com/RustAudio/cpal) callback reading the shared double buffer | Same futex handshake as `audio-processor-fast.js` |
 | `fetch` / XHR (`emscripten_start_fetch`, `js_fetch_file`) | HTTP client with a cookie jar holding `.ROBLOSECURITY` | Browser normally attaches cookies; we do it ourselves |

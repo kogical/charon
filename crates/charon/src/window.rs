@@ -4,22 +4,28 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use charon_host::input::{self, Event, Modifiers};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::EngineResult;
 
-/// Sent by the engine thread when it stops.
+/// Events for the winit thread from engine threads.
 #[derive(Debug)]
-struct EngineStopped;
+enum UserEvent {
+    /// The engine stopped.
+    EngineStopped,
+    /// The engine requested (`true`) or released pointer lock.
+    PointerLock(bool),
+}
 
 struct App {
     rt: Arc<charon_host::Runtime>,
     io: tokio::runtime::Handle,
-    proxy: EventLoopProxy<EngineStopped>,
+    proxy: EventLoopProxy<UserEvent>,
     window: Option<Arc<Window>>,
     engine: Option<std::thread::JoinHandle<EngineResult>>,
     error: Option<anyhow::Error>,
@@ -31,6 +37,7 @@ impl App {
             .with_title("charon")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let window = Arc::new(el.create_window(attrs).context("creating window")?);
+        log_backend(el);
         let size = window.inner_size();
         charon_host::platform::set_canvas_size(size.width, size.height);
         let gpu = charon_host::gpu::Gpu::for_window(
@@ -41,14 +48,39 @@ impl App {
         self.rt.gpu.install(gpu);
         self.window = Some(window);
         let proxy = self.proxy.clone();
+        self.rt.input.set_pointer_lock_hook(move |on| {
+            let _ = proxy.send_event(UserEvent::PointerLock(on));
+        });
+        let proxy = self.proxy.clone();
         self.engine = Some(crate::spawn_engine(&self.rt, move |_| {
-            let _ = proxy.send_event(EngineStopped);
+            let _ = proxy.send_event(UserEvent::EngineStopped);
         })?);
         Ok(())
     }
+
+    /// Grab and hide the cursor while the engine holds pointer lock (and the window has focus).
+    fn apply_pointer_lock(&self, on: bool) {
+        let Some(w) = &self.window else {
+            return;
+        };
+        if on {
+            if w.set_cursor_grab(CursorGrabMode::Locked).is_err()
+                && let Err(e) = w.set_cursor_grab(CursorGrabMode::Confined)
+            {
+                tracing::warn!("pointer lock: cannot grab the cursor: {e}");
+            }
+        } else {
+            let _ = w.set_cursor_grab(CursorGrabMode::None);
+        }
+        w.set_cursor_visible(!on);
+    }
+
+    fn input(&self, ev: Event) {
+        input::send(&self.rt, ev);
+    }
 }
 
-impl ApplicationHandler<EngineStopped> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() || self.error.is_some() {
             return;
@@ -68,14 +100,74 @@ impl ApplicationHandler<EngineStopped> for App {
             WindowEvent::Resized(size) => {
                 charon_host::platform::set_canvas_size(size.width, size.height);
             }
+            // The canvas is the window's physical size at device pixel ratio 1, so physical
+            // positions are canvas pixels.
+            WindowEvent::CursorMoved { position, .. } => self.input(Event::CursorMoved {
+                x: position.x,
+                y: position.y,
+            }),
+            WindowEvent::CursorEntered { .. } => self.input(Event::CursorInside(true)),
+            WindowEvent::CursorLeft { .. } => self.input(Event::CursorInside(false)),
+            WindowEvent::MouseInput { state, button, .. } => self.input(Event::Button {
+                pressed: state == ElementState::Pressed,
+                button: input::dom_button(button),
+            }),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = input::dom_wheel(delta);
+                self.input(Event::Wheel { dx, dy });
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                self.input(Event::Key(input::dom_key(&event)));
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                let s = m.state();
+                self.input(Event::Modifiers(Modifiers {
+                    ctrl: s.control_key(),
+                    shift: s.shift_key(),
+                    alt: s.alt_key(),
+                    meta: s.super_key(),
+                }));
+            }
+            WindowEvent::Focused(on) => {
+                // Like the browser, give the cursor back while unfocused.
+                if self.rt.input.pointer_locked() {
+                    self.apply_pointer_lock(on);
+                }
+                self.input(Event::Focus(on));
+            }
             _ => {}
         }
     }
 
-    fn user_event(&mut self, el: &ActiveEventLoop, _event: EngineStopped) {
-        el.exit();
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
+            && self.rt.input.pointer_locked()
+        {
+            self.input(Event::RawMotion { dx, dy });
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::EngineStopped => el.exit(),
+            UserEvent::PointerLock(on) => self.apply_pointer_lock(on),
+        }
     }
 }
+
+/// Linux targets Wayland; X11 is best-effort (see `docs/development.md`).
+#[cfg(target_os = "linux")]
+fn log_backend(el: &ActiveEventLoop) {
+    use winit::platform::wayland::ActiveEventLoopExtWayland as _;
+    if el.is_wayland() {
+        tracing::info!("window backend: Wayland");
+    } else {
+        tracing::warn!("window backend: X11 (best-effort; Wayland is the supported backend)");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn log_backend(_el: &ActiveEventLoop) {}
 
 /// Open the window, start the engine and run the event loop until the window closes or the
 /// engine stops. Returns the engine's result (`Ok` if the window was closed first).
@@ -83,7 +175,7 @@ pub(crate) fn run(
     rt: &Arc<charon_host::Runtime>,
     io: &tokio::runtime::Handle,
 ) -> anyhow::Result<EngineResult> {
-    let event_loop = EventLoop::<EngineStopped>::with_user_event()
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("creating event loop")?;
     let mut app = App {
