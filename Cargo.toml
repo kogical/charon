@@ -26,6 +26,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     "brotli",
     "json",
 ] }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 parley = "0.14.0"
 png = "0.18.1"
@@ -36,6 +37,7 @@ vello_cpu = { version = "0.4.0", default-features = false, features = [
 ] }
 wgpu = "31.0.1"
 wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "quinn"] }
+wasmparser = { version = "0.264.0", default-features = false, features = ["std", "simd"] }
 winit = "0.30.13"
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }

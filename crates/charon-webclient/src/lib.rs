@@ -2,9 +2,11 @@
 //!
 //! See `docs/webclient/downloads.md`.
 
+pub mod abi;
 mod asmconsts;
 mod fsindex;
 
+pub use abi::{AbiDiff, Fingerprint};
 pub use asmconsts::parse_asm_consts;
 pub use fsindex::{FsIndexEntry, FsIndexError, parse_fsindex};
 
