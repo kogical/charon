@@ -6,3 +6,6 @@
 
 # Rust
 /target/
+
+# Login cookie — never commit
+.secrets
