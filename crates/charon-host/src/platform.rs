@@ -19,6 +19,12 @@ pub fn set_canvas_size(w: u32, h: u32) {
     RESIZE_PENDING.store(true, Ordering::Release);
 }
 
+/// Current canvas size in physical pixels.
+#[must_use]
+pub fn canvas_size() -> (u32, u32) {
+    size()
+}
+
 fn size() -> (u32, u32) {
     (
         CANVAS_W.load(Ordering::Relaxed),

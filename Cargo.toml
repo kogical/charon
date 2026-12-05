@@ -24,6 +24,9 @@ reqwest = { version = "0.13", default-features = false, features = [
     "json",
 ] }
 serde_json = "1"
+png = "0.18.1"
+wgpu = "31.0.1"
+winit = "0.30.13"
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
 wasmtime = { version = "51.0.1", default-features = false, features = [
     "addr2line",

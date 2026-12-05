@@ -164,10 +164,9 @@ fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Resu
         return Ok(f64::from(u32::from_le_bytes(b)));
     }
     if has("preinitializedWebGPUDevice") {
-        if has("rbxDeviceLost ? 1") {
-            return Ok(0.0);
-        }
-        if has(".lost.then") {
+        // `.lost.then(...)` arms the device-lost flag; `.rbxDeviceLost?1:0` polls it. Our device
+        // is never lost (wgpu reports problems through the uncaptured-error handler).
+        if has(".lost.then") || has("rbxDeviceLost") {
             return Ok(0.0);
         }
         // "Is there a pre-initialised WebGPU device?"

@@ -18,6 +18,7 @@ Run `just` to list them. Main ones:
 | `just test` | `cargo test --workspace` |
 | `just ci` | lint + test (what CI should run) |
 | `just engine [place] [seconds]` | Boot the engine natively for a place, headless, and print import hits (see [host.md](host.md)) |
+| `just play [place] [seconds] [--screenshot f.png]` | Same in a window, rendered with wgpu |
 | `just engine-instantiate` | Compile/cache and instantiate the engine only |
 | `just secret-check` | Check `.secrets/roblosecurity` is a valid login (prints user id/name only) |
 | `just webclient-fetch [version]` | Download the current web client into `.cache/webclient/<version>/` |

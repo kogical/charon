@@ -10,7 +10,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 | Web Workers (pthreads) | OS threads, one `Store` + `Instance` each, sharing one `Module` and `SharedMemory` | Same pattern as wasi-threads. TLS/stack setup follows the glue's `cmd: 1/2` worker messages |
 | JSPI (`__asyncjs__*`) | Plain blocking calls for I/O and futex | Native threads can block, so most async imports become sync |
 | JSPI fibers (`*_fiber_*`) | One OS thread + instance per fiber, handing off a baton | Every scheduler worker uses them. See [host.md](host.md#fibers) |
-| WebGPU (emdawnwebgpu ABI) | [wgpu](https://wgpu.rs) | Imports pass integer handles; keep handle tables like the glue does and call back into `emwgpuCreate*` exports |
+| WebGPU (emdawnwebgpu ABI) | [wgpu](https://wgpu.rs) | Implemented: wasm object address → wgpu object table, like the glue's `jsObjects`. See [host.md](host.md#rendering) |
 | WebGL2 fallback | not planned | WebGPU path only |
 | Canvas, DOM events, pointer lock, gamepad | [winit](https://github.com/rust-windowing/winit) (+ gilrs for gamepads) | Translate to the HTML event structs Emscripten writes into wasm memory |
 | Text input overlay (`#input-textarea`) | winit IME + our own text state | Engine draws the text box; we only own the editing state |

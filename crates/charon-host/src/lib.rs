@@ -56,6 +56,7 @@ use wasmtime::{Linker, MemoryType, SharedMemory};
 
 pub use player::{HostConfig, LaunchOptions, prepare};
 pub use runtime::Runtime;
+pub use wasmtime::Error;
 
 /// Memory pages `WasmPlayer.js` uses (`FIntWasmMemoryPages`, default 32768 = 2 GiB).
 pub const DEFAULT_MEMORY_PAGES: u32 = 32768;
