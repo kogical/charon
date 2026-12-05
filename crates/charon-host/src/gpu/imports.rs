@@ -387,6 +387,7 @@ fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, s
             handle_call(store, "emwgpuOnMapAsyncCompleted", r).map(|_| ())
         }));
     });
+    rt.gpu.notify_poll();
     Ok(())
 }
 
@@ -1477,7 +1478,28 @@ fn queue_submit(c: &mut C<'_>, _queue: u32, n: u32, at: u32) -> R<()> {
         v
     };
     rt.gpu.gpu()?.queue.submit(bufs);
+    rt.gpu.notify_poll();
     Ok(())
+}
+
+/// Copy `size` bytes from wasm memory into a reusable thread-local scratch buffer and pass the
+/// slice to `f`, avoiding per-call heap allocations on hot buffer/texture uploads.
+fn with_upload_bytes<T>(mem: Mem, addr: u32, size: u32, f: impl FnOnce(&[u8]) -> T) -> R<T> {
+    std::thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SCRATCH.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.resize(size as usize, 0);
+        mem.read_into(addr, &mut buf)?;
+        let out = f(&buf);
+        // Release oversized scratch buffers (> 8 MiB) so peak allocations don't stick around.
+        if buf.capacity() > 8 << 20 {
+            buf.clear();
+            buf.shrink_to(1 << 20);
+        }
+        Ok(out)
+    })
 }
 
 fn queue_write_buffer(
@@ -1488,11 +1510,15 @@ fn queue_write_buffer(
     data: u32,
     size: u32,
 ) -> R<()> {
+    if size == 0 {
+        return Ok(());
+    }
     let rt = rt(c);
     let b = obj!(rt.gpu.lock(), buf, Buffer);
-    let bytes = rt.mem.read_bytes(data, size as usize)?;
-    rt.gpu.gpu()?.queue.write_buffer(&b, off as u64, &bytes);
-    Ok(())
+    let gpu = rt.gpu.gpu()?;
+    with_upload_bytes(rt.mem, data, size, |bytes| {
+        gpu.queue.write_buffer(&b, off as u64, bytes);
+    })
 }
 
 fn queue_write_texture(
@@ -1507,14 +1533,12 @@ fn queue_write_texture(
     let rt = rt(c);
     let mem = rt.mem;
     let d = copy_texture(&rt.gpu.lock(), mem, dst)?;
-    let bytes = mem.read_bytes(data, size as usize)?;
-    rt.gpu.gpu()?.queue.write_texture(
-        d.info(),
-        &bytes,
-        copy_layout(mem, layout)?,
-        extent(mem, ext)?,
-    );
-    Ok(())
+    let layout = copy_layout(mem, layout)?;
+    let ext = extent(mem, ext)?;
+    let gpu = rt.gpu.gpu()?;
+    with_upload_bytes(mem, data, size, |bytes| {
+        gpu.queue.write_texture(d.info(), bytes, layout, ext);
+    })
 }
 
 // ---- surface and presentation -------------------------------------------------------------
@@ -1583,16 +1607,23 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
         };
         (src, cb)
     };
-    gpu.queue.submit(cb);
     let frame = match gpu.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            if let Some(cb) = cb {
+                gpu.queue.submit([cb]);
+                rt.gpu.notify_poll();
+            }
             if let Some(cfg) = crate::runtime::Runtime::lock(&gpu.surface_config).as_ref() {
                 gpu.surface.configure(&gpu.device, cfg);
             }
             return Ok(());
         }
         other => {
+            if let Some(cb) = cb {
+                gpu.queue.submit([cb]);
+                rt.gpu.notify_poll();
+            }
             tracing::debug!("[WebGPU] no surface texture this frame: {other:?}");
             return Ok(());
         }
@@ -1615,7 +1646,13 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
         };
         overlay.draw(&gpu.device, &gpu.queue, &mut enc, &frame.texture, &snap);
     }
-    gpu.queue.submit([enc.finish()]);
+    let copy_cb = enc.finish();
+    // Submit the engine's frame commands and the surface copy in a single queue submission.
+    match cb {
+        Some(frame_cb) => gpu.queue.submit([frame_cb, copy_cb]),
+        None => gpu.queue.submit([copy_cb]),
+    };
+    rt.gpu.notify_poll();
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
     if let Some(path) = rt.gpu.screenshot_path()
         && (n == 30 || (n > 0 && n.is_multiple_of(120)))

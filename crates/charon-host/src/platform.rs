@@ -32,6 +32,26 @@ fn size() -> (u32, u32) {
     )
 }
 
+/// Total host RAM in MiB (falls back to 16 GiB if unavailable so the engine picks desktop tier).
+fn system_memory_mb() -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(s) = std::fs::read_to_string("/proc/meminfo") {
+            for line in s.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:")
+                    && let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|v| v.parse::<u64>().ok())
+                {
+                    return (kb / 1024).min(i32::MAX as u64) as i32;
+                }
+            }
+        }
+    }
+    16_384
+}
+
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     // Canvas and display.
     imp!(r, "emscripten_get_canvas_element_size", |c,
@@ -95,17 +115,34 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(r, "is_mouse_sourced_event", |_c| -> i32 { Ok(1) });
     imp!(r, "read_host_info_int", |c, key: u32| -> i32 {
         let key = c.data().rt.mem.cstr(key)?;
+        let (cw, ch) = size();
         Ok(match key.as_str() {
             "cpuLogicalCount" => std::thread::available_parallelism().map_or(4, |n| n.get() as i32),
-            "memoryMB" => 8192,
+            "memoryMB" => system_memory_mb(),
+            "screenWidthPx" | "screenWidthDip" => cw as i32,
+            "screenHeightPx" | "screenHeightDip" => ch as i32,
+            "dpi" => 96,
             _ => 0,
         })
     });
     imp!(
         r,
         "read_host_info_string",
-        |c, _key: u32, buf: u32, cap: i32| {
-            c.data().rt.mem.write_cstr(buf, "", cap.max(0) as usize)?;
+        |c, key: u32, buf: u32, cap: i32| {
+            let key = c.data().rt.mem.cstr(key)?;
+            let val: String = match key.as_str() {
+                "gpuVendor" => c
+                    .data()
+                    .rt
+                    .gpu
+                    .adapter_info()
+                    .map_or_default(|i| format!("{:#x}", i.vendor)),
+                "gpuRenderer" => c.data().rt.gpu.adapter_info().map_or_default(|i| i.name),
+                "hostOS" | "osName" => std::env::consts::OS.to_owned(),
+                "browserName" => "charon".to_owned(),
+                _ => String::new(),
+            };
+            c.data().rt.mem.write_cstr(buf, &val, cap.max(0) as usize)?;
             Ok(())
         }
     );

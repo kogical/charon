@@ -329,7 +329,7 @@ impl Runtime {
             .as_secs_f64()
             * 1000.0;
         let mem = Mem::new(&memory);
-        let stats = ImportStats::new(&module);
+        let stats = ImportStats::new(&module, config.collect_stats);
         Self {
             config,
             engine,
@@ -501,6 +501,7 @@ pub fn handle_call<T>(
                     ctx.data().name
                 );
                 ctx.data().rt.exiting.store(true, Ordering::SeqCst);
+                ctx.data().rt.main_queue.terminate();
                 Err(e)
             }
             None => Err(e.context(format!("trap in {what}"))),
@@ -630,12 +631,35 @@ pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime
             return Ok(());
         }
         if store.data().main_loop() {
-            // Drain everything already queued, then iterate.
-            while let Some(task) = queue_try(&queue) {
-                run_task(store, task)?;
+            // Drain everything already queued, and wait on the queue's condvar until the next
+            // 1 ms tick so incoming input/network/mailbox tasks wake the main thread immediately
+            // instead of sleeping blindly.
+            let mut next_tick = last_iter + Duration::from_millis(1);
+            if let Some(d) = deadline {
+                next_tick = next_tick.min(d);
             }
-            if let Some(rest) = Duration::from_millis(1).checked_sub(last_iter.elapsed()) {
-                std::thread::sleep(rest);
+            loop {
+                while let Some(task) = queue_try(&queue) {
+                    run_task(store, task)?;
+                    if store.data().rt.exiting.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                }
+                if Instant::now() >= next_tick {
+                    break;
+                }
+                match queue.next(Some(next_tick)) {
+                    Some(task) => {
+                        run_task(store, task)?;
+                        if store.data().rt.exiting.load(Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                    }
+                    None => break,
+                }
+            }
+            if store.data().rt.exiting.load(Ordering::Relaxed) {
+                return Ok(());
             }
             last_iter = Instant::now();
             let ex = store.data().ex()?;
