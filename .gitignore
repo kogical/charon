@@ -6,3 +6,6 @@
 
 # Rust
 /target/
+
+# Credentials (.ROBLOSECURITY etc.) — never commit
+.secrets/
