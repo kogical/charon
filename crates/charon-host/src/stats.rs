@@ -9,6 +9,7 @@ use wasmtime::{ExternType, Module};
 /// Hit counters for every function import, by name.
 #[derive(Debug)]
 pub struct ImportStats {
+    enabled: bool,
     names: Vec<String>,
     index: HashMap<String, usize>,
     hits: Vec<AtomicU64>,
@@ -16,7 +17,7 @@ pub struct ImportStats {
 }
 
 impl ImportStats {
-    pub(crate) fn new(module: &Module) -> Self {
+    pub(crate) fn new(module: &Module, enabled: bool) -> Self {
         let names: Vec<String> = module
             .imports()
             .filter(|i| matches!(i.ty(), ExternType::Func(_)))
@@ -33,11 +34,18 @@ impl ImportStats {
             .map(|_| std::sync::atomic::AtomicBool::new(false))
             .collect();
         Self {
+            enabled,
             names,
             index,
             hits,
             stubbed,
         }
+    }
+
+    /// Whether per-import hit counting is active.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Index of import `name`.
@@ -46,13 +54,19 @@ impl ImportStats {
         self.index.get(name).copied()
     }
 
-    /// Record a call; returns `true` on the first one.
+    /// Record a call when stats collection is enabled; returns `true` on the first one.
+    #[inline]
     pub fn hit(&self, idx: usize) -> bool {
+        if !self.enabled {
+            return false;
+        }
         self.hits[idx].fetch_add(1, Ordering::Relaxed) == 0
     }
 
-    pub(crate) fn mark_stub(&self, idx: usize) {
+    /// Always record a stub call so the first call logs a warning even when stats are off.
+    pub fn hit_stub(&self, idx: usize) -> bool {
         self.stubbed[idx].store(true, Ordering::Relaxed);
+        self.hits[idx].fetch_add(1, Ordering::Relaxed) == 0
     }
 
     /// Name of import `idx`.

@@ -125,12 +125,14 @@ struct State {
 }
 
 type LockHook = Box<dyn Fn(bool) + Send + Sync>;
+type FullscreenHook = Box<dyn Fn() + Send + Sync>;
 
 /// Input state shared by the window and the engine.
 #[derive(Default)]
 pub struct Input {
     state: Mutex<State>,
     lock_hook: Mutex<Option<LockHook>>,
+    fullscreen_hook: Mutex<Option<FullscreenHook>>,
 }
 
 impl std::fmt::Debug for Input {
@@ -145,6 +147,17 @@ impl Input {
         *Runtime::lock(&self.lock_hook) = Some(Box::new(hook));
     }
 
+    /// Called when the engine toggles fullscreen (Settings UI `requestFullscreen`/`exitFullscreen`).
+    pub fn set_fullscreen_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *Runtime::lock(&self.fullscreen_hook) = Some(Box::new(hook));
+    }
+
+    pub(crate) fn request_fullscreen_toggle(&self) {
+        if let Some(h) = Runtime::lock(&self.fullscreen_hook).as_ref() {
+            h();
+        }
+    }
+
     /// Whether the engine holds the pointer lock.
     pub fn pointer_locked(&self) -> bool {
         Runtime::lock(&self.state).locked
@@ -156,6 +169,28 @@ impl Input {
             h(on);
         }
     }
+}
+
+/// Inform the engine that the window entered or exited fullscreen (`fullscreenchange`).
+pub fn notify_fullscreen(rt: &Runtime, on: bool) {
+    rt.main_queue.post(Box::new(move |store| {
+        if store
+            .data()
+            .rt
+            .exiting
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        if let Err(e) = crate::embind::call(
+            store,
+            "notify_fullscreen_change",
+            &[crate::embind::Arg::Bool(on)],
+        ) {
+            tracing::debug!("notify_fullscreen_change({on}) failed: {e:#}");
+        }
+        Ok(())
+    }));
 }
 
 /// Deliver `ev` to the engine (on its main thread).

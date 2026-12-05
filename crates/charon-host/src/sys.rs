@@ -273,7 +273,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
 
     // Heap.
     imp!(r, "emscripten_get_heap_max", |c| -> i32 {
-        Ok(c.data().rt.mem.len() as u32 as i32)
+        Ok(c.data().rt.mem.len().min(u32::MAX as usize) as u32 as i32)
     });
     imp!(r, "emscripten_resize_heap", |_c, _n: u32| -> i32 { Ok(0) });
 

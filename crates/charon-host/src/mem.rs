@@ -60,11 +60,21 @@ impl Mem {
 
     /// Copy `n` bytes out of memory.
     pub fn read_bytes(&self, addr: u32, n: usize) -> wasmtime::Result<Vec<u8>> {
-        let p = self.check(addr, n)?;
         let mut v = vec![0u8; n];
-        // SAFETY: `p..p+n` is in bounds; racing writers can only make the copy stale.
-        unsafe { std::ptr::copy_nonoverlapping(p, v.as_mut_ptr(), n) };
+        self.read_into(addr, &mut v)?;
         Ok(v)
+    }
+
+    /// Copy `dst.len()` bytes out of memory directly into `dst` (zero intermediate allocation).
+    pub fn read_into(&self, addr: u32, dst: &mut [u8]) -> wasmtime::Result<()> {
+        let n = dst.len();
+        if n == 0 {
+            return Ok(());
+        }
+        let p = self.check(addr, n)?;
+        // SAFETY: `p..p+n` is in bounds; racing writers can only make the copy stale.
+        unsafe { std::ptr::copy_nonoverlapping(p, dst.as_mut_ptr(), n) };
+        Ok(())
     }
 
     /// Copy `data` into memory at `addr`.

@@ -32,6 +32,8 @@ pub fn engine() -> wasmtime::Result<Engine> {
         .wasm_gc(true)
         .async_stack_size(MAX_WASM_STACK + (1 << 20))
         .max_wasm_stack(MAX_WASM_STACK)
+        .memory_reservation(1 << 32)
+        .memory_guard_size(1 << 31)
         .cranelift_opt_level(OptLevel::Speed)
         .parallel_compilation(true);
     Engine::new(&config)

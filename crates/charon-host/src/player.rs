@@ -15,7 +15,7 @@ use crate::embind::{self, Arg};
 use crate::net::Net;
 use crate::runtime::{Ctx, handle_call, host_alloc_bytes, host_alloc_cstr, host_free};
 
-/// What the user asked for.
+/// What the user (or a GUI frontend) asked for.
 #[derive(Debug, Clone)]
 pub struct LaunchOptions {
     /// Experience to join (`?placeId=`).
@@ -28,7 +28,48 @@ pub struct LaunchOptions {
     pub run_for: Option<Duration>,
     /// Offer a WebGPU device to the engine.
     pub gpu: bool,
+    /// Wasm linear memory size in MiB (e.g. `Some(4096)` for 4 GiB; `None` uses the remote
+    /// `FIntWasmMemoryPages` flag). Clamped to the wasm32 safe ceiling (65,535 pages ≈ 4 GiB).
+    pub memory_mb: Option<u32>,
+    /// Override WebClient's mobile-profile / DRS flags so rendering matches the desktop client
+    /// (does not modify FPS caps).
+    pub desktop_graphics: bool,
+    /// Additional FFlag overrides (`KEY` → `VALUE`) applied on top of fetched flags.
+    pub fflags: HashMap<String, String>,
+    /// Record per-import hit counts (off by default to avoid atomic contention on hot imports).
+    pub collect_stats: bool,
 }
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            place_id: None,
+            cache_dir: PathBuf::from(".cache"),
+            version: None,
+            run_for: None,
+            gpu: true,
+            memory_mb: Some(4096),
+            desktop_graphics: true,
+            fflags: HashMap::new(),
+            collect_stats: false,
+        }
+    }
+}
+
+/// Benign desktop-parity graphics FFlags applied when [`LaunchOptions::desktop_graphics`] is set.
+/// Leaves FPS caps untouched.
+const DESKTOP_GRAPHICS_FFLAGS: &[(&str, &str)] = &[
+    // Stop WebClient from forcing the mobile FrameRateManager profile.
+    ("FFlagFRMWebUseMobileFrameRateProfile", "False"),
+    // Disable moderate-QL FRM profile cap.
+    ("FFlagFRMDrawModerateQLProfile", "False"),
+    // Disable Dynamic Resolution Scaling (DRS) framebuffer downscaling.
+    ("FFlagRenderDynamicResolutionScale12", "False"),
+    ("FFlagAutomaticDRS5", "False"),
+    ("FIntAutomaticDRSHundredthPercent", "0"),
+    // Disable WebGL/Wasm compatibility rendering fallbacks (we run native WebGPU).
+    ("FFlagRenderWebGLWasmCompatibilityFallbacks", "False"),
+];
 
 /// Everything the engine host needs, resolved.
 #[derive(Debug, Clone)]
@@ -52,6 +93,8 @@ pub struct HostConfig {
     pub ixp_cache: Option<PathBuf>,
     pub run_for: Option<Duration>,
     pub gpu: bool,
+    pub memory_mb: Option<u32>,
+    pub collect_stats: bool,
 }
 
 const WEBSITE_HOST: &str = "www.roblox.com";
@@ -125,6 +168,25 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
     // Same tweak the page makes on desktop.
     flags["applicationSettings"]["FFlagHideCursorForNonMouseUsers"] = "False".into();
     flags["applicationSettings"]["BaseUrl"] = format!("https://{WEBSITE_HOST}").into();
+    if opts.desktop_graphics {
+        for &(k, v) in DESKTOP_GRAPHICS_FFLAGS {
+            flags["applicationSettings"][k] = v.into();
+        }
+        tracing::info!(
+            "[Flags] applied {} desktop-graphics overrides",
+            DESKTOP_GRAPHICS_FFLAGS.len()
+        );
+    }
+    if let Some(mb) = opts.memory_mb {
+        let pages = crate::memory_pages_from_mb(mb);
+        flags["applicationSettings"]["FIntWasmMemoryPages"] = pages.to_string().into();
+    }
+    for (k, v) in &opts.fflags {
+        flags["applicationSettings"][k] = v.as_str().into();
+    }
+    if !opts.fflags.is_empty() {
+        tracing::info!("[Flags] applied {} custom overrides", opts.fflags.len());
+    }
 
     let (roblox_locale, game_locale) = match locales {
         Ok(v) => {
@@ -176,6 +238,8 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         ixp_cache: Some(opts.cache_dir.join("ixp-settings.json")),
         run_for: opts.run_for,
         gpu: opts.gpu,
+        memory_mb: opts.memory_mb,
+        collect_stats: opts.collect_stats,
     };
     // The page only passes the user id when realtime-on-startup is enabled.
     if cfg.fflag("WebClientStartRealtimeOnStartup") {

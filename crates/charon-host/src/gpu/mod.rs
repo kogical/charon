@@ -10,13 +10,37 @@ mod imports;
 mod overlay;
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use wasmtime::error::Context as _;
 
 pub(crate) use imports::register;
+
+/// Fast non-cryptographic hasher for `u32` WebGPU handle addresses (avoids SipHash on every draw).
+#[derive(Default)]
+pub(crate) struct U32Hasher(u64);
+
+impl Hasher for U32Hasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x517c_c1b7_2722_0a95) ^ u64::from(b);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = u64::from(i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub(crate) type FastMap<V> = HashMap<u32, V, BuildHasherDefault<U32Hasher>>;
 
 /// The device, queue and window surface the engine renders with.
 #[derive(Debug)]
@@ -94,7 +118,7 @@ impl Gpu {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("charon"),
                 required_features: features,
-                required_limits: wgpu::Limits::default(),
+                required_limits: adapter.limits(),
                 ..Default::default()
             })
             .await
@@ -158,11 +182,26 @@ pub(crate) enum Obj {
 /// Wasm object address → wgpu object (`WebGPU.Internals.jsObjects`).
 #[derive(Debug, Default)]
 pub(crate) struct Objects {
-    pub map: HashMap<u32, Obj>,
+    pub map: FastMap<Obj>,
     /// Allocations handed out by `getConstMappedRange`, freed on unmap (`bufferOnUnmaps`).
-    pub mapped: HashMap<u32, Vec<u32>>,
+    pub mapped: FastMap<Vec<u32>>,
     /// The device id `emscripten_webgpu_get_device` returns.
     pub device_id: Option<u32>,
+}
+
+/// Demand-driven wake-up signal for the `wgpu-poll` thread.
+#[derive(Debug, Default)]
+struct PollWake {
+    seq: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl PollWake {
+    fn notify(&self) {
+        let mut s = crate::runtime::Runtime::lock(&self.seq);
+        *s = s.wrapping_add(1);
+        self.cv.notify_one();
+    }
 }
 
 /// Renderer state shared by all threads.
@@ -175,6 +214,8 @@ pub struct GpuState {
     screenshot: OnceLock<PathBuf>,
     /// Stops the poll thread at shutdown.
     stopping: Arc<AtomicBool>,
+    /// Wakes the poll thread when GPU work or async maps are submitted.
+    poll_wake: Arc<PollWake>,
 }
 
 impl GpuState {
@@ -183,20 +224,45 @@ impl GpuState {
         self.available.load(Ordering::Relaxed)
     }
 
+    /// Adapter metadata for `read_host_info_string` (`gpuVendor`, `gpuRenderer`).
+    pub fn adapter_info(&self) -> Option<wgpu::AdapterInfo> {
+        self.gpu.get().map(|g| g.adapter.get_info())
+    }
+
+    /// Wake the `wgpu-poll` thread when async GPU work (submits, `mapAsync`, shaders) is in flight.
+    pub(crate) fn notify_poll(&self) {
+        self.poll_wake.notify();
+    }
+
     /// Offer `gpu` to the engine. Call before the engine starts.
     pub fn install(&self, gpu: Gpu) {
         if self.gpu.set(gpu).is_ok() {
             let device = self.gpu.get().map(|g| g.device.clone());
             // wgpu runs map/work-done callbacks from `poll`; the browser does it from its event
-            // loop. Poll on a small dedicated thread.
+            // loop. Sleep when idle and poll promptly while submissions/maps are in flight.
             if let Some(device) = device {
                 let stopping = Arc::clone(&self.stopping);
+                let wake = Arc::clone(&self.poll_wake);
                 let _ = std::thread::Builder::new()
                     .name("wgpu-poll".into())
                     .spawn(move || {
+                        let mut seen = 0u64;
                         while !stopping.load(Ordering::Relaxed) {
-                            let _ = device.poll(wgpu::PollType::Poll);
-                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            let status = device.poll(wgpu::PollType::Poll);
+                            let busy = matches!(status, Ok(wgpu::PollStatus::Poll));
+                            if busy {
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                                continue;
+                            }
+                            let mut s = crate::runtime::Runtime::lock(&wake.seq);
+                            if *s == seen && !stopping.load(Ordering::Relaxed) {
+                                s = wake
+                                    .cv
+                                    .wait_timeout(s, std::time::Duration::from_millis(50))
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .0;
+                            }
+                            seen = *s;
                         }
                     });
             }
@@ -216,6 +282,7 @@ impl GpuState {
     /// Stop background GPU work before the process exits.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.poll_wake.notify();
     }
 
     pub(crate) fn gpu(&self) -> wasmtime::Result<&Gpu> {
