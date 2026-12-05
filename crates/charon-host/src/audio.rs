@@ -68,14 +68,34 @@ impl std::fmt::Debug for Audio {
     }
 }
 
-fn default_device_info() -> Option<(String, u32, u16)> {
-    let host = cpal::default_host();
+fn select_host() -> cpal::Host {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(host) = cpal::host_from_id(cpal::HostId::PipeWire) {
+            return host;
+        }
+        let host = cpal::default_host();
+        tracing::warn!(
+            "[Audio] backend: {:?} (best-effort; PipeWire is the supported backend)",
+            host.id()
+        );
+        host
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cpal::default_host()
+    }
+}
+
+fn default_device_info() -> Option<(cpal::HostId, String, u32, u16)> {
+    let host = select_host();
+    let host_id = host.id();
     let dev = host.default_output_device()?;
     let cfg = dev.default_output_config().ok()?;
     let name = dev
         .description()
         .map_or_else(|_| "default".to_owned(), |d| d.name().to_owned());
-    Some((name, cfg.sample_rate(), cfg.channels()))
+    Some((host_id, name, cfg.sample_rate(), cfg.channels()))
 }
 
 impl Audio {
@@ -88,7 +108,7 @@ impl Audio {
     pub fn sample_rate(&self) -> i32 {
         let mut s = Runtime::lock(&self.state);
         if s.sample_rate == 0
-            && let Some((name, rate, ch)) = default_device_info()
+            && let Some((_host, name, rate, ch)) = default_device_info()
         {
             s.device_name = name;
             s.sample_rate = rate;
@@ -99,12 +119,14 @@ impl Audio {
 
     /// Create the audio context and return its channel count (`maxChannelCount`).
     pub fn init_context(&self) -> i32 {
-        let Some((name, rate, ch)) = default_device_info() else {
+        let Some((host_id, name, rate, ch)) = default_device_info() else {
             tracing::warn!("[Audio] no default output device available");
             return 0;
         };
         let channels = ch.clamp(1, 2);
-        tracing::info!("[Audio] output device: {name:?} ({rate} Hz, {ch} ch, using {channels} ch)");
+        tracing::info!(
+            "[Audio] backend: {host_id:?}, output device: {name:?} ({rate} Hz, {ch} ch, using {channels} ch)"
+        );
         let mut s = Runtime::lock(&self.state);
         s.device_name = name;
         s.sample_rate = rate;
@@ -359,7 +381,7 @@ fn start_stream(
     callbacks: Arc<AtomicU64>,
     nonzero: Arc<AtomicU64>,
 ) -> wasmtime::Result<Stream> {
-    let host = cpal::default_host();
+    let host = select_host();
     let device = host
         .default_output_device()
         .ok_or_else(|| wasmtime::format_err!("no default output device"))?;
