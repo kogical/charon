@@ -2,7 +2,9 @@
 //! engine (version, fast flags, fsindex, account locales, user id), then configure the engine
 //! in `onRuntimeInitialized` order. See `docs/webclient/boot-chain.md` and `engine-api.md`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -35,6 +37,8 @@ pub struct HostConfig {
     pub engine_base_url: String,
     pub wasm_path: PathBuf,
     pub fsindex: Vec<u8>,
+    /// `EM_ASM` code address → JS source, from `WebClient.js` (see `asmconst.rs`).
+    pub asm_consts: Arc<HashMap<u32, String>>,
     pub cache_dir: PathBuf,
     /// Cache directory for this version's CDN assets.
     pub asset_dir: PathBuf,
@@ -94,6 +98,16 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
     download(net, &format!("{base}/WebClient.wasm"), &wasm_path).await?;
     download(net, &format!("{base}/WebClient.fsindex.txt"), &fsindex_path).await?;
     let fsindex = tokio::fs::read(&fsindex_path).await?;
+    let js_path = dir.join("WebClient.js");
+    download(net, &format!("{base}/WebClient.js"), &js_path).await?;
+    let asm_consts =
+        charon_webclient::parse_asm_consts(&tokio::fs::read_to_string(&js_path).await?);
+    wasmtime::ensure!(
+        !asm_consts.is_empty(),
+        "no EM_ASM table (ASM_CONSTS) found in {}",
+        js_path.display()
+    );
+    tracing::info!("{} EM_ASM blocks in WebClient.js", asm_consts.len());
 
     let (flags, locales, auth) = tokio::join!(
         net.get_json(FLAGS_URL),
@@ -151,6 +165,7 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         engine_base_url: base,
         wasm_path,
         fsindex,
+        asm_consts: Arc::new(asm_consts),
         cache_dir: opts.cache_dir.clone(),
         flags,
         roblox_locale,

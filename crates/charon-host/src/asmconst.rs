@@ -1,9 +1,9 @@
 //! `EM_ASM` blocks (`emscripten_asm_const_*`).
 //!
-//! The engine passes the address of the block's JS source text, which lives in linear memory.
-//! The glue keys its `ASM_CONSTS` table by that address, which changes every build, so we match
-//! on the source text instead and hand-port the blocks that matter. Unknown blocks log once and
-//! return 0.
+//! The engine passes a code address; the glue keys its `ASM_CONSTS` table by it. Release builds
+//! keep the JS source only in that table, so at startup we extract it from `WebClient.js`
+//! (`charon_webclient::parse_asm_consts`). Addresses change every build, so we match on the source
+//! text and hand-port the blocks that matter. Unknown blocks log once and return 0.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -74,7 +74,10 @@ fn str_arg(mem: Mem, a: Option<&Arg>) -> String {
 /// Run one block; returns its numeric result.
 fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Result<f64> {
     let mem = c.data().rt.mem;
-    let src = mem.cstr(code)?;
+    let src = match c.data().rt.config.asm_consts.get(&code) {
+        Some(s) => s.clone(),
+        None => mem.cstr(code).unwrap_or_default(),
+    };
     let args = read_args(mem, sig, buf)?;
     let first = first_time(code);
     let has = |s: &str| src.contains(s);
@@ -202,6 +205,7 @@ fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Resu
         || has("context.")
         || has("_as_script_node")
         || has("mWorkletNode")
+        || has("[FMOD]")
     {
         if first {
             tracing::debug!(

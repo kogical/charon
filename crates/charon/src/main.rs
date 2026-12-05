@@ -104,8 +104,13 @@ fn run(
     let rt = charon_host::load(config, net)?;
     if instantiate_only {
         let t = std::time::Instant::now();
-        let store =
-            charon_host::runtime::instantiate(&rt, rt.main_queue.clone(), true, "main".into())?;
+        let store = charon_host::runtime::instantiate(
+            &rt,
+            rt.main_queue.clone(),
+            true,
+            std::sync::Arc::default(),
+            "main".into(),
+        )?;
         tracing::info!(
             "instantiated in {:?}; {} globals exported",
             t.elapsed(),

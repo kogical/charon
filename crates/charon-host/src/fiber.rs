@@ -1,40 +1,190 @@
 //! JSPI fibers (`__asyncjs__create_suspended_fiber_js`, `__asyncjs__fiber_transfer_js`,
-//! `fiber_destroy_js`). See `docs/architecture.md`, "Fibers".
+//! `fiber_destroy_js`) as OS threads handing a baton to each other. See `docs/architecture.md`,
+//! "Fibers".
+//!
+//! The glue keeps `resumptions[id]`: the continuation of whichever context last parked under
+//! `id`. `create(id, sp, limit, fn, arg)` parks the caller under `id` and starts
+//! `fiber_entry(id, fn, arg)` on a new stack; `fiber_entry` immediately parks the new fiber under
+//! its own id (an address on its stack) and resumes `id` with that id, so `create` returns the new
+//! fiber's id. `transfer(from, to)` parks the caller under `from` and resumes `to` with `from`.
+//! `destroy(id)` resumes `id` with 0, which makes `fiber_entry` hit `unreachable`; the glue
+//! swallows that trap.
+//!
+//! Natively each fiber is an OS thread with its own store and instance. It gets the owning
+//! thread's globals (TLS base, thread pointer, ...) and its own stack pointer and limits. Exactly
+//! one context of an engine thread runs at a time: a parked context blocks on a channel until it
+//! is resumed. A destroyed fiber is resumed with [`FiberKilled`], which unwinds it without running
+//! more wasm, like the trap in the browser.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, mpsc};
+
+use wasmtime::error::Context as _;
+use wasmtime::{AsContextMut, Mutability, Store, Val};
 
 use crate::imp;
 use crate::imports::Reg;
+use crate::runtime::{Ctx, Runtime, THREAD_STACK, globals, handle_call, instantiate};
 
-/// Fiber bookkeeping (filled in once the engine is seen to use fibers).
+enum Resume {
+    Value(u32),
+    Die,
+}
+
+/// A fiber was destroyed (or abandoned) while parked; its OS thread unwinds and exits.
+#[derive(Debug)]
+pub struct FiberKilled;
+
+impl std::fmt::Display for FiberKilled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("fiber destroyed")
+    }
+}
+
+impl std::error::Error for FiberKilled {}
+
+/// Parked fiber contexts, by fiber id (`resumptions` in the glue).
 #[derive(Debug, Default)]
-pub struct Fibers {}
+pub struct Fibers {
+    parked: Mutex<HashMap<u32, mpsc::Sender<Resume>>>,
+}
+
+impl Fibers {
+    fn park(&self, id: u32) -> mpsc::Receiver<Resume> {
+        let (tx, rx) = mpsc::channel();
+        if Runtime::lock(&self.parked).insert(id, tx).is_some() {
+            tracing::warn!("fiber {id:#x} parked twice; the older context is lost");
+        }
+        rx
+    }
+
+    fn resume(&self, id: u32, how: Resume) -> wasmtime::Result<()> {
+        let tx = Runtime::lock(&self.parked)
+            .remove(&id)
+            .with_context(|| format!("resuming fiber {id:#x}, which is not parked"))?;
+        tx.send(how)
+            .map_err(|_| wasmtime::format_err!("fiber {id:#x} exited while parked"))
+    }
+}
+
+/// Block the calling context until something resumes it.
+fn wait(rx: &mpsc::Receiver<Resume>) -> wasmtime::Result<i32> {
+    match rx.recv() {
+        Ok(Resume::Value(v)) => Ok(v as i32),
+        Ok(Resume::Die) | Err(_) => Err(FiberKilled.into()),
+    }
+}
+
+/// Plain values of every mutable global the fiber inherits from its thread.
+fn thread_globals(mut store: impl AsContextMut<Data = Ctx>) -> wasmtime::Result<Vec<(usize, Val)>> {
+    let mut store = store.as_context_mut();
+    let ex = store.data().ex()?;
+    let mut out = Vec::new();
+    for (i, g) in ex.globals.iter().enumerate() {
+        if matches!(
+            i,
+            globals::STACK_POINTER | globals::STACK_END | globals::STACK_BASE
+        ) || g.ty(&store).mutability() != Mutability::Var
+        {
+            continue;
+        }
+        let v = g.get(&mut store);
+        if matches!(v, Val::I32(_) | Val::I64(_) | Val::F32(_) | Val::F64(_)) {
+            out.push((i, v));
+        }
+    }
+    Ok(out)
+}
+
+struct Spawn {
+    id: u32,
+    stack: u32,
+    limit: u32,
+    func: u32,
+    arg: u32,
+    globals: Vec<(usize, Val)>,
+}
+
+fn run_fiber(mut store: Store<Ctx>, s: Spawn) -> wasmtime::Result<()> {
+    let ex = store.data().ex()?;
+    for (i, v) in s.globals {
+        ex.globals[i].set(&mut store, v)?;
+    }
+    ex.set_stack_limits.call(&mut store, (s.stack, s.limit))?;
+    ex.set_stack_ptr.call(&mut store, s.stack)?;
+    let r = ex.fiber_entry.call(&mut store, (s.id, s.func, s.arg));
+    handle_call(&mut store, "fiber_entry", r)?;
+    tracing::debug!("[{}] fiber returned", store.data().name);
+    Ok(())
+}
+
+fn spawn_fiber(owner: &Ctx, spawn: Spawn) -> wasmtime::Result<()> {
+    let d = owner;
+    let (rt, queue, is_main, shared) = (d.rt.clone(), d.queue.clone(), d.is_main, d.shared.clone());
+    let name = format!("{}/f{:x}", d.name.split('/').next().unwrap_or(""), spawn.id);
+    std::thread::Builder::new()
+        .name(format!("em-fiber-{:x}", spawn.id))
+        .stack_size(THREAD_STACK)
+        .spawn(move || {
+            let result = instantiate(&rt, queue, is_main, shared, name.clone())
+                .and_then(|store| run_fiber(store, spawn));
+            match result {
+                Ok(()) => {}
+                Err(e) if e.root_cause().downcast_ref::<FiberKilled>().is_some() => {
+                    tracing::debug!("[{name}] fiber destroyed");
+                }
+                Err(e) => tracing::error!("[{name}] fiber died: {e:?}"),
+            }
+        })?;
+    Ok(())
+}
 
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(r, "__asyncjs__create_suspended_fiber_js", |c,
                                                      id: u32,
                                                      stack: u32,
                                                      limit: u32,
-                                                     f: u32,
+                                                     func: u32,
                                                      arg: u32|
      -> i32 {
-        wasmtime::bail!(
-            "[{}] fiber create (id={id:#x} stack={stack:#x} limit={limit:#x} fn={f} arg={arg:#x}): fibers not implemented",
+        tracing::debug!(
+            "[{}] fiber create (id={id:#x} stack={stack:#x} limit={limit:#x} fn={func} arg={arg:#x})",
             c.data().name
-        )
+        );
+        let globals = thread_globals(&mut c)?;
+        let rt = c.data().rt.clone();
+        let rx = rt.fibers.park(id);
+        spawn_fiber(
+            c.data(),
+            Spawn {
+                id,
+                stack,
+                limit,
+                func,
+                arg,
+                globals,
+            },
+        )?;
+        wait(&rx)
     });
     imp!(r, "__asyncjs__fiber_transfer_js", |c,
                                              from: u32,
                                              to: u32|
      -> i32 {
-        wasmtime::bail!(
-            "[{}] fiber transfer {from:#x} -> {to:#x}: fibers not implemented",
-            c.data().name
-        )
+        if from == to {
+            return Ok(0);
+        }
+        let rt = c.data().rt.clone();
+        let rx = (from != 0).then(|| rt.fibers.park(from));
+        rt.fibers.resume(to, Resume::Value(from))?;
+        match rx {
+            Some(rx) => wait(&rx),
+            // Nothing can resume this context again; the glue just drops its stack.
+            None => Err(FiberKilled.into()),
+        }
     });
     imp!(r, "fiber_destroy_js", |c, id: u32| {
-        wasmtime::bail!(
-            "[{}] fiber destroy {id:#x}: fibers not implemented",
-            c.data().name
-        )
+        c.data().rt.fibers.resume(id, Resume::Die)
     });
     Ok(())
 }

@@ -17,6 +17,9 @@ Run `just` to list them. Main ones:
 | `just lint` | `fmt --check`, taplo check, clippy with `-D warnings` |
 | `just test` | `cargo test --workspace` |
 | `just ci` | lint + test (what CI should run) |
+| `just engine [place] [seconds]` | Boot the engine natively for a place, headless, and print import hits (see [host.md](host.md)) |
+| `just engine-instantiate` | Compile/cache and instantiate the engine only |
+| `just secret-check` | Check `.secrets/roblosecurity` is a valid login (prints user id/name only) |
 | `just webclient-fetch [version]` | Download the current web client into `.cache/webclient/<version>/` |
 | `just wasm-info <path>` | Print a wasm file's imports/exports |
 | `just chrome` / `just chrome-refresh` | Debug Chrome on CDP port 9222 using `.chrome-debug/profile` (a copy of `~/.config/google-chrome`; `refresh` re-copies) |

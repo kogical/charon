@@ -5,6 +5,7 @@ All technical detail lives here. `AGENTS.md` at the repo root only holds what ne
 | Doc | What it covers |
 |---|---|
 | [architecture.md](architecture.md) | How charon hosts the web client natively; crate layout; open problems |
+| [host.md](host.md) | The native engine host: status, threads, fibers, globals, EM_ASM, fetch |
 | [development.md](development.md) | Toolchain, `just` recipes, lint/format setup, debug Chrome |
 | [webclient/boot-chain.md](webclient/boot-chain.md) | How `play.roblox.com` loads and starts the engine, step by step |
 | [webclient/downloads.md](webclient/downloads.md) | Every file and HTTP endpoint the web client touches |

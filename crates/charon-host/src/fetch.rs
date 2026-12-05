@@ -265,11 +265,11 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             let res = rt.net.fetch_blocking(req);
             return complete(&mut c, id, f, &attrs, res);
         }
-        c.data_mut().keepalive += 1;
+        c.data().keepalive_add(1);
         let queue = c.data().queue.clone();
         rt.net.fetch_async(req, move |res| {
             queue.post(Box::new(move |store: &mut Store<Ctx>| {
-                store.data_mut().keepalive -= 1;
+                store.data().keepalive_add(-1);
                 complete(store, id, f, &attrs, res)
             }));
         });
