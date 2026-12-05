@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ab_glyph.workspace = true
 base64.workspace = true
 charon-webclient.workspace = true
 getrandom.workspace = true

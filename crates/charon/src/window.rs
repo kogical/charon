@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use charon_host::input::{self, Event, Modifiers};
+use charon_host::text_input::ImeCommand;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
@@ -20,6 +21,8 @@ enum UserEvent {
     EngineStopped,
     /// The engine requested (`true`) or released pointer lock.
     PointerLock(bool),
+    /// The engine updated text-input IME state.
+    Ime(ImeCommand),
 }
 
 struct App {
@@ -37,6 +40,7 @@ impl App {
             .with_title("charon")
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let window = Arc::new(el.create_window(attrs).context("creating window")?);
+        window.set_cursor_visible(false);
         log_backend(el);
         let size = window.inner_size();
         charon_host::platform::set_canvas_size(size.width, size.height);
@@ -50,6 +54,10 @@ impl App {
         let proxy = self.proxy.clone();
         self.rt.input.set_pointer_lock_hook(move |on| {
             let _ = proxy.send_event(UserEvent::PointerLock(on));
+        });
+        let proxy = self.proxy.clone();
+        self.rt.text_input.set_ime_hook(move |cmd| {
+            let _ = proxy.send_event(UserEvent::Ime(cmd));
         });
         let proxy = self.proxy.clone();
         self.engine = Some(crate::spawn_engine(&self.rt, move |_| {
@@ -72,7 +80,6 @@ impl App {
         } else {
             let _ = w.set_cursor_grab(CursorGrabMode::None);
         }
-        w.set_cursor_visible(!on);
     }
 
     fn input(&self, ev: Event) {
@@ -119,6 +126,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 self.input(Event::Key(input::dom_key(&event)));
             }
+            WindowEvent::Ime(ime) => match ime {
+                Ime::Commit(text) => self.input(Event::ImeCommit(text)),
+                Ime::Preedit(text, cursor) => self.input(Event::ImePreedit(text, cursor)),
+                Ime::Disabled => self.input(Event::ImePreedit(String::new(), None)),
+                Ime::Enabled => {}
+            },
             WindowEvent::ModifiersChanged(m) => {
                 let s = m.state();
                 self.input(Event::Modifiers(Modifiers {
@@ -151,6 +164,17 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::EngineStopped => el.exit(),
             UserEvent::PointerLock(on) => self.apply_pointer_lock(on),
+            UserEvent::Ime(cmd) => {
+                if let Some(w) = &self.window {
+                    match cmd {
+                        ImeCommand::Allowed(on) => w.set_ime_allowed(on),
+                        ImeCommand::CursorArea { x, y, w: rw, h } => w.set_ime_cursor_area(
+                            PhysicalPosition::new(f64::from(x), f64::from(y)),
+                            PhysicalSize::new(f64::from(rw.max(1.0)), f64::from(h.max(1.0))),
+                        ),
+                    }
+                }
+            }
         }
     }
 }

@@ -46,6 +46,7 @@ pub mod player;
 pub mod runtime;
 mod stats;
 mod sys;
+pub mod text_input;
 mod threads;
 mod webtransport;
 
