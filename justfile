@@ -1,0 +1,10 @@
+# Recipes live in scripts/just/*.just; this file only wires them together.
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+import 'scripts/just/rust.just'
+import 'scripts/just/browser.just'
+import 'scripts/just/webclient.just'
+
+# List available recipes
+default:
+    @just --list

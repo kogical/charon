@@ -1,0 +1,8 @@
+# Copied Chrome profile (contains Roblox session cookies) — never commit
+.chrome-debug/
+
+# Downloaded web client builds, screenshots, scratch output
+.cache/
+
+# Rust
+/target/
