@@ -298,6 +298,8 @@ pub struct Runtime {
     pub gpu: crate::gpu::GpuState,
     /// WebTransport connections (`rbx_wasm_rna_*`).
     pub rna: crate::webtransport::Rna,
+    /// Keyboard/mouse handlers and state (`input.rs`).
+    pub input: crate::input::Input,
 }
 
 impl fmt::Debug for Runtime {
@@ -342,6 +344,7 @@ impl Runtime {
             exiting: AtomicBool::new(false),
             gpu: crate::gpu::GpuState::default(),
             rna: crate::webtransport::Rna::default(),
+            input: crate::input::Input::default(),
         }
     }
 

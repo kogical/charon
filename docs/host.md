@@ -22,7 +22,8 @@ Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch deta
 | 2. Survive | Done. Constructors, `WasmPlayer.js` setup, `main()`; `main_loop_iteration` runs ~950/s with no traps. The engine fetches the place, gets a server and connects over WebTransport |
 | 3. Pixel | Done (`just play`). wgpu (Vulkan) device in a winit window; ~55 presented frames/s, no validation errors |
 | 4. Loading screen | Done: the engine's own loading screen for the place (thumbnail, art, status text) |
-| 5. In game | Done: WebTransport to the game server (`webtransport.rs`); the replicator joins and the world, the place's UI and the live player list render. No input yet |
+| 5. In game | Done: WebTransport to the game server (`webtransport.rs`); the replicator joins and the world, the place's UI and the live player list render |
+| 6. Input | Done: keyboard, mouse, wheel, focus and pointer lock from winit (`input.rs`). Clicking the place's PLAY button spawns the avatar. No text-input overlay, touch or gamepad yet |
 
 ## Threads
 
@@ -105,6 +106,15 @@ The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport
 - A peer session close (`CLOSE_WEBTRANSPORT_SESSION`) becomes `on_connection_closed(code, reason class)`. The reason class is parsed like the glue's `mr()` (`RBX1:xxxxxxxx` or the first 4 bytes big-endian). Any other connection loss becomes `on_connect_error`, like a rejected `closed` promise.
 - `js_web_client_start_webtransport_probe` does a real connect with a timeout and reports `succeeded` / `failed` / `timed_out` / `invalid_url`.
 
+## Input
+
+`input.rs`, plus the window side in `crates/charon/src/window.rs`. Linux targets Wayland and X11 is best-effort (see [development.md](development.md#platform-policy-wayland-first)).
+
+- `emscripten_set_{keydown,keyup,mousedown,mouseup,mousemove,wheel,mouseenter,mouseleave,blur,focus}_callback_on_thread` record handlers. Passing callback 0 removes them. In the browser these calls are proxied to the page thread, and the engine registers them all on its main thread: mouse and wheel on `#canvas`, mouseup and keys on `document`, blur and focus on `window`. Each handler resolves its target thread like the glue's `getTargetThreadForEventCallback` (1 = main, 2 = caller).
+- The window posts `input::Event`s to the **engine main thread's queue**. There, one reusable struct per kind is filled with the glue's layouts (see the module doc), and the callback `cb(eventType, struct, userData)` is called directly. If a handler targets another thread, it goes through the `_emscripten_run_callback_on_thread` export, as the glue does.
+- Coordinates: the canvas is the window's physical size at device pixel ratio 1, so physical cursor positions are canvas pixels. Keys follow Chrome. `key` comes from winit's logical key, `code` from the physical key (winit's `KeyCode` names are the W3C codes, except `Super*` → `Meta*`), and `keyCode`/`which` are the legacy US-layout numbers. Wheel line steps are reported as 100 px with `deltaMode` 0.
+- Pointer lock: `emscripten_request_pointerlock` succeeds. The window then grabs the cursor (`CursorGrabMode::Locked`, which is pointer-constraints on Wayland) and hides it. While locked, `movementX/Y` come from raw `DeviceEvent::MouseMotion` (relative-pointer). The grab is released while the window is unfocused and restored on focus.
+
 ## Not implemented (no-ops by design)
 
-Audio, input, text input, gamepad, WebGL, telemetry, crash reporting. WebSocket is also unimplemented: `emscripten_websocket_new` returns -1, so SignalR (`realtime-signalr.roblox.com`, friend/notification events) keeps retrying. The game itself doesn't need it.
+Audio, text input (the engine's `#input-textarea` overlay), touch, gamepad, WebGL, telemetry, crash reporting. WebSocket is also unimplemented: `emscripten_websocket_new` returns -1, so SignalR (`realtime-signalr.roblox.com`, friend/notification events) keeps retrying. The game itself doesn't need it.
