@@ -330,6 +330,7 @@ impl Runtime {
             * 1000.0;
         let mem = Mem::new(&memory);
         let stats = ImportStats::new(&module, config.collect_stats);
+        let show_debug = config.show_debug;
         Self {
             config,
             engine,
@@ -348,7 +349,11 @@ impl Runtime {
             started: Instant::now(),
             epoch_ms_at_start: epoch,
             exiting: AtomicBool::new(false),
-            gpu: crate::gpu::GpuState::default(),
+            gpu: {
+                let gpu = crate::gpu::GpuState::default();
+                gpu.set_show_debug(show_debug);
+                gpu
+            },
             rna: crate::webtransport::Rna::default(),
             input: crate::input::Input::default(),
             text_input: crate::text_input::TextInput::default(),

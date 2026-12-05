@@ -9,9 +9,10 @@ just engine-instantiate          # compile (30 s first time, cached after) + ins
 just engine 2551991523 10        # boot the engine for place 2551991523, run 10 s headless, print import hits
 just play 2551991523             # same, in a window rendered with wgpu (until the window closes)
 just play 2551991523 15 --screenshot frame.png   # save the presented frame every ~2 s
+just play 2551991523 0 --show-debug              # draw the FPS / frame-time / memory stats HUD
 ```
 
-`charon run --place <id> [--window] [--screenshot PATH] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
+`charon run --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
 Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
@@ -116,7 +117,14 @@ The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport
 - The window posts `input::Event`s to the **engine main thread's queue**. There, one reusable struct per kind is filled with the glue's layouts (see the module doc), and the callback `cb(eventType, struct, userData)` is called directly. If a handler targets another thread, it goes through the `_emscripten_run_callback_on_thread` export, as the glue does.
 - Coordinates: the canvas is the window's physical size at device pixel ratio 1, so physical cursor positions are canvas pixels. Keys follow Chrome. `key` comes from winit's logical key, `code` from the physical key (winit's `KeyCode` names are the W3C codes, except `Super*` → `Meta*`), and `keyCode`/`which` are the legacy US-layout numbers. Wheel line steps are reported as 100 px with `deltaMode` 0.
 - Pointer lock: `emscripten_request_pointerlock` succeeds. The window then grabs the cursor (`CursorGrabMode::Locked`, which is pointer-constraints on Wayland). While locked, `movementX/Y` come from raw `DeviceEvent::MouseMotion` (relative-pointer). The grab is released while the window is unfocused and restored on focus. The OS cursor is kept hidden over the window so only the engine's own cursor is shown.
-- Text input (`text_input.rs`, `gpu/overlay.rs`): ports `choose_current_text_input`, `focus_text_input`, `blur_text_input`, `reset_current_text_input`, `sync_text_and_pos`, `copy_pending_text`, `update_text_box_rect`, `set_text_box_overlay`, `set_text_color`, `set_text_box_{horiz,vert}_alignment` and `setup_font`. Edits from `KeyEvent::text` and winit `WindowEvent::Ime` (`Commit`/`Preedit`) store UTF-8 bytes in `pending_bytes` and call `on_virtual_text_changed(len, start, end)` (or `on_return_pressed` on single-line Enter). While focused with `set_text_box_overlay(1)`, the engine hides its own text and `gpu/overlay.rs` composites the text, selection and caret onto the presented frame using `ab_glyph`.
+- Text input (`text_input.rs`, `gpu/overlay.rs`): ports `choose_current_text_input`, `focus_text_input`, `blur_text_input`, `reset_current_text_input`, `sync_text_and_pos`, `copy_pending_text`, `update_text_box_rect`, `set_text_box_overlay`, `set_text_color`, `set_text_box_{horiz,vert}_alignment` and `setup_font`. Edits from `KeyEvent::text` and winit `WindowEvent::Ime` (`Commit`/`Preedit`) store UTF-8 bytes in `pending_bytes` and call `on_virtual_text_changed(len, start, end)` (or `on_return_pressed` on single-line Enter). While focused with `set_text_box_overlay(1)`, the engine hides its own text and `gpu/overlay.rs` composites the text, selection and caret onto the presented frame (see [Host overlays](#host-overlays)). `setup_font(name, path, weight, size, italic, fromBuf)` is the glue's `FontFace` load: the host downloads `path` (relative paths resolve against the engine CDN base and are cached under the version's `assets/`) and registers it with Parley as family `rbx-<name>` with that weight and style, so the overlay uses the font the game set on the `TextBox`. Until the download lands, or if it fails, system sans-serif is used.
+
+## Host overlays
+
+`gpu/overlay.rs` draws everything the host adds on top of the engine's frame, in `presentBrowserFrame` after the copy to the surface texture. Text is laid out with [Parley](https://docs.rs/parley) and rasterized with [`vello_cpu`](https://docs.rs/vello_cpu). Each overlay is its own layer: it is rasterized into a pixmap the size of its own rect (not the whole window), uploaded to a texture and blended with a viewport-sized quad (premultiplied alpha). The GPU `vello` crate is not used because it pins its own `wgpu` major version, and the engine's `wgpu` must stay on the version whose API it is ported to.
+
+- Focused `TextBox`: the text, selection and caret, clipped to the box. Single-line text that is wider than the box scrolls so the caret stays visible.
+- `--show-debug` HUD (top left, under the engine's top bar): FPS, average and p99 frame time over the last 120 presents (the numbers refresh every 250 ms), a frame-time graph with a 60 FPS line, resolution and backend, adapter, wasm linear memory and process RSS, engine thread and GPU object counts, the overlay's own CPU time, uptime and frame number.
 
 ## Audio
 

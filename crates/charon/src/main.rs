@@ -71,6 +71,9 @@ enum Command {
         /// Run a client build even if its ABI breaks against the verified baseline.
         #[arg(long)]
         allow_abi_drift: bool,
+        /// With `--window`: draw an FPS / frame-time / memory stats HUD over the game.
+        #[arg(long)]
+        show_debug: bool,
     },
 }
 
@@ -102,6 +105,7 @@ fn main() -> anyhow::Result<()> {
             fflag,
             stats,
             allow_abi_drift,
+            show_debug,
         } => {
             let input = script::parse(&input)?;
             let mut fflags = HashMap::new();
@@ -122,6 +126,7 @@ fn main() -> anyhow::Result<()> {
                 fflags,
                 collect_stats: stats,
                 allow_abi_drift,
+                show_debug,
             };
             run(&opts, &cookie_file, instantiate_only, screenshot, input)
         }
