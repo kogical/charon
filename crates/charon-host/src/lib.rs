@@ -46,6 +46,7 @@ pub mod runtime;
 mod stats;
 mod sys;
 mod threads;
+mod webtransport;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

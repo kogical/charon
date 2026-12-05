@@ -130,6 +130,14 @@ pub fn call(
                 },
                 Arg::Bool(b),
             ) => Val::I32(if *b { *true_value } else { *false_value }),
+            (
+                TypeKind::Bool {
+                    true_value,
+                    false_value,
+                },
+                Arg::Int(n),
+            ) => Val::I32(if *n != 0 { *true_value } else { *false_value }),
+            (TypeKind::Integer { .. }, Arg::Bool(b)) => Val::I32(i32::from(*b)),
             (TypeKind::Integer { .. } | TypeKind::BigInt, Arg::Int(n)) => match want {
                 ValType::I64 => Val::I64(*n),
                 _ => Val::I32(*n as i32),
@@ -138,7 +146,10 @@ pub fn call(
                 ValType::F32 => Val::F32((*f as f32).to_bits()),
                 _ => Val::F64(f.to_bits()),
             },
-            (TypeKind::Float { .. }, Arg::Int(n)) => Val::F64((*n as f64).to_bits()),
+            (TypeKind::Float { .. }, Arg::Int(n)) => match want {
+                ValType::F32 => Val::F32((*n as f32).to_bits()),
+                _ => Val::F64((*n as f64).to_bits()),
+            },
             (k, a) => bail!("{name}: cannot pass {a:?} as {} ({k:?})", ty.name),
         };
         vals.push(v);

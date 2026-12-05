@@ -17,7 +17,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 | AudioWorklet | [cpal](https://github.com/RustAudio/cpal) callback reading the shared double buffer | Same futex handshake as `audio-processor-fast.js` |
 | `fetch` / XHR (`emscripten_start_fetch`, `js_fetch_file`) | HTTP client with a cookie jar holding `.ROBLOSECURITY` | Browser normally attaches cookies; we do it ourselves |
 | WebSocket | tungstenite | |
-| WebTransport (`rbx_wasm_rna_*`) | QUIC/HTTP3 WebTransport client (e.g. `wtransport`) | Game-server traffic: bidirectional streams + datagrams |
+| WebTransport (`rbx_wasm_rna_*`) | [wtransport](https://docs.rs/wtransport) (quinn + rustls) on tokio | Game-server traffic: unidirectional streams + datagrams, cert-hash pinning. See [host.md](host.md#webtransport) |
 | OPFS asset cache | Directory under the XDG cache dir | |
 | `localStorage`, cookies | Files under the XDG data dir | |
 | `EM_ASM` blocks (`emscripten_asm_const_*`) | Hand-ported per block, matched by source text | 59 blocks; source is parsed from `WebClient.js`'s `ASM_CONSTS` at startup |
@@ -29,7 +29,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 |---|---|---|
 | `crates/charon` | bin | CLI and app entry point |
 | `crates/charon-webclient` | lib | Find, download and cache the web client build; parse `WebClient.fsindex.txt` and the `EM_ASM` table |
-| `crates/charon-host` | lib | wasmtime embedding, the Emscripten/browser imports, threads and fibers, HTTP (reqwest on tokio). See [host.md](host.md) |
+| `crates/charon-host` | lib | wasmtime embedding, the Emscripten/browser imports, threads and fibers, HTTP (reqwest on tokio), WebTransport (wtransport on tokio). See [host.md](host.md) |
 
 Add a crate when a subsystem (renderer, net, audio) grows big enough to justify its own compile unit.
 

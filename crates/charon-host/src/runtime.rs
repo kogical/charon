@@ -296,6 +296,8 @@ pub struct Runtime {
     /// Set when the engine asks to leave (`exit`, `__resolveGameExit`).
     pub exiting: AtomicBool,
     pub gpu: crate::gpu::GpuState,
+    /// WebTransport connections (`rbx_wasm_rna_*`).
+    pub rna: crate::webtransport::Rna,
 }
 
 impl fmt::Debug for Runtime {
@@ -339,6 +341,7 @@ impl Runtime {
             epoch_ms_at_start: epoch,
             exiting: AtomicBool::new(false),
             gpu: crate::gpu::GpuState::default(),
+            rna: crate::webtransport::Rna::default(),
         }
     }
 
