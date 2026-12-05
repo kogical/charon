@@ -8,7 +8,3 @@ webclient-fetch version='':
 wasm-info path:
     node scripts/js/wasm-info.mjs '{{path}}'
 
-# Check that .secrets/roblosecurity is a valid login cookie (prints the user, never the cookie)
-[group('webclient')]
-secret-check:
-    scripts/bash/secret-check.sh
