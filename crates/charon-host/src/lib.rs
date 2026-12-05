@@ -45,6 +45,7 @@ mod opfs;
 pub mod platform;
 pub mod player;
 pub mod runtime;
+pub mod session;
 mod stats;
 mod sys;
 pub mod text_input;
@@ -61,10 +62,22 @@ use wasmtime::{Linker, MemoryType, SharedMemory};
 
 pub use player::{HostConfig, LaunchOptions, prepare};
 pub use runtime::Runtime;
+pub use session::{EngineResult, Session, SessionHandle};
 pub use wasmtime::Error;
 
 /// Memory pages `WasmPlayer.js` uses (`FIntWasmMemoryPages`, default 32768 = 2 GiB).
 pub const DEFAULT_MEMORY_PAGES: u32 = 32768;
+/// Maximum safe wasm32 memory pages (65,535 pages = 4 GiB - 64 KiB, avoiding `u32` wrap at 4 GiB).
+pub const MAX_WASM32_MEMORY_PAGES: u32 = 65535;
+/// Minimum wasm linear memory pages (512 MiB).
+pub const MIN_WASM32_MEMORY_PAGES: u32 = 8192;
+
+/// Convert a memory cap in MiB to wasm 64 KiB pages, clamped to `[512 MiB, 4 GiB - 64 KiB]`.
+#[must_use]
+pub fn memory_pages_from_mb(mb: u32) -> u32 {
+    mb.saturating_mul(16)
+        .clamp(MIN_WASM32_MEMORY_PAGES, MAX_WASM32_MEMORY_PAGES)
+}
 
 /// Wasm features the engine needs from the runtime (see `docs/webclient/wasm-module.md`).
 pub const REQUIRED_WASM_FEATURES: &[&str] = &[
@@ -87,10 +100,16 @@ pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<Arc<Runtime>>
         &config.version,
         &config.cache_dir.join("compiled"),
     )?;
-    let pages = config.flags["applicationSettings"]["FIntWasmMemoryPages"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_MEMORY_PAGES);
+    let pages = config
+        .memory_mb
+        .map(memory_pages_from_mb)
+        .or_else(|| {
+            config.flags["applicationSettings"]["FIntWasmMemoryPages"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+        })
+        .unwrap_or(DEFAULT_MEMORY_PAGES)
+        .min(MAX_WASM32_MEMORY_PAGES);
     tracing::info!(
         "Wasm Memory Bytes = {} Pages = {pages}",
         u64::from(pages) << 16
@@ -133,10 +152,49 @@ pub fn run_main_thread(rt: &Arc<Runtime>) -> wasmtime::Result<()> {
         None => tracing::info!("main() unwound to the event loop"),
     }
     let deadline = rt.config.run_for.map(|d| Instant::now() + d);
-    runtime::event_loop(&mut store, deadline)
+    match runtime::event_loop(&mut store, deadline) {
+        Err(e) if e.downcast_ref::<runtime::Unwind>() == Some(&runtime::Unwind::Exit(0)) => Ok(()),
+        other => other,
+    }
+}
+
+/// Terminate the process immediately without running C `atexit` destructors.
+///
+/// Engine pthreads stay blocked inside wasm and the window is kept alive so the Vulkan surface
+/// doesn't segfault; `std::process::exit` can deadlock in Vulkan/PipeWire `atexit` handlers and
+/// leave the window hanging on screen.
+pub fn exit_process(code: i32) -> ! {
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn _exit(status: i32) -> !;
+        }
+        // SAFETY: immediate process termination after flushing stdio buffers.
+        unsafe { _exit(code) }
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(code)
+    }
 }
 
 /// Import hit table (see `stats.rs`).
 pub fn import_report(rt: &Runtime) -> String {
     rt.stats.report()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_mb_clamps_to_wasm32_bounds() {
+        assert_eq!(memory_pages_from_mb(0), MIN_WASM32_MEMORY_PAGES);
+        assert_eq!(memory_pages_from_mb(2048), 32768);
+        assert_eq!(memory_pages_from_mb(4096), MAX_WASM32_MEMORY_PAGES);
+        assert_eq!(memory_pages_from_mb(8192), MAX_WASM32_MEMORY_PAGES);
+    }
 }

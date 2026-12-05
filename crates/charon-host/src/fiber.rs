@@ -16,12 +16,12 @@
 //! is resumed. A destroyed fiber is resumed with [`FiberKilled`], which unwinds it without running
 //! more wasm, like the trap in the browser.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use wasmtime::error::Context as _;
 use wasmtime::{AsContextMut, Mutability, Store, Val};
 
+use crate::gpu::FastMap;
 use crate::imp;
 use crate::imports::Reg;
 use crate::runtime::{
@@ -31,6 +31,49 @@ use crate::runtime::{
 enum Resume {
     Value(u32),
     Die,
+}
+
+/// Reusable one-shot rendezvous slot per thread/fiber, avoiding a heap-allocated `mpsc::channel`
+/// on every fiber transfer (~5,000/s).
+#[derive(Default)]
+struct Slot {
+    value: Mutex<Option<Resume>>,
+    cv: Condvar,
+}
+
+impl std::fmt::Debug for Slot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Slot").finish_non_exhaustive()
+    }
+}
+
+impl Slot {
+    fn send(&self, v: Resume) {
+        let mut g = Runtime::lock(&self.value);
+        *g = Some(v);
+        self.cv.notify_one();
+    }
+
+    fn wait(&self) -> wasmtime::Result<i32> {
+        let mut g = Runtime::lock(&self.value);
+        while g.is_none() {
+            g = self
+                .cv
+                .wait(g)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        match g.take() {
+            Some(Resume::Value(v)) => Ok(v as i32),
+            Some(Resume::Die) | None => Err(FiberKilled.into()),
+        }
+    }
+}
+
+fn thread_slot() -> Arc<Slot> {
+    std::thread_local! {
+        static SLOT: Arc<Slot> = Arc::new(Slot::default());
+    }
+    SLOT.with(Arc::clone)
 }
 
 /// A fiber was destroyed (or abandoned) while parked; its OS thread unwinds and exits.
@@ -51,35 +94,35 @@ const MAX_IDLE_WORKERS: usize = 512;
 /// Parked fiber contexts, by fiber id (`resumptions` in the glue), and the worker pool.
 #[derive(Debug, Default)]
 pub struct Fibers {
-    parked: Mutex<HashMap<u32, mpsc::Sender<Resume>>>,
+    parked: Mutex<FastMap<Arc<Slot>>>,
     /// Idle workers: OS threads with an instantiated store, waiting for their next fiber.
     idle: Mutex<Vec<mpsc::Sender<Job>>>,
 }
 
 impl Fibers {
-    fn park(&self, id: u32) -> mpsc::Receiver<Resume> {
-        let (tx, rx) = mpsc::channel();
-        if Runtime::lock(&self.parked).insert(id, tx).is_some() {
+    fn park(&self, id: u32) -> Arc<Slot> {
+        let slot = thread_slot();
+        if Runtime::lock(&self.parked)
+            .insert(id, Arc::clone(&slot))
+            .is_some()
+        {
             tracing::warn!("fiber {id:#x} parked twice; the older context is lost");
         }
-        rx
+        slot
     }
 
     fn resume(&self, id: u32, how: Resume) -> wasmtime::Result<()> {
-        let tx = Runtime::lock(&self.parked)
+        let slot = Runtime::lock(&self.parked)
             .remove(&id)
             .with_context(|| format!("resuming fiber {id:#x}, which is not parked"))?;
-        tx.send(how)
-            .map_err(|_| wasmtime::format_err!("fiber {id:#x} exited while parked"))
+        slot.send(how);
+        Ok(())
     }
 }
 
 /// Block the calling context until something resumes it.
-fn wait(rx: &mpsc::Receiver<Resume>) -> wasmtime::Result<i32> {
-    match rx.recv() {
-        Ok(Resume::Value(v)) => Ok(v as i32),
-        Ok(Resume::Die) | Err(_) => Err(FiberKilled.into()),
-    }
+fn wait(slot: &Slot) -> wasmtime::Result<i32> {
+    slot.wait()
 }
 
 /// Plain values of every mutable global the fiber inherits from its thread.

@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 use wasmtime::Caller;
 
@@ -107,6 +108,9 @@ fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Resu
             str_arg(mem, args.first())
         };
         log_line(c, Level::Info, &format!("[game-exit] {reason}"));
+        let rt = &c.data().rt;
+        rt.exiting.store(true, Ordering::SeqCst);
+        rt.main_queue.terminate();
         return Ok(0.0);
     }
     if has("__onEngineLoadingStatus") {
@@ -193,6 +197,10 @@ fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Resu
                 str_arg(mem, args.first())
             ),
         );
+        return Ok(0.0);
+    }
+    if has("requestFullscreen") || has("exitFullscreen") {
+        c.data().rt.input.request_fullscreen_toggle();
         return Ok(0.0);
     }
     if has("wasmOffsetConverter") {
