@@ -49,7 +49,7 @@ fn run_pthread(
     start: u32,
     arg: u32,
 ) -> wasmtime::Result<()> {
-    let mut store = instantiate(rt, queue, false, format!("t{ptr:x}"))?;
+    let mut store = instantiate(rt, queue, false, Arc::default(), format!("t{ptr:x}"))?;
     let ex = store.data().ex()?;
     // cmd 2: stack limits (pthread->stack at +48, ->stack_size at +52), thread state, TLS.
     let top = rt.mem.u32(ptr + 48)?;
@@ -59,11 +59,11 @@ fn run_pthread(
     ex.thread_init.call(&mut store, (ptr, 0, 0, 1, 0, 0))?;
     ex.tls_init.call(&mut store, ())?;
     ex.embind_init.call(&mut store, ())?;
-    store.data_mut().keepalive = 0;
+    store.data().keepalive_clear();
     tracing::debug!("pthread {ptr:#x} starting routine {start}");
     let r = call_indirect_typed::<u32, u32>(&mut store, start, arg);
     match handle_call(&mut store, "pthread start routine", r)? {
-        Some(ret) if store.data().keepalive == 0 => {
+        Some(ret) if store.data().keepalive() == 0 => {
             let r = ex.thread_exit.call(&mut store, ret);
             handle_call(&mut store, "_emscripten_thread_exit", r)?;
             return Ok(());
@@ -149,15 +149,15 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
 
     // Keepalive and unwinding.
     imp!(r, "emscripten_runtime_keepalive_push", |c| {
-        c.data_mut().keepalive += 1;
+        c.data().keepalive_add(1);
         Ok(())
     });
     imp!(r, "_emscripten_runtime_keepalive_clear", |c| {
-        c.data_mut().keepalive = 0;
+        c.data().keepalive_clear();
         Ok(())
     });
     imp!(r, "emscripten_exit_with_live_runtime", |c| {
-        c.data_mut().keepalive += 1;
+        c.data().keepalive_add(1);
         Err(Unwind::Unwind.into())
     });
     imp!(r, "emscripten_unwind_to_js_event_loop", |_c| {
@@ -167,7 +167,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     // Main loop and timers.
     imp!(r, "schedule_main_loop", |c| {
         tracing::info!("[{}] schedule_main_loop", c.data().name);
-        c.data_mut().main_loop = true;
+        c.data().set_main_loop();
         c.data().queue.wake();
         Ok(())
     });
@@ -175,7 +175,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "emscripten_async_call",
         |c, f: u32, arg: u32, millis: i32| {
-            c.data_mut().keepalive += 1;
+            c.data().keepalive_add(1);
             // millis < 0 means requestAnimationFrame; we use a 60 Hz tick.
             let delay = if millis >= 0 {
                 Duration::from_millis(millis as u64)
@@ -185,7 +185,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             c.data().queue.post_after(
                 delay,
                 Box::new(move |store: &mut Store<Ctx>| {
-                    store.data_mut().keepalive -= 1;
+                    store.data().keepalive_add(-1);
                     let r = call_indirect_typed::<u32, ()>(store, f, arg);
                     handle_call(store, "emscripten_async_call callback", r).map(|_| ())
                 }),

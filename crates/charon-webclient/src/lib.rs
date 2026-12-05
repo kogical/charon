@@ -2,8 +2,10 @@
 //!
 //! See `docs/webclient/downloads.md`.
 
+mod asmconsts;
 mod fsindex;
 
+pub use asmconsts::parse_asm_consts;
 pub use fsindex::{FsIndexEntry, FsIndexError, parse_fsindex};
 
 /// Binary type the client settings API uses for the web client.

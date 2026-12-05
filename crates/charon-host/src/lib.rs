@@ -102,7 +102,13 @@ pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<Arc<Runtime>>
 /// or `config.run_for` elapses.
 pub fn run_main_thread(rt: &Arc<Runtime>) -> wasmtime::Result<()> {
     let t = Instant::now();
-    let mut store = runtime::instantiate(rt, rt.main_queue.clone(), true, "main".into())?;
+    let mut store = runtime::instantiate(
+        rt,
+        rt.main_queue.clone(),
+        true,
+        Arc::default(),
+        "main".into(),
+    )?;
     tracing::info!("instantiated main thread in {:?}", t.elapsed());
     let ex = store.data().ex()?;
     let r = ex.call_ctors.call(&mut store, ());
@@ -113,7 +119,7 @@ pub fn run_main_thread(rt: &Arc<Runtime>) -> wasmtime::Result<()> {
     );
     player::on_runtime_initialized(&mut store).context("onRuntimeInitialized")?;
     match player::call_main(&mut store)? {
-        Some(code) if store.data().keepalive == 0 => {
+        Some(code) if store.data().keepalive() == 0 => {
             tracing::info!("main() returned {code}");
             return Ok(());
         }

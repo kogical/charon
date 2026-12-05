@@ -205,6 +205,9 @@ pub struct Exports {
     pub embind_init: TypedFunc<(), ()>,
     pub pthread_self: TypedFunc<(), u32>,
     pub fiber_entry: TypedFunc<(u32, u32, u32), ()>,
+    /// The fiber glue's `_set_stack_limits(base, end)` and `_set_stack_ptr(sp)`.
+    pub set_stack_limits: TypedFunc<(u32, u32), ()>,
+    pub set_stack_ptr: TypedFunc<u32, ()>,
     pub call_ctors: TypedFunc<(), ()>,
     pub main: TypedFunc<(u32, u32), i32>,
     pub main_loop_iteration: TypedFunc<(), ()>,
@@ -247,6 +250,8 @@ impl Exports {
             embind_init: f!("_embind_initialize_bindings"),
             pthread_self: f!("pthread_self"),
             fiber_entry: f!("fiber_entry"),
+            set_stack_limits: f!("set_stack_limits"),
+            set_stack_ptr: f!("set_stack_ptr"),
             call_ctors: f!("__wasm_call_ctors"),
             main: f!("__main_argc_argv"),
             main_loop_iteration: f!("main_loop_iteration"),
@@ -369,10 +374,8 @@ pub struct Ctx {
     pub is_main: bool,
     pub ex: Option<Arc<Exports>>,
     pub instance: Option<Instance>,
-    /// `runtimeKeepaliveCounter` of this thread.
-    pub keepalive: i32,
-    /// `schedule_main_loop` has been called on this thread.
-    pub main_loop: bool,
+    /// State shared by an engine thread and all of its fibers.
+    pub shared: Arc<ThreadShared>,
     /// Short name for log lines.
     pub name: String,
 }
@@ -385,7 +388,40 @@ impl fmt::Debug for Ctx {
     }
 }
 
+/// Per engine thread state that its fibers (separate stores) must see too.
+#[derive(Debug, Default)]
+pub struct ThreadShared {
+    /// `runtimeKeepaliveCounter`.
+    keepalive: std::sync::atomic::AtomicI32,
+    /// `schedule_main_loop` has been called.
+    main_loop: AtomicBool,
+}
+
 impl Ctx {
+    /// `runtimeKeepaliveCounter`.
+    #[must_use]
+    pub fn keepalive(&self) -> i32 {
+        self.shared.keepalive.load(Ordering::SeqCst)
+    }
+
+    pub fn keepalive_add(&self, n: i32) {
+        self.shared.keepalive.fetch_add(n, Ordering::SeqCst);
+    }
+
+    pub fn keepalive_clear(&self) {
+        self.shared.keepalive.store(0, Ordering::SeqCst);
+    }
+
+    /// Whether `schedule_main_loop` has been called on this thread.
+    #[must_use]
+    pub fn main_loop(&self) -> bool {
+        self.shared.main_loop.load(Ordering::SeqCst)
+    }
+
+    pub fn set_main_loop(&self) {
+        self.shared.main_loop.store(true, Ordering::SeqCst);
+    }
+
     pub fn ex(&self) -> wasmtime::Result<Arc<Exports>> {
         self.ex
             .clone()
@@ -398,6 +434,7 @@ pub fn instantiate(
     rt: &Arc<Runtime>,
     queue: Arc<Queue>,
     is_main: bool,
+    shared: Arc<ThreadShared>,
     name: String,
 ) -> wasmtime::Result<Store<Ctx>> {
     let mut store = Store::new(
@@ -408,8 +445,7 @@ pub fn instantiate(
             is_main,
             ex: None,
             instance: None,
-            keepalive: 0,
-            main_loop: false,
+            shared,
             name,
         },
     );
@@ -578,7 +614,7 @@ pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime
         if store.data().rt.exiting.load(Ordering::Relaxed) {
             return Ok(());
         }
-        if store.data().main_loop {
+        if store.data().main_loop() {
             // Drain everything already queued, then iterate.
             while let Some(task) = queue_try(&queue) {
                 run_task(store, task)?;
