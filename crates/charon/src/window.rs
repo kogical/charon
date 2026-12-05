@@ -10,9 +10,10 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::EngineResult;
+use charon_host::{EngineResult, Session, SessionHandle};
 
 /// Events for the winit thread from engine threads.
 #[derive(Debug)]
@@ -23,18 +24,24 @@ enum UserEvent {
     PointerLock(bool),
     /// The engine updated text-input IME state.
     Ime(ImeCommand),
+    /// The engine toggled fullscreen from Settings.
+    ToggleFullscreen,
 }
 
 struct App {
-    rt: Arc<charon_host::Runtime>,
+    session: Session,
     io: tokio::runtime::Handle,
     proxy: EventLoopProxy<UserEvent>,
     window: Option<Arc<Window>>,
-    engine: Option<std::thread::JoinHandle<EngineResult>>,
+    engine: Option<SessionHandle>,
     error: Option<anyhow::Error>,
 }
 
 impl App {
+    fn rt(&self) -> &Arc<charon_host::Runtime> {
+        self.session.runtime()
+    }
+
     fn start(&mut self, el: &ActiveEventLoop) -> anyhow::Result<()> {
         let attrs = Window::default_attributes()
             .with_title("charon")
@@ -49,18 +56,22 @@ impl App {
             el.owned_display_handle(),
             &self.io,
         )?;
-        self.rt.gpu.install(gpu);
+        self.rt().gpu.install(gpu);
         self.window = Some(window);
         let proxy = self.proxy.clone();
-        self.rt.input.set_pointer_lock_hook(move |on| {
+        self.rt().input.set_pointer_lock_hook(move |on| {
             let _ = proxy.send_event(UserEvent::PointerLock(on));
         });
         let proxy = self.proxy.clone();
-        self.rt.text_input.set_ime_hook(move |cmd| {
+        self.rt().input.set_fullscreen_hook(move || {
+            let _ = proxy.send_event(UserEvent::ToggleFullscreen);
+        });
+        let proxy = self.proxy.clone();
+        self.rt().text_input.set_ime_hook(move |cmd| {
             let _ = proxy.send_event(UserEvent::Ime(cmd));
         });
         let proxy = self.proxy.clone();
-        self.engine = Some(crate::spawn_engine(&self.rt, move |_| {
+        self.engine = Some(self.session.start(move |_| {
             let _ = proxy.send_event(UserEvent::EngineStopped);
         })?);
         Ok(())
@@ -82,8 +93,22 @@ impl App {
         }
     }
 
+    /// Toggle borderless fullscreen and notify the engine (`fullscreenchange`).
+    fn toggle_fullscreen(&self) {
+        let Some(w) = &self.window else {
+            return;
+        };
+        let entering = w.fullscreen().is_none();
+        w.set_fullscreen(entering.then_some(Fullscreen::Borderless(None)));
+        tracing::info!(
+            "fullscreen: {}",
+            if entering { "enabled" } else { "disabled" }
+        );
+        input::notify_fullscreen(self.rt(), entering);
+    }
+
     fn input(&self, ev: Event) {
-        input::send(&self.rt, ev);
+        input::send(self.rt(), ev);
     }
 }
 
@@ -102,6 +127,9 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             WindowEvent::CloseRequested => {
                 tracing::info!("window closed");
+                if let Some(w) = &self.window {
+                    w.set_visible(false);
+                }
                 el.exit();
             }
             WindowEvent::Resized(size) => {
@@ -124,6 +152,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.input(Event::Wheel { dx, dy });
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if event.physical_key == PhysicalKey::Code(KeyCode::F11) {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        self.toggle_fullscreen();
+                    }
+                    return;
+                }
                 self.input(Event::Key(input::dom_key(&event)));
             }
             WindowEvent::Ime(ime) => match ime {
@@ -143,7 +177,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(on) => {
                 // Like the browser, give the cursor back while unfocused.
-                if self.rt.input.pointer_locked() {
+                if self.rt().input.pointer_locked() {
                     self.apply_pointer_lock(on);
                 }
                 self.input(Event::Focus(on));
@@ -154,7 +188,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
-            && self.rt.input.pointer_locked()
+            && self.rt().input.pointer_locked()
         {
             self.input(Event::RawMotion { dx, dy });
         }
@@ -162,8 +196,14 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::EngineStopped => el.exit(),
+            UserEvent::EngineStopped => {
+                if let Some(w) = &self.window {
+                    w.set_visible(false);
+                }
+                el.exit();
+            }
             UserEvent::PointerLock(on) => self.apply_pointer_lock(on),
+            UserEvent::ToggleFullscreen => self.toggle_fullscreen(),
             UserEvent::Ime(cmd) => {
                 if let Some(w) = &self.window {
                     match cmd {
@@ -195,15 +235,12 @@ fn log_backend(_el: &ActiveEventLoop) {}
 
 /// Open the window, start the engine and run the event loop until the window closes or the
 /// engine stops. Returns the engine's result (`Ok` if the window was closed first).
-pub(crate) fn run(
-    rt: &Arc<charon_host::Runtime>,
-    io: &tokio::runtime::Handle,
-) -> anyhow::Result<EngineResult> {
+pub(crate) fn run(session: Session, io: &tokio::runtime::Handle) -> anyhow::Result<EngineResult> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("creating event loop")?;
     let mut app = App {
-        rt: Arc::clone(rt),
+        session,
         io: io.clone(),
         proxy: event_loop.create_proxy(),
         window: None,
@@ -212,8 +249,13 @@ pub(crate) fn run(
     };
     event_loop.run_app(&mut app)?;
     // The surface (owned by the runtime) must not outlive its window, and the GPU driver must
-    // not be torn down under the poll thread: stop GPU work and keep the window until exit.
-    rt.gpu.shutdown();
+    // not be torn down under the poll thread: stop audio/GPU work and keep the window until exit.
+    if let Some(h) = &app.engine {
+        h.stop();
+    } else {
+        app.rt().audio.close();
+        app.rt().gpu.shutdown();
+    }
     std::mem::forget(app.window.take());
     if let Some(e) = app.error {
         return Err(e);

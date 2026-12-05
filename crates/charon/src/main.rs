@@ -1,17 +1,15 @@
 //! charon: run the web client natively.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use clap::{Parser, Subcommand};
 
 mod script;
 mod window;
-
-/// Outcome of the engine's main thread.
-type EngineResult = Result<(), charon_host::Error>;
-use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -58,6 +56,18 @@ enum Command {
         /// `wheel DY` (canvas pixels, DOM key codes like `KeyW`). Times count from start-up.
         #[arg(long = "input")]
         input: Vec<String>,
+        /// Wasm linear memory cap in MiB (default: 4096 = 4 GiB).
+        #[arg(long, default_value_t = 4096)]
+        memory_mb: u32,
+        /// Disable desktop-graphics `FFlag` overrides and use `WebClient`'s default mobile profile.
+        #[arg(long)]
+        no_desktop_graphics: bool,
+        /// Extra `FFlag` overrides (`KEY=VALUE`), repeatable.
+        #[arg(long = "fflag")]
+        fflag: Vec<String>,
+        /// Collect and print per-import hit counts at exit.
+        #[arg(long)]
+        stats: bool,
     },
 }
 
@@ -84,14 +94,29 @@ fn main() -> anyhow::Result<()> {
             window,
             screenshot,
             input,
+            memory_mb,
+            no_desktop_graphics,
+            fflag,
+            stats,
         } => {
             let input = script::parse(&input)?;
+            let mut fflags = HashMap::new();
+            for entry in fflag {
+                let (k, v) = entry
+                    .split_once('=')
+                    .with_context(|| format!("--fflag must be KEY=VALUE, got {entry:?}"))?;
+                fflags.insert(k.to_owned(), v.to_owned());
+            }
             let opts = charon_host::LaunchOptions {
                 place_id: place,
                 cache_dir: cache,
                 version: client_version,
                 run_for: seconds.map(Duration::from_secs_f64),
                 gpu: window,
+                memory_mb: Some(memory_mb),
+                desktop_graphics: !no_desktop_graphics,
+                fflags,
+                collect_stats: stats,
             };
             run(&opts, &cookie_file, instantiate_only, screenshot, input)
         }
@@ -122,9 +147,9 @@ fn run(
         .enable_all()
         .thread_name("charon-io")
         .build()?;
-    let net = charon_host::net::Net::new(tokio.handle().clone(), read_cookie(cookie_file))?;
-    let config = tokio.block_on(charon_host::prepare(&net, opts))?;
-    let rt = charon_host::load(config, net)?;
+    let session =
+        charon_host::Session::launch_blocking(opts, read_cookie(cookie_file), tokio.handle())?;
+    let rt = Arc::clone(session.runtime());
     if instantiate_only {
         let t = std::time::Instant::now();
         let store = charon_host::runtime::instantiate(
@@ -148,47 +173,34 @@ fn run(
         script::spawn(&rt, input)?;
     }
     let result = if opts.gpu {
-        window::run(&rt, tokio.handle())?
+        window::run(session, tokio.handle())?
     } else {
-        spawn_engine(&rt, |_| {})?
+        session
+            .start(|_| {})?
             .join()
             .map_err(|_| anyhow::anyhow!("engine main thread panicked"))?
     };
-    tracing::info!("{}", charon_host::import_report(&rt));
+    if opts.collect_stats {
+        tracing::info!("{}", charon_host::import_report(&rt));
+    }
     match result {
         Ok(()) => {
             tracing::info!(
                 "engine stopped cleanly after {:.1}s",
                 rt.started.elapsed().as_secs_f64()
             );
-            // Engine pthreads are blocked inside wasm; don't wait for them.
-            std::process::exit(0);
+            // Engine pthreads are blocked inside wasm and the window is kept alive for the GPU
+            // surface; exit immediately without running C atexit handlers that can deadlock.
+            charon_host::exit_process(0);
         }
         Err(e) => {
             tracing::error!(
                 "engine failed after {:.1}s: {e:?}",
                 rt.started.elapsed().as_secs_f64()
             );
-            std::process::exit(1);
+            charon_host::exit_process(1);
         }
     }
-}
-
-/// Run the engine's main thread on a dedicated OS thread; `done` is called with its result.
-fn spawn_engine(
-    rt: &Arc<charon_host::Runtime>,
-    done: impl FnOnce(&EngineResult) + Send + 'static,
-) -> anyhow::Result<std::thread::JoinHandle<EngineResult>> {
-    let engine_rt = Arc::clone(rt);
-    std::thread::Builder::new()
-        .name("wasm-main".into())
-        .stack_size(charon_host::runtime::THREAD_STACK)
-        .spawn(move || {
-            let r = charon_host::run_main_thread(&engine_rt);
-            done(&r);
-            r
-        })
-        .context("spawning engine main thread")
 }
 
 fn fsindex(path: &std::path::Path) -> anyhow::Result<()> {

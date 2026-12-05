@@ -133,8 +133,7 @@ pub fn register_all(linker: &mut Linker<Ctx>, module: &Module) -> wasmtime::Resu
             fty.clone(),
             move |c: Caller<'_, Ctx>, params, out| {
                 let rt = &c.data().rt;
-                rt.stats.mark_stub(idx);
-                if rt.stats.hit(idx) {
+                if rt.stats.hit_stub(idx) {
                     tracing::warn!("[{}] stub import called: {name}{params:?}", c.data().name);
                 }
                 for (o, t) in out.iter_mut().zip(&results) {
