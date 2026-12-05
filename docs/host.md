@@ -24,6 +24,7 @@ Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch deta
 | 4. Loading screen | Done: the engine's own loading screen for the place (thumbnail, art, status text) |
 | 5. In game | Done: WebTransport to the game server (`webtransport.rs`); the replicator joins and the world, the place's UI and the live player list render |
 | 6. Input | Done: keyboard, mouse, wheel, focus, pointer lock (`input.rs`) and text-input overlay + IME (`text_input.rs`, `gpu/overlay.rs`). Clicking PLAY spawns the avatar; typing into in-game text boxes works. No touch or gamepad yet |
+| 7. Audio | Done: FMOD AudioWorklet fastpath on `cpal` (`audio.rs`), reading the shared planar double buffer with the `atomic_notify` futex handshake |
 
 ## Threads
 
@@ -116,6 +117,14 @@ The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport
 - Pointer lock: `emscripten_request_pointerlock` succeeds. The window then grabs the cursor (`CursorGrabMode::Locked`, which is pointer-constraints on Wayland). While locked, `movementX/Y` come from raw `DeviceEvent::MouseMotion` (relative-pointer). The grab is released while the window is unfocused and restored on focus. The OS cursor is kept hidden over the window so only the engine's own cursor is shown.
 - Text input (`text_input.rs`, `gpu/overlay.rs`): ports `choose_current_text_input`, `focus_text_input`, `blur_text_input`, `reset_current_text_input`, `sync_text_and_pos`, `copy_pending_text`, `update_text_box_rect`, `set_text_box_overlay`, `set_text_color`, `set_text_box_{horiz,vert}_alignment` and `setup_font`. Edits from `KeyEvent::text` and winit `WindowEvent::Ime` (`Commit`/`Preedit`) store UTF-8 bytes in `pending_bytes` and call `on_virtual_text_changed(len, start, end)` (or `on_return_pressed` on single-line Enter). While focused with `set_text_box_overlay(1)`, the engine hides its own text and `gpu/overlay.rs` composites the text, selection and caret onto the presented frame using `ab_glyph`.
 
+## Audio
+
+`audio.rs` ports FMOD's `audio-processor-fast.js` AudioWorklet path onto [`cpal`](https://docs.rs/cpal), wired through the audio `EM_ASM` blocks in `asmconst.rs`:
+
+- FMOD allocates a planar `f32` double buffer (`2 × channels × buffer_size` floats) and a 32-bit futex word in shared wasm memory, then passes their offsets in `mFastpathPayload`.
+- Because there is no browser autoplay gate natively, we call the `resume_audio()` embind function once FMOD registers its fastpath buffer.
+- A small `audio-ctl` thread owns the `cpal::Stream`. On the realtime audio callback, each time a half-buffer starts (`frame_pos == 0`) it writes `(buffer_flag ^ 1) + 1` (`1` = fill half 0, `2` = fill half 1) to `sync_offset` and wakes FMOD's mixer thread with `SharedMemory::atomic_notify`, then interleaves samples from `buffer_flag` into the output buffer. No allocations, locks or wasm calls happen on the audio thread.
+
 ## Not implemented (no-ops by design)
 
-Audio, touch, gamepad, WebGL, telemetry, crash reporting. WebSocket is also unimplemented: `emscripten_websocket_new` returns -1, so SignalR (`realtime-signalr.roblox.com`, friend/notification events) keeps retrying. The game itself doesn't need it.
+Touch, gamepad, WebGL, telemetry, crash reporting. WebSocket is also unimplemented: `emscripten_websocket_new` returns -1, so SignalR (`realtime-signalr.roblox.com`, friend/notification events) keeps retrying. The game itself doesn't need it.

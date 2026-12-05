@@ -302,6 +302,8 @@ pub struct Runtime {
     pub input: crate::input::Input,
     /// Hidden text-input overlay and IME state (`text_input.rs`).
     pub text_input: crate::text_input::TextInput,
+    /// Native audio output (`audio.rs`).
+    pub audio: crate::audio::Audio,
 }
 
 impl fmt::Debug for Runtime {
@@ -348,6 +350,7 @@ impl Runtime {
             rna: crate::webtransport::Rna::default(),
             input: crate::input::Input::default(),
             text_input: crate::text_input::TextInput::default(),
+            audio: crate::audio::Audio::default(),
         }
     }
 

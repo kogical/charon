@@ -12,6 +12,7 @@ publish.workspace = true
 ab_glyph.workspace = true
 base64.workspace = true
 charon-webclient.workspace = true
+cpal.workspace = true
 getrandom.workspace = true
 png.workspace = true
 reqwest.workspace = true
