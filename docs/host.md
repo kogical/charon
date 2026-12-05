@@ -19,9 +19,10 @@ Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch deta
 | Rung | State |
 |---|---|
 | 1. Instantiate | Done. Compile ~30 s, cached at `.cache/compiled/<version>-<hash>.cwasm` (403 MB), load 7 ms, instantiate 2 ms |
-| 2. Survive | Done. Constructors, `WasmPlayer.js` setup, `main()`; `main_loop_iteration` runs ~950/s with no traps. The engine fetches the place, gets a server and fails at the transport (WebTransport unsupported) |
+| 2. Survive | Done. Constructors, `WasmPlayer.js` setup, `main()`; `main_loop_iteration` runs ~950/s with no traps. The engine fetches the place, gets a server and connects over WebTransport |
 | 3. Pixel | Done (`just play`). wgpu (Vulkan) device in a winit window; ~55 presented frames/s, no validation errors |
-| 4. Loading screen | Done: the engine's own loading screen for the place (thumbnail, art, status text) renders, then its "Disconnected (Error Code: 256)" dialog, because the game-server transport (WebTransport) is unimplemented |
+| 4. Loading screen | Done: the engine's own loading screen for the place (thumbnail, art, status text) |
+| 5. In game | Done: WebTransport to the game server (`webtransport.rs`); the replicator joins and the world, the place's UI and the live player list render. No input yet |
 
 ## Threads
 
@@ -89,6 +90,19 @@ Release builds keep `EM_ASM` source only in `WebClient.js`'s `ASM_CONSTS` (`Gr={
 
 Shutdown stops the poll thread and keeps the window alive until `process::exit`. Dropping the window while the surface lives segfaults in the Vulkan driver.
 
+## WebTransport
+
+The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport over HTTP/3. `webtransport.rs` ports the glue's `rbx_wasm_rna_*` imports onto [`wtransport`](https://docs.rs/wtransport) (quinn + rustls, `aws-lc-rs` provider). The module doc comment has the details; in short:
+
+- `connect_js(id, url, hashes, nhashes, ring data/head/tail, slot size, slot count, l, f, compat, h, stats_ms)`. The engine passes one base64 SHA-256 `serverCertificateHashes` entry for its `*.qdmux.roblox.com:<port>/wt` URL, so we pin it like the browser (`with_server_certificate_hashes`). Without hashes we use the OS roots. The CONNECT request carries `origin: https://play.roblox.com`.
+- Only **unidirectional** streams and datagrams are used. Incoming uni streams get ids 3, 7, 11, ... and start paused. Outgoing ids come from the engine.
+- Received bytes go through a ring of `slot_count` × `slot_size` slots (32 × 64 KiB today) with atomic u32 `head`/`tail` counters. We write a slot only when `head - tail < slot_count`, then report `on_receive_ring_slot`. A stream waits for `receive_ring_consumed_js` after each slot. A datagram that does not fit is dropped and counted.
+- The callbacks (`rbx_wasm_rna_on_*`) are **embind functions**, not wasm exports. They are called with `embind::call`. The glue defers every callback through one FIFO, so all of them are posted to the owner thread's queue in order, never called inline from an import.
+- A connection belongs to the engine thread that called `connect`. Network I/O runs on tokio tasks: one session task that owns the `wtransport::Connection` and takes commands over an mpsc, plus one task per stream, the datagram reader, the accept loop and the stats poll. Results are posted to the owner queue, and wasm memory is written there.
+- Flags: `l` reports WebTransport stream error codes and ignores session-level stream errors. HTTP/3 reset codes are mapped back to WT codes. `f` (`fixConnOwnership`) silences a connection once another one replaced its id. `h` asks for one `on_handshake` report. `stats_ms` polls quinn's stats into `on_connection_stats`, with -1 for values quinn doesn't have.
+- A peer session close (`CLOSE_WEBTRANSPORT_SESSION`) becomes `on_connection_closed(code, reason class)`. The reason class is parsed like the glue's `mr()` (`RBX1:xxxxxxxx` or the first 4 bytes big-endian). Any other connection loss becomes `on_connect_error`, like a rejected `closed` promise.
+- `js_web_client_start_webtransport_probe` does a real connect with a timeout and reports `succeeded` / `failed` / `timed_out` / `invalid_url`.
+
 ## Not implemented (no-ops by design)
 
-Audio, input, text input, gamepad, WebGL, telemetry, crash reporting. WebSocket (`emscripten_websocket_new` → -1, so SignalR retries) and WebTransport (`rbx_wasm_rna_is_supported_js` → unsupported) are also unimplemented. WebTransport is the next blocker: joining a server fails with `WasmMultiplexedConnection::connect WebTransport unsupported` and the engine shows "Disconnected (Error Code: 256)".
+Audio, input, text input, gamepad, WebGL, telemetry, crash reporting. WebSocket is also unimplemented: `emscripten_websocket_new` returns -1, so SignalR (`realtime-signalr.roblox.com`, friend/notification events) keeps retrying. The game itself doesn't need it.

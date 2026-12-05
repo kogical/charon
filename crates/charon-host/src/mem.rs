@@ -136,6 +136,17 @@ impl Mem {
         self.set_u64(addr, v.to_bits())
     }
 
+    /// Atomic 32-bit load (`Atomics.load` on `HEAP32`).
+    pub fn atomic_load_u32(&self, addr: u32) -> wasmtime::Result<u32> {
+        if !addr.is_multiple_of(4) {
+            bail!("unaligned atomic at {addr:#x}");
+        }
+        let p = self.check(addr, 4)?;
+        // SAFETY: in bounds and aligned; shared memory may be accessed atomically.
+        #[allow(clippy::cast_ptr_alignment)]
+        Ok(unsafe { (*p.cast::<AtomicU32>()).load(Ordering::SeqCst) })
+    }
+
     /// Atomic 32-bit store (for flags other threads poll).
     pub fn atomic_store_u32(&self, addr: u32, v: u32) -> wasmtime::Result<()> {
         if !addr.is_multiple_of(4) {

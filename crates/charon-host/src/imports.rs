@@ -111,6 +111,7 @@ pub fn register_all(linker: &mut Linker<Ctx>, module: &Module) -> wasmtime::Resu
     crate::fiber::register(&mut r)?;
     crate::gpu::register(&mut r)?;
     crate::platform::register(&mut r)?;
+    crate::webtransport::register(&mut r)?;
 
     let mut stubs = 0;
     for imp in module.imports() {

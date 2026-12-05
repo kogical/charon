@@ -15,6 +15,7 @@ charon-host = { path = "crates/charon-host" }
 charon-webclient = { path = "crates/charon-webclient" }
 
 anyhow = "1.0.105"
+base64 = "0.22.1"
 getrandom = "0.3"
 reqwest = { version = "0.13", default-features = false, features = [
     "rustls",
@@ -26,6 +27,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 serde_json = "1"
 png = "0.18.1"
 wgpu = "31.0.1"
+wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "quinn"] }
 winit = "0.30.13"
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
 wasmtime = { version = "51.0.1", default-features = false, features = [

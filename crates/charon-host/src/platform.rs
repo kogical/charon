@@ -215,31 +215,10 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         |_c, _t: u32, _s: i32| { Ok(()) }
     );
 
-    // Networking we don't provide yet.
-    imp!(r, "rbx_wasm_rna_is_supported_js", |_c| -> i32 { Ok(0) });
+    // Networking we don't provide yet (WebTransport lives in `webtransport.rs`).
     imp!(r, "emscripten_websocket_new", |_c, _a: u32| -> i32 {
         Ok(-1)
     });
-    imp!(
-        r,
-        "js_web_client_start_webtransport_probe",
-        |_c, _u: u32, _t: i32| { Ok(()) }
-    );
-    imp!(
-        r,
-        "js_web_client_take_webtransport_probe_result",
-        |c, buf: u32, cap: i32| -> i32 {
-            static TAKEN: AtomicBool = AtomicBool::new(false);
-            if TAKEN.swap(true, Ordering::Relaxed) {
-                return Ok(0);
-            }
-            c.data()
-                .rt
-                .mem
-                .write_cstr(buf, "unsupported", cap.max(0) as usize)?;
-            Ok(1)
-        }
-    );
     imp!(r, "getWebGpuTimestampInterval", |_c| -> i32 { Ok(4) });
     Ok(())
 }
