@@ -1,4 +1,14 @@
 <p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/charon-logotype-on-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/charon-logotype-on-light.svg">
+    <img src="docs/brand/charon-logotype-on-light.svg" alt="Charon" width="320">
+  </picture>
+</p>
+
+---
+
+<p align="center">
   <img src="docs/brand/charon-banner.svg" alt="Charon: carrying the Roblox client from Chromium to native Rust" width="100%">
 </p>
 
