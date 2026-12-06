@@ -174,10 +174,23 @@ jobs:
           name: release-bundle-${{ matrix.arch }}
           path: .
 
-      - name: Install nfpm
-        uses: taiki-e/install-action@v2
+      - name: Cache nfpm
+        id: nfpm-cache
+        uses: actions/cache@v4
         with:
-          tool: nfpm
+          path: ~/.local/bin/nfpm
+          key: nfpm-2.49.0-linux-x86_64
+
+      - name: Install nfpm
+        run: |
+          mkdir -p ~/.local/bin
+          if [[ ! -x ~/.local/bin/nfpm ]]; then
+            curl -fsSL --retry 3 \
+              "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz" \
+              | tar -xz -C ~/.local/bin nfpm
+            chmod +x ~/.local/bin/nfpm
+          fi
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
 
       - name: Build .deb
         env:
@@ -215,10 +228,23 @@ jobs:
           name: release-bundle-${{ matrix.arch }}
           path: .
 
-      - name: Install nfpm
-        uses: taiki-e/install-action@v2
+      - name: Cache nfpm
+        id: nfpm-cache
+        uses: actions/cache@v4
         with:
-          tool: nfpm
+          path: ~/.local/bin/nfpm
+          key: nfpm-2.49.0-linux-x86_64
+
+      - name: Install nfpm
+        run: |
+          mkdir -p ~/.local/bin
+          if [[ ! -x ~/.local/bin/nfpm ]]; then
+            curl -fsSL --retry 3 \
+              "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz" \
+              | tar -xz -C ~/.local/bin nfpm
+            chmod +x ~/.local/bin/nfpm
+          fi
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
 
       - name: Build .rpm
         env:
@@ -323,7 +349,7 @@ jobs:
       - name: Install flatpak and flatpak-builder
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder zstd
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder librsvg2-common zstd
 
       - name: Cache Flatpak runtime & SDK (zstd)
         id: flatpak-cache
