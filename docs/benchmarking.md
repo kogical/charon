@@ -12,7 +12,7 @@ Styx is charon's benchmark suite. It has two parts so far: the host side (the `c
 | `just bench-profile [place] [seconds]` | `bench-run` under `samply record`, with `--wasm-profiler perfmap` |
 | `just bench-tracy [place] [seconds]` | `bench-run` built with `--features tracy`, streaming spans to the Tracy profiler |
 
-All build the `profiling` cargo profile (release + line tables) and write to `${XDG_STATE_HOME:-~/.local/state}/charon/bench/<timestamp>-<kind>/`: `timeline.jsonl`, `player.log` and, for `bench-profile`, `profile.json.gz` (`samply load` it). The default place is Brookhaven until the benchmark place is published.
+All build the `profiling` cargo profile (release + line tables) and write to `${XDG_STATE_HOME:-~/.local/state}/charon/bench/<timestamp>-<kind>/`: `timeline.jsonl`, `player.log` and, for `bench-profile`, `profile.json.gz` (`samply load` it). The default place is Styx (`88977160148247`). Because Styx is rated 16+ under Roblox's age-verification requirement, joins can fail on unverified accounts; pass another place ID (such as `4924922222` for Brookhaven) to override it.
 
 `node scripts/js/timeline-summary.mjs [--skip S] [--imports N] timeline.jsonl...` prints start-up milestones, the ramp from first frame to 90 % of steady FPS, steady-state frame statistics (ticks after first frame + S seconds, default 10) and the imports with the most total time.
 
@@ -141,7 +141,7 @@ Without launchData the menu shows a 15 s countdown and then runs every scene. Th
 With charon:
 
 ```
-just player run --window --cache .cache --cookie-file .secrets/roblosecurity --place <id> \
+just player run --window --cache .cache --cookie-file .secrets/roblosecurity --place 88977160148247 \
     --mute --launch-data '{"mode":"auto","client":"charon","scenes":["luau"]}'
 ```
 
@@ -157,4 +157,4 @@ just player run --window --cache .cache --cookie-file .secrets/roblosecurity --p
 - [ ] Avatar settings left at defaults (the character is hidden during runs)
 - [ ] Bump `SUITE_VERSION` in `bench/src/shared/Config.luau` whenever a scene changes in a way that makes results incomparable
 
-The `just bench-*` recipes default to Brookhaven until the place is published; then they switch to the Styx place. The charon app's own default place stays Brookhaven.
+The `just bench-*` and dev recipes (`just engine`, `just play`) default to Styx (`88977160148247`). The charon app's own default place stays Brookhaven.

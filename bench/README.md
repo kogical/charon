@@ -28,7 +28,7 @@ Each render scene runs a 5-second warm-up followed by a 30-second measured camer
 
 ## Running Styx
 
-Join the place in any Roblox client. By default, a 15-second menu countdown starts the full suite automatically. From the menu you can also change the seed or durations, or switch to **Roam** to walk the town freely.
+Join place `88977160148247` in any Roblox client (currently rated 16+ under Roblox's age-verification requirement, so unverified accounts may be unable to join). By default, a 15-second menu countdown starts the full suite automatically. From the menu you can also change the seed or durations, or switch to **Roam** to walk the town freely.
 
 When a run finishes, Styx shows a results panel on screen and prints structured `STYX {json}` lines to the client output log with average FPS, 1% low, p50/p99 frame times, engine stats, and per-second cold-start FPS.
 
@@ -42,6 +42,7 @@ From this repository, build the place file or run it with charon:
 
 ```sh
 just bench-place    # build .cache/styx/styx.rbxl
+just bench-run      # run Styx (88977160148247) in charon with timeline and import timing
 ```
 
 ## Documentation
