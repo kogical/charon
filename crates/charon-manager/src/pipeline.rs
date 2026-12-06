@@ -18,22 +18,12 @@ use serde::Deserialize;
 
 use crate::readiness::is_release_profile;
 
-/// A single step in the visible pipeline (`Step X/Y · <label>`).
+/// A single step in the visible pipeline (`Step X/Y`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineStep {
     CompileEngine,
     CompileClient,
     WarmShaders,
-}
-
-impl PipelineStep {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::CompileEngine => "Compiling engine",
-            Self::CompileClient => "Compiling client",
-            Self::WarmShaders => "Warming shaders",
-        }
-    }
 }
 
 /// Handle for cancelling a running child process cleanly (on Cancel click or window drop).

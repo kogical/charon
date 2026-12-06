@@ -3,14 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context as _;
 use charon_webclient::graphics::GRAPHICS_OVERRIDES;
 use serde::{Deserialize, Serialize};
 
 use crate::versions::VersionStore;
 
-/// Place joined when the user hasn't picked one.
-pub(crate) const DEFAULT_PLACE: u64 = 2_551_991_523;
+/// Place joined when the user hasn't picked one (Brookhaven RP).
+pub(crate) const DEFAULT_PLACE: u64 = 4_924_922_222;
 
 /// Pulls a place ID out of what a user pastes: a bare ID, an experience link
 /// (`…/games/<id>/name`) or a launch link with `placeId=<id>`.
@@ -73,48 +72,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// `$XDG_CONFIG_HOME/charon/manager.json` (or `~/.config/...`).
-    pub(crate) fn path() -> PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("charon").join("manager.json")
-    }
-
-    /// Loads saved settings, falling back to defaults when the file is missing or unreadable.
-    ///
-    /// When launched inside a Charon workspace (`Cargo.toml` + `crates/charon`), `workdir` follows
-    /// the current directory rather than staying pinned to a stale worktree.
-    pub(crate) fn load(path: &Path) -> Self {
-        let mut s: Self = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        if let Ok(cwd) = std::env::current_dir()
-            && is_charon_workspace(&cwd)
-        {
-            s.workdir = cwd;
-        }
-        let cache = s.cache_dir();
-        s.versions.sync_with_cache(&cache);
-        s
-    }
-
-    pub(crate) fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let json = serde_json::to_vec_pretty(self)?;
-        std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))
-    }
-
     pub(crate) fn cache_dir(&self) -> PathBuf {
         self.workdir.join(".cache")
     }
 }
 
-fn is_charon_workspace(dir: &Path) -> bool {
+pub(crate) fn is_charon_workspace(dir: &Path) -> bool {
     dir.join("Cargo.toml").is_file() && dir.join("crates").join("charon").is_dir()
 }
 

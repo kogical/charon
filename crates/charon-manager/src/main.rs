@@ -2,7 +2,10 @@
 //! launch options) and Install / Update / Warmup pipeline that starts `charon run`.
 
 mod app;
+mod auth;
+mod db;
 mod pipeline;
+mod protocol;
 mod readiness;
 mod scroll;
 mod settings;
@@ -21,6 +24,7 @@ fn main() {
     let mut initial_view = app::View::Home;
     let mut initial_section = app::Section::Graphics;
     let mut demo_step: Option<app::DemoStep> = None;
+    let mut launch_uri: Option<protocol::LaunchUri> = None;
 
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
@@ -44,7 +48,11 @@ fn main() {
             "--demo-step=install" => demo_step = Some(app::DemoStep::InstallReady),
             "--demo-step=update" => demo_step = Some(app::DemoStep::UpdateReady),
             "--demo-step=error" => demo_step = Some(app::DemoStep::Error),
-            _ => {}
+            other => {
+                if let Some(parsed) = protocol::LaunchUri::parse(other) {
+                    launch_uri = Some(parsed);
+                }
+            }
         }
     }
 
@@ -57,11 +65,11 @@ fn main() {
                 );
             }
             app::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(960.), px(672.)), cx);
+            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(800.), px(576.))),
+                    window_min_size: Some(size(px(860.), px(600.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Charon".into()),
                         ..Default::default()
@@ -71,7 +79,14 @@ fn main() {
                 },
                 move |window, cx| {
                     cx.new(|cx| {
-                        app::Manager::new(initial_view, initial_section, demo_step, window, cx)
+                        app::Manager::new(
+                            initial_view,
+                            initial_section,
+                            demo_step,
+                            launch_uri,
+                            window,
+                            cx,
+                        )
                     })
                 },
             )
