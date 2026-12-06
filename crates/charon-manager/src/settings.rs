@@ -83,11 +83,19 @@ impl Settings {
     }
 
     /// Loads saved settings, falling back to defaults when the file is missing or unreadable.
+    ///
+    /// When launched inside a Charon workspace (`Cargo.toml` + `crates/charon`), `workdir` follows
+    /// the current directory rather than staying pinned to a stale worktree.
     pub(crate) fn load(path: &Path) -> Self {
         let mut s: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if let Ok(cwd) = std::env::current_dir()
+            && is_charon_workspace(&cwd)
+        {
+            s.workdir = cwd;
+        }
         let cache = s.cache_dir();
         s.versions.sync_with_cache(&cache);
         s
@@ -104,7 +112,13 @@ impl Settings {
     pub(crate) fn cache_dir(&self) -> PathBuf {
         self.workdir.join(".cache")
     }
+}
 
+fn is_charon_workspace(dir: &Path) -> bool {
+    dir.join("Cargo.toml").is_file() && dir.join("crates").join("charon").is_dir()
+}
+
+impl Settings {
     pub(crate) fn graphics_on(&self, id: &str) -> bool {
         !self.graphics_off.get(id).copied().unwrap_or(false)
     }

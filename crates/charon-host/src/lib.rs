@@ -48,6 +48,7 @@ pub mod player;
 pub mod runtime;
 pub mod session;
 mod stats;
+pub mod status;
 mod sys;
 pub mod text_input;
 mod threads;

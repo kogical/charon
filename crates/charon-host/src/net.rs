@@ -239,31 +239,56 @@ impl Net {
 
     /// GET `url`, caching the body at `path` (when given) and serving later calls from there.
     pub async fn get_cached(&self, url: &str, path: Option<PathBuf>) -> wasmtime::Result<Vec<u8>> {
+        self.get_cached_with_progress(url, path, |_, _| {}).await
+    }
+
+    /// GET `url` with streaming download progress callbacks `(downloaded_bytes, total_bytes)`,
+    /// caching the body at `path` (when given) and serving later calls from there.
+    pub async fn get_cached_with_progress(
+        &self,
+        url: &str,
+        path: Option<PathBuf>,
+        mut on_progress: impl FnMut(u64, Option<u64>),
+    ) -> wasmtime::Result<Vec<u8>> {
         if let Some(p) = &path
             && let Ok(data) = tokio::fs::read(p).await
         {
             return Ok(data);
         }
-        let r = self
-            .fetch(Request {
-                method: "GET".into(),
-                url: url.into(),
-                ..Request::default()
-            })
-            .await?;
-        if !(200..300).contains(&r.status) {
-            bail!("GET {} -> HTTP {}", redact_url(url), r.status);
+        let mut resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .with_context(|| format!("GET {}", redact_url(url)))?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("GET {} -> HTTP {}", redact_url(url), status.as_u16());
         }
+        let total = resp.content_length();
+        let mut body = Vec::with_capacity(usize::try_from(total.unwrap_or(0)).unwrap_or(0));
+        let mut downloaded: u64 = 0;
+        let mut last_report = std::time::Instant::now();
+        on_progress(0, total);
+        while let Some(chunk) = resp.chunk().await? {
+            body.extend_from_slice(&chunk);
+            downloaded += chunk.len() as u64;
+            if last_report.elapsed() >= Duration::from_millis(50) {
+                on_progress(downloaded, total);
+                last_report = std::time::Instant::now();
+            }
+        }
+        on_progress(downloaded, total.or(Some(downloaded)));
         if let Some(p) = &path {
             if let Some(dir) = p.parent() {
                 let _ = tokio::fs::create_dir_all(dir).await;
             }
             let tmp = p.with_extension("part");
-            if tokio::fs::write(&tmp, &r.body).await.is_ok() {
+            if tokio::fs::write(&tmp, &body).await.is_ok() {
                 let _ = tokio::fs::rename(&tmp, p).await;
             }
         }
-        Ok(r.body)
+        Ok(body)
     }
 }
 

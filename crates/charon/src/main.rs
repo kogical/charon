@@ -20,6 +20,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Print the wasmtime compatibility hash used for `.cwasm` cache filenames.
+    CompatHash,
+    /// Print the latest production `clientVersionUpload` string.
+    LatestVersion,
     /// Summarise a downloaded `WebClient.fsindex.txt`.
     Fsindex {
         /// Path to the index file.
@@ -42,9 +46,15 @@ enum Command {
         /// File holding the `.ROBLOSECURITY` cookie.
         #[arg(long, default_value = ".secrets/roblosecurity")]
         cookie_file: PathBuf,
+        /// Only download and AOT-compile `WebClient.wasm` into `.cache/compiled/`, then exit.
+        #[arg(long)]
+        compile_only: bool,
         /// Only compile and instantiate the engine, then exit (rung 1).
         #[arg(long)]
         instantiate_only: bool,
+        /// Emit structured JSON-lines lifecycle events on stderr (used by `charon-manager`).
+        #[arg(long)]
+        status_json: bool,
         /// Open a window and render with WebGPU (wgpu). Without it the engine runs headless.
         #[arg(long)]
         window: bool,
@@ -89,6 +99,15 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     match Cli::parse().command {
+        Command::CompatHash => {
+            let engine = charon_host::module::engine()?;
+            #[expect(clippy::print_stdout, reason = "CLI command outputs hash to stdout")]
+            {
+                println!("{:016x}", charon_host::module::compatibility_hash(&engine));
+            }
+            Ok(())
+        }
+        Command::LatestVersion => latest_version(),
         Command::Fsindex { path } => fsindex(&path),
         Command::Run {
             place,
@@ -96,7 +115,9 @@ fn main() -> anyhow::Result<()> {
             client_version,
             cache,
             cookie_file,
+            compile_only,
             instantiate_only,
+            status_json,
             window,
             screenshot,
             input,
@@ -107,6 +128,9 @@ fn main() -> anyhow::Result<()> {
             allow_abi_drift,
             show_debug,
         } => {
+            if status_json {
+                charon_host::status::enable_json();
+            }
             let input = script::parse(&input)?;
             let mut fflags = HashMap::new();
             for entry in fflag {
@@ -128,7 +152,14 @@ fn main() -> anyhow::Result<()> {
                 allow_abi_drift,
                 show_debug,
             };
-            run(&opts, &cookie_file, instantiate_only, screenshot, input)
+            run(
+                &opts,
+                &cookie_file,
+                compile_only,
+                instantiate_only,
+                screenshot,
+                input,
+            )
         }
     }
 }
@@ -147,6 +178,7 @@ fn read_cookie(path: &Path) -> Option<String> {
 fn run(
     opts: &charon_host::LaunchOptions,
     cookie_file: &Path,
+    compile_only: bool,
     instantiate_only: bool,
     screenshot: Option<PathBuf>,
     input: Vec<script::Step>,
@@ -157,6 +189,18 @@ fn run(
         .enable_all()
         .thread_name("charon-io")
         .build()?;
+    if compile_only {
+        let net = charon_host::net::Net::new(tokio.handle().clone(), read_cookie(cookie_file))?;
+        let config = tokio.block_on(charon_host::prepare(&net, opts))?;
+        let engine = charon_host::module::engine()?;
+        let _module = charon_host::module::load_or_compile(
+            &engine,
+            &config.wasm_path,
+            &config.version,
+            &config.cache_dir.join("compiled"),
+        )?;
+        return Ok(());
+    }
     let session =
         charon_host::Session::launch_blocking(opts, read_cookie(cookie_file), tokio.handle())?;
     let rt = Arc::clone(session.runtime());
@@ -211,6 +255,30 @@ fn run(
             charon_host::exit_process(1);
         }
     }
+}
+
+fn latest_version() -> anyhow::Result<()> {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let net = charon_host::net::Net::new(tokio.handle().clone(), None)?;
+    let v = tokio
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                net.get_json(charon_webclient::CLIENT_VERSION_URL),
+            )
+            .await
+        })
+        .context("timed out checking latest client version")??;
+    let upload = v["clientVersionUpload"]
+        .as_str()
+        .context("clientVersionUpload missing")?;
+    #[expect(clippy::print_stdout, reason = "CLI command outputs version to stdout")]
+    {
+        println!("{upload}");
+    }
+    Ok(())
 }
 
 fn fsindex(path: &std::path::Path) -> anyhow::Result<()> {

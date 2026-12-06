@@ -8,6 +8,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_ID="com.kogical.charon"
+MANAGER_APP_ID="com.kogical.charon.manager"
 SRC_SVG="$ROOT/docs/brand/charon-app-icon-squircle.svg"
 OUT="$ROOT/.cache/icons"
 SIZES=(16 24 32 48 64 96 128 256 512)
@@ -72,11 +73,26 @@ StartupNotify=false
 StartupWMClass=${APP_ID}
 EOF
 
+  local manager_desktop="$OUT/applications/${MANAGER_APP_ID}.desktop"
+  cat >"$manager_desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Charon Manager
+Comment=Configure and launch Charon
+Exec=${CHARON_MANAGER_EXEC:-charon-manager}
+Icon=${APP_ID}
+Terminal=false
+Categories=Game;
+StartupNotify=false
+StartupWMClass=${MANAGER_APP_ID}
+EOF
+
   if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$desktop"
+    desktop-file-validate "$manager_desktop"
   fi
 
-  echo "Built icons and desktop entry in $OUT"
+  echo "Built icons and desktop entries in $OUT"
 }
 
 do_install() {
@@ -90,9 +106,11 @@ do_install() {
   done
   install -Dm644 "$OUT/applications/${APP_ID}.desktop" \
     "$DATA_DIR/applications/${APP_ID}.desktop"
+  install -Dm644 "$OUT/applications/${MANAGER_APP_ID}.desktop" \
+    "$DATA_DIR/applications/${MANAGER_APP_ID}.desktop"
 
   refresh_caches
-  echo "Installed ${APP_ID} icons and desktop entry to $DATA_DIR"
+  echo "Installed ${APP_ID} icons and desktop entries to $DATA_DIR"
 }
 
 do_uninstall() {
@@ -101,9 +119,10 @@ do_uninstall() {
     rm -f "$DATA_DIR/icons/hicolor/${sz}x${sz}/apps/${APP_ID}.png"
   done
   rm -f "$DATA_DIR/applications/${APP_ID}.desktop"
+  rm -f "$DATA_DIR/applications/${MANAGER_APP_ID}.desktop"
 
   refresh_caches
-  echo "Removed ${APP_ID} icons and desktop entry from $DATA_DIR"
+  echo "Removed ${APP_ID} icons and desktop entries from $DATA_DIR"
 }
 
 case "${1:-build}" in
