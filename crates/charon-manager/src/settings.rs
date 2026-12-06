@@ -60,7 +60,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            workdir: std::env::current_dir().unwrap_or_default(),
+            workdir: default_workdir(),
             place: DEFAULT_PLACE,
             channel: Channel::Latest,
             graphics_off: BTreeMap::new(),
@@ -69,6 +69,31 @@ impl Default for Settings {
             versions: VersionStore::default(),
         }
     }
+}
+
+/// Default working directory for `.cache/` and `.secrets/`.
+///
+/// Uses the current directory when invoked from a charon source checkout; otherwise falls back to
+/// `$XDG_DATA_HOME/charon` (or `~/.local/share/charon`) so packaged builds (`AppImage`, Flatpak,
+/// `.deb`, `.rpm`) always have a writable location.
+pub(crate) fn default_workdir() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir()
+        && is_charon_workspace(&cwd)
+    {
+        return cwd;
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        })
+        .map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            |base| base.join("charon"),
+        )
 }
 
 impl Settings {

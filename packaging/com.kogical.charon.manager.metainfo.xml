@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.kogical.charon.manager</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Charon</name>
+  <summary>Run Roblox's official web client natively on Linux</summary>
+  <description>
+    <p>
+      Charon hosts the official WebAssembly web client natively using Rust, Wasmtime,
+      and WebGPU (wgpu) instead of a browser, with Wayland and PipeWire support.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.kogical.charon.manager.desktop</launchable>
+  <url type="homepage">https://github.com/kogical/charon</url>
+  <url type="bugtracker">https://github.com/kogical/charon/issues</url>
+  <developer id="com.kogical">
+    <name>kogical</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-06"/>
+  </releases>
+</component>
