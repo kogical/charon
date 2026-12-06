@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "charon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "charon-host",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "charon-abi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "charon-webclient",
@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "charon-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "charon-webclient",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "charon-manager"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "charon-webclient",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "charon-webclient"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
