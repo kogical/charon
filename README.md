@@ -65,7 +65,7 @@ Requires Rust and [`just`](https://github.com/casey/just). See [development setu
 ```sh
 just secret-set          # save your login cookie locally (never committed)
 just play 2551991523     # join an experience in a native window
-just manager             # or open the desktop launcher window
+just run                 # open the Charon app (builds the player too)
 ```
 
 ## Documentation
@@ -74,7 +74,7 @@ All technical and contributor documentation lives in [`docs/`](docs/README.md):
 
 - [Architecture](docs/architecture.md) — browser-to-native mapping, crate layout, and open problems
 - [Engine host](docs/host.md) — runtime, threading, rendering, audio, input, and networking
-- [Desktop manager](docs/manager.md) — launcher window, settings, and build management
+- [Core app](docs/app.md) — accounts, XDG storage, settings, and launching the player
 - [Version drift](docs/version-drift.md) — client update checks and compatibility tracking
 - [Development](docs/development.md) — toolchain, `just` recipes, Wayland/PipeWire setup, and testing
 - [Brand assets](docs/brand/README.md) — SVG sources, colour palette, and third-party mark attributions

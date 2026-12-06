@@ -108,7 +108,7 @@ mv "$tmp" Cargo.toml
 cargo update --workspace --offline 2>/dev/null || cargo update --workspace
 
 # Record release entry in AppStream metainfo if present.
-METAINFO="packaging/com.kogical.charon.manager.metainfo.xml"
+METAINFO="packaging/com.kogical.charon.metainfo.xml"
 FILES_TO_ADD=(Cargo.toml Cargo.lock)
 if [[ -f "$METAINFO" ]]; then
     TODAY="$(date -u +%F)"

@@ -9,7 +9,7 @@
 
 ### First-time setup (Linux)
 
-Rust needs only [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version and rustup downloads it on the first `cargo` command. The C libraries can't come from rustup, so `scripts/bash/setup.sh` (`just setup` once `just` exists) checks for them, and `--install` installs anything missing with pacman, apt or dnf (it uses sudo), then `cargo install`s `just`/`taplo` where the distro lacks them. It covers clang/cmake/pkg-config for the `-sys` crates, ALSA and PipeWire (audio), xkbcommon/Wayland/X11 (windows and input), fontconfig/freetype (manager text), and the Vulkan loader (GPU).
+Rust needs only [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version and rustup downloads it on the first `cargo` command. The C libraries can't come from rustup, so `scripts/bash/setup.sh` (`just setup` once `just` exists) checks for them, and `--install` installs anything missing with pacman, apt or dnf (it uses sudo), then `cargo install`s `just`/`taplo` where the distro lacks them. It covers clang/cmake/pkg-config for the `-sys` crates, ALSA and PipeWire (audio), xkbcommon/Wayland/X11 (windows and input), fontconfig/freetype (app text), and the Vulkan loader (GPU).
 
 ## Recipes
 
@@ -22,11 +22,13 @@ Run `just` to list them. Main ones:
 | `just lint` | `fmt --check`, taplo check, clippy with `-D warnings` |
 | `just test` | `cargo test --workspace` |
 | `just ci` | lint + test (what CI should run) |
-| `just engine [place] [seconds]` | Boot the engine natively for a place, headless, and print import hits (see [host.md](host.md)) |
-| `just play [place] [seconds] [--screenshot f.png]` | Same in a window, rendered with wgpu |
-| `just manager` | Open the `charon-manager` window (see [manager.md](manager.md)) |
+| `just build` / `just build-release` | Build the core app (`charon`) and player (`charon-player`) (debug / release) |
+| `just run` / `just run-release` | Build the player and open the core `charon` app (debug / release; see [app.md](app.md)) |
+| `just player [args...]` | Run the `charon-player` player binary directly |
+| `just engine [place] [seconds]` | Boot the player headless for a place and print import hits (see [host.md](host.md)) |
+| `just play [place] [seconds] [--screenshot f.png]` | Boot the player in a window, rendered with wgpu |
 | `just engine-instantiate` | Compile/cache and instantiate the engine only |
-| `just icons` | Render hicolor PNG/SVG icons and `com.kogical.charon.desktop` into `.cache/icons/` |
+| `just icons` | Render hicolor PNG/SVG icons, `com.kogical.charon.desktop`, and `com.kogical.charon.player.desktop` into `.cache/icons/` |
 | `just icons-install` | Build and install icons + `.desktop` entry into `$XDG_DATA_HOME` so Wayland shows the app icon |
 | `just icons-uninstall` | Remove the installed icons and `.desktop` entry from `$XDG_DATA_HOME` |
 | `just webclient-fetch [version]` | Download the current web client into `.cache/webclient/<version>/` |
@@ -44,10 +46,11 @@ On Linux, charon targets **Wayland** for windowing/input and **PipeWire** for au
 
 ## Testing input
 
-`charon run --input "<seconds> <action>"` (repeatable) plays scripted input through the same path as the window: `move X Y`, `click X Y [button]`, `key CODE [hold]`, `down CODE`, `up CODE`, `wheel DY`. Coordinates are canvas pixels and codes are DOM codes (`KeyW`, `Space`). Example: in the default place (2551991523), clicking PLAY spawns the avatar:
+`charon-player run --input "<seconds> <action>"` (repeatable) plays scripted input through the same path as the window: `move X Y`, `click X Y [button]`, `key CODE [hold]`, `down CODE`, `up CODE`, `wheel DY`. Coordinates are canvas pixels and codes are DOM codes (`KeyW`, `Space`). Example: in the default place (2551991523), clicking PLAY spawns the avatar:
 
 ```
-cargo run -p charon -- run --window --place 2551991523 --seconds 38 --screenshot .cache/shot.png \
+cargo run -p charon-player -- run --window --cache .cache --cookie-file .secrets/roblosecurity \
+    --place 2551991523 --seconds 38 --screenshot .cache/shot.png \
     --input "25 click 640 455" --input "30 key KeyW 3"
 ```
 

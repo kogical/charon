@@ -6,7 +6,7 @@ mod settings_view;
 mod sidebar;
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -23,14 +23,16 @@ use gpui::{
 
 use self::quick_login::{QuickLoginModal, QuickLoginUiState};
 use crate::auth::{self, AuthCheck, AuthenticatedUser, BrowserLoginOutcome, QuickLoginStatus};
-use crate::db::{ManagerDb, block_on_tokio, spawn_tokio, tokio_handle};
+use crate::db::{ManagerDb, StoredAccount, block_on_tokio, spawn_tokio, tokio_handle};
+use crate::paths;
 use crate::pipeline::{
     CancelHandle, CharonStatusEvent, PipelineEvent, PipelineStep, run_cargo_build,
     run_client_compile,
 };
 use crate::protocol::{self, LaunchUri};
 use crate::readiness::{
-    AuthStatus, ClientStatus, EngineStatus, LaunchAction, Readiness, query_remote_latest,
+    AuthStatus, ClientStatus, EngineStatus, LaunchAction, Readiness, find_player_bin,
+    query_remote_latest,
 };
 use crate::scroll::SmoothScroll;
 use crate::settings::{Channel, Settings, parse_place};
@@ -125,6 +127,11 @@ impl ActivePipeline {
 pub(crate) struct Manager {
     settings: Settings,
     db: Option<ManagerDb>,
+    data_dir: PathBuf,
+    cache_dir: PathBuf,
+    secrets_dir: PathBuf,
+    workspace_dir: Option<PathBuf>,
+    accounts: Vec<StoredAccount>,
     view: View,
     section: Section,
     main_scroll: SmoothScroll,
@@ -149,7 +156,7 @@ pub(crate) struct Manager {
     place_error: Option<SharedString>,
     /// Switches mid-slide, by id.
     switch_glides: HashMap<&'static str, Glide>,
-    /// Number of running `charon` child processes started from this window.
+    /// Number of running `charon-player` child processes started from this window.
     running_clients: usize,
     readiness: Readiness,
     active_pipeline: Option<ActivePipeline>,
@@ -157,9 +164,9 @@ pub(crate) struct Manager {
     login_cancel: Option<Arc<AtomicBool>>,
     /// Active Quick Login modal state, if open.
     quick_login: Option<QuickLoginModal>,
-    /// True while verifying `.ROBLOSECURITY` right before launching `charon run`.
+    /// True while verifying `.ROBLOSECURITY` right before launching `charon-player run`.
     verifying_launch: bool,
-    /// Whether `com.kogical.charon.manager.desktop` is registered for `roblox-player:`.
+    /// Whether `com.kogical.charon.desktop` is registered for `roblox-player:`.
     protocol_registered: bool,
     status: Option<Status>,
     /// Bumped on every new status so an old timer can't clear a newer message.
@@ -199,20 +206,31 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let data_dir = paths::data_dir();
+        let cache_dir = paths::cache_dir();
+        let secrets_dir = paths::secrets_dir();
+        let workspace_dir = paths::workspace_dir();
         let db_path = ManagerDb::default_path();
-        let (db, mut settings, db_err) = block_on_tokio(async move {
+        let cache_for_load = cache_dir.clone();
+        let (db, mut settings, accounts, db_err) = block_on_tokio(async move {
             match ManagerDb::open(&db_path).await {
-                Ok(db) => match db.load_settings().await {
-                    Ok(settings) => (Some(db), settings, None),
-                    Err(e) => (
-                        Some(db),
-                        Settings::default(),
-                        Some(format!("Couldn't load settings: {e:#}")),
-                    ),
-                },
+                Ok(db) => {
+                    let settings_res = db.load_settings(&cache_for_load).await;
+                    let accounts = db.list_accounts().await.unwrap_or_default();
+                    match settings_res {
+                        Ok(settings) => (Some(db), settings, accounts, None),
+                        Err(e) => (
+                            Some(db),
+                            Settings::default(),
+                            accounts,
+                            Some(format!("Couldn't load settings: {e:#}")),
+                        ),
+                    }
+                }
                 Err(e) => (
                     None,
                     Settings::default(),
+                    Vec::new(),
                     Some(format!("Couldn't open database: {e:#}")),
                 ),
             }
@@ -226,7 +244,19 @@ impl Manager {
         // Actions dispatch from the focused element up, so start with the root focused.
         window.focus(&root_focus, cx);
 
-        let readiness = Readiness::probe(&settings, None);
+        let active_account_id = accounts
+            .iter()
+            .find(|a| a.is_active)
+            .or_else(|| accounts.first())
+            .map(|a| a.user.id);
+        let readiness = Readiness::probe(
+            &settings,
+            &cache_dir,
+            workspace_dir.as_deref(),
+            active_account_id,
+            &secrets_dir,
+            None,
+        );
         let now = Instant::now();
         let mut manager = Self {
             place_text: settings.place.to_string(),
@@ -234,6 +264,11 @@ impl Manager {
             place_error: None,
             settings,
             db,
+            data_dir,
+            cache_dir,
+            secrets_dir,
+            workspace_dir,
+            accounts,
             view: initial_view,
             section: initial_section,
             main_scroll: SmoothScroll::default(),
@@ -549,13 +584,30 @@ impl Manager {
         self.changed(cx);
     }
 
+    pub(super) fn active_account(&self) -> Option<&StoredAccount> {
+        self.accounts
+            .iter()
+            .find(|a| a.is_active)
+            .or_else(|| self.accounts.first())
+    }
+
+    pub(super) fn active_account_id(&self) -> Option<u64> {
+        self.active_account().map(|a| a.user.id)
+    }
+
     fn refresh_cache(&mut self, cx: &mut Context<'_, Self>) {
         let before = self.settings.versions.clone();
-        let cache = self.settings.cache_dir();
-        self.settings.versions.sync_with_cache(&cache);
+        self.settings.versions.sync_with_cache(&self.cache_dir);
         let remote = self.readiness.remote_latest.clone();
         let auth = self.readiness.auth.clone();
-        self.readiness = Readiness::probe(&self.settings, remote);
+        self.readiness = Readiness::probe(
+            &self.settings,
+            &self.cache_dir,
+            self.workspace_dir.as_deref(),
+            self.active_account_id(),
+            &self.secrets_dir,
+            remote,
+        );
         self.readiness.auth = auth;
         if self.settings.versions == before {
             cx.notify();
@@ -566,36 +618,52 @@ impl Manager {
     }
 
     fn recheck_readiness(&mut self, cx: &mut Context<'_, Self>) {
-        let cache = self.settings.cache_dir();
-        self.settings.versions.sync_with_cache(&cache);
+        self.settings.versions.sync_with_cache(&self.cache_dir);
         let auth = self.readiness.auth.clone();
-        self.readiness = Readiness::probe(&self.settings, self.readiness.remote_latest.clone());
+        self.readiness = Readiness::probe(
+            &self.settings,
+            &self.cache_dir,
+            self.workspace_dir.as_deref(),
+            self.active_account_id(),
+            &self.secrets_dir,
+            self.readiness.remote_latest.clone(),
+        );
         self.readiness.auth = auth;
         cx.notify();
         self.check_remote_latest(cx);
     }
 
-    /// Validates `.secrets/roblosecurity` against Roblox asynchronously.
+    /// Validates the active account's `.ROBLOSECURITY` cookie against Roblox asynchronously.
     pub(super) fn check_auth(&mut self, cx: &mut Context<'_, Self>) {
-        let workdir = self.settings.workdir.clone();
-        if auth::has_cookie_file(&workdir) {
+        let Some(user_id) = self.active_account_id() else {
+            self.readiness.auth = AuthStatus::Missing;
+            cx.notify();
+            return;
+        };
+        let secrets_dir = self.secrets_dir.clone();
+        if auth::has_account_cookie(&secrets_dir, user_id) {
             self.readiness.auth = AuthStatus::Checking;
         } else {
             self.readiness.auth = AuthStatus::Missing;
-            self.persist_account(None, cx);
             cx.notify();
             return;
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res =
-                spawn_tokio(async move { auth::validate_stored_cookie(&workdir).await }).await;
+                spawn_tokio(
+                    async move { auth::validate_account_cookie(&secrets_dir, user_id).await },
+                )
+                .await;
             let check = match res {
                 Ok(c) => c,
                 Err(e) => AuthCheck::NetworkError(e.to_string()),
             };
             this.update(cx, |this, cx| {
-                this.apply_auth_check(check, cx);
+                // Ignore stale results if the user switched accounts while checking.
+                if this.active_account_id() == Some(user_id) {
+                    this.apply_auth_check(check, cx);
+                }
             })
             .ok();
         })
@@ -605,16 +673,14 @@ impl Manager {
     fn apply_auth_check(&mut self, check: AuthCheck, cx: &mut Context<'_, Self>) {
         match check {
             AuthCheck::Valid(user) => {
-                self.readiness.auth = AuthStatus::SignedIn(user.clone());
-                self.persist_account(Some(user), cx);
+                self.on_account_signed_in(user, cx);
+                return;
             }
             AuthCheck::Missing => {
                 self.readiness.auth = AuthStatus::Missing;
-                self.persist_account(None, cx);
             }
             AuthCheck::Invalid => {
                 self.readiness.auth = AuthStatus::Invalid;
-                self.persist_account(None, cx);
             }
             AuthCheck::NetworkError(err) => {
                 self.readiness.auth = AuthStatus::NetworkError(err);
@@ -623,20 +689,65 @@ impl Manager {
         cx.notify();
     }
 
-    fn persist_account(&self, user: Option<AuthenticatedUser>, cx: &mut Context<'_, Self>) {
-        let Some(db) = self.db.clone() else {
-            return;
-        };
-        cx.spawn(async move |_, _| {
-            let _ = spawn_tokio(async move {
-                match user {
-                    Some(u) => db.save_account(&u).await,
-                    None => db.clear_account().await,
+    /// Updates in-memory account state and persists the newly authenticated/active account in `state.db`.
+    fn on_account_signed_in(&mut self, user: AuthenticatedUser, cx: &mut Context<'_, Self>) {
+        self.readiness.auth = AuthStatus::SignedIn(user.clone());
+        for acct in &mut self.accounts {
+            acct.is_active = acct.user.id == user.id;
+            if acct.is_active {
+                acct.user = user.clone();
+            }
+        }
+        if !self.accounts.iter().any(|a| a.user.id == user.id) {
+            self.accounts.insert(
+                0,
+                StoredAccount {
+                    user: user.clone(),
+                    validated_at: 0,
+                    is_active: true,
+                },
+            );
+        }
+        if let Some(db) = self.db.clone() {
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(accounts)) =
+                    spawn_tokio(async move { db.upsert_account_and_activate(&user).await }).await
+                {
+                    this.update(cx, |this, cx| {
+                        this.accounts = accounts;
+                        cx.notify();
+                    })
+                    .ok();
                 }
             })
-            .await;
-        })
-        .detach();
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Switches the active Roblox account and re-validates its stored cookie.
+    pub(super) fn switch_account(&mut self, user_id: u64, cx: &mut Context<'_, Self>) {
+        if self.active_account_id() == Some(user_id) {
+            return;
+        }
+        for acct in &mut self.accounts {
+            acct.is_active = acct.user.id == user_id;
+        }
+        if let Some(db) = self.db.clone() {
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(accounts)) =
+                    spawn_tokio(async move { db.set_active_account(user_id).await }).await
+                {
+                    this.update(cx, |this, cx| {
+                        this.accounts = accounts;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+        self.check_auth(cx);
     }
 
     /// Launches a managed Chromium sign-in window and captures `.ROBLOSECURITY` over CDP.
@@ -662,7 +773,7 @@ impl Manager {
         });
         cx.notify();
 
-        let workdir = self.settings.workdir.clone();
+        let secrets_dir = self.secrets_dir.clone();
         cx.spawn(async move |this, cx| {
             let created = spawn_tokio(auth::create_quick_login()).await;
             let session = match created {
@@ -754,21 +865,21 @@ impl Manager {
                                 cx.notify();
                             }
                         });
-                        let r_workdir = workdir.clone();
+                        let r_secrets = secrets_dir.clone();
                         let r_code = code.clone();
                         let r_key = private_key.clone();
                         let redeemed = spawn_tokio(async move {
-                            auth::redeem_quick_login(&r_workdir, &r_code, &r_key).await
+                            auth::redeem_quick_login(&r_secrets, &r_code, &r_key).await
                         })
                         .await;
                         let _ = this.update(cx, |this, cx| {
                             match redeemed {
                                 Ok(Ok(user)) => {
                                     this.quick_login = None;
-                                    this.readiness.auth = AuthStatus::SignedIn(user.clone());
-                                    this.persist_account(Some(user.clone()), cx);
+                                    let name = user.name.clone();
+                                    this.on_account_signed_in(user, cx);
                                     this.set_status(
-                                        Status::Info(format!("Signed in as @{}", user.name).into()),
+                                        Status::Info(format!("Signed in as @{name}").into()),
                                         cx,
                                     );
                                 }
@@ -840,17 +951,17 @@ impl Manager {
             cx,
         );
 
-        let workdir = self.settings.workdir.clone();
+        let secrets_dir = self.secrets_dir.clone();
         cx.spawn(async move |this, cx| {
             let res =
-                spawn_tokio(async move { auth::run_browser_login(&workdir, cancel).await }).await;
+                spawn_tokio(async move { auth::run_browser_login(&secrets_dir, cancel).await })
+                    .await;
             this.update(cx, |this, cx| {
                 this.login_cancel = None;
                 match res {
                     Ok(Ok(BrowserLoginOutcome::SignedIn(user))) => {
                         let name = user.name.clone();
-                        this.readiness.auth = AuthStatus::SignedIn(user.clone());
-                        this.persist_account(Some(user), cx);
+                        this.on_account_signed_in(user, cx);
                         this.set_status(Status::Info(format!("Signed in as @{name}").into()), cx);
                     }
                     Ok(Ok(BrowserLoginOutcome::Cancelled)) => {
@@ -874,13 +985,37 @@ impl Manager {
     }
 
     pub(super) fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
-        let workdir = self.settings.workdir.clone();
-        self.readiness.auth = AuthStatus::Missing;
-        self.persist_account(None, cx);
+        let Some(user_id) = self.active_account_id() else {
+            self.readiness.auth = AuthStatus::Missing;
+            cx.notify();
+            return;
+        };
+        let secrets_dir = self.secrets_dir.clone();
+        let db = self.db.clone();
+        self.accounts.retain(|a| a.user.id != user_id);
+        if !self.accounts.iter().any(|a| a.is_active)
+            && let Some(first) = self.accounts.first_mut()
+        {
+            first.is_active = true;
+        }
+        self.check_auth(cx);
         cx.spawn(async move |this, cx| {
-            let res = spawn_tokio(async move { auth::delete_cookie(&workdir).await }).await;
+            let res = spawn_tokio(async move {
+                auth::delete_account_cookie(&secrets_dir, user_id).await?;
+                if let Some(db) = db {
+                    let accounts = db.remove_account(user_id).await?;
+                    return Ok::<Option<Vec<StoredAccount>>, anyhow::Error>(Some(accounts));
+                }
+                Ok(None)
+            })
+            .await;
             this.update(cx, |this, cx| match res {
-                Ok(Ok(())) => this.set_status(Status::Info("Signed out".into()), cx),
+                Ok(Ok(accounts)) => {
+                    if let Some(accounts) = accounts {
+                        this.accounts = accounts;
+                    }
+                    this.set_status(Status::Info("Signed out".into()), cx);
+                }
                 Ok(Err(e)) | Err(e) => {
                     this.set_status(
                         Status::Error(format!("Couldn't remove cookie: {e:#}").into()),
@@ -940,7 +1075,7 @@ impl Manager {
             self.changed(cx);
         }
 
-        let workdir = self.settings.workdir.clone();
+        let secrets_dir = self.secrets_dir.clone();
         let should_launch = uri.place_id.is_some();
 
         if let Some(ticket) = uri.auth_ticket {
@@ -948,13 +1083,14 @@ impl Manager {
             self.set_status(Status::Info("Signing in from browser link…".into()), cx);
             cx.spawn(async move |this, cx| {
                 let res =
-                    spawn_tokio(async move { auth::redeem_auth_ticket(&workdir, &ticket).await })
-                        .await;
+                    spawn_tokio(
+                        async move { auth::redeem_auth_ticket(&secrets_dir, &ticket).await },
+                    )
+                    .await;
                 this.update(cx, |this, cx| match res {
                     Ok(Ok(user)) => {
                         let name = user.name.clone();
-                        this.readiness.auth = AuthStatus::SignedIn(user.clone());
-                        this.persist_account(Some(user), cx);
+                        this.on_account_signed_in(user, cx);
                         if should_launch && matches!(this.readiness.action(), LaunchAction::Play) {
                             this.spawn_charon(cx);
                         } else {
@@ -977,11 +1113,13 @@ impl Manager {
                 .ok();
             })
             .detach();
-        } else {
+        } else if let Some(user_id) = self.active_account_id() {
             self.readiness.auth = AuthStatus::Checking;
             cx.spawn(async move |this, cx| {
-                let res =
-                    spawn_tokio(async move { auth::validate_stored_cookie(&workdir).await }).await;
+                let res = spawn_tokio(async move {
+                    auth::validate_account_cookie(&secrets_dir, user_id).await
+                })
+                .await;
                 let check = match res {
                     Ok(c) => c,
                     Err(e) => AuthCheck::NetworkError(e.to_string()),
@@ -999,6 +1137,9 @@ impl Manager {
                 .ok();
             })
             .detach();
+        } else {
+            self.readiness.auth = AuthStatus::Missing;
+            cx.notify();
         }
     }
 
@@ -1015,10 +1156,11 @@ impl Manager {
                 .await;
             if let Some(latest) = latest {
                 this.update(cx, |this, cx| {
-                    this.readiness = this
-                        .readiness
-                        .clone()
-                        .with_remote_latest(&this.settings, Some(latest));
+                    this.readiness = this.readiness.clone().with_remote_latest(
+                        &this.settings,
+                        &this.cache_dir,
+                        Some(latest),
+                    );
                     cx.notify();
                 })
                 .ok();
@@ -1123,9 +1265,10 @@ impl Manager {
         });
         cx.notify();
 
-        let workdir = self.settings.workdir.clone();
+        let workspace_dir = self.workspace_dir.clone();
+        let cache_dir = self.cache_dir.clone();
         let pinned = self.settings.pinned_build().map(ToOwned::to_owned);
-        let initial_bin = self.readiness.charon_bin();
+        let initial_bin = self.readiness.player_bin();
         let (tx, rx) = mpsc::channel::<PipelineEvent>();
 
         std::thread::spawn(move || {
@@ -1139,21 +1282,24 @@ impl Manager {
                 }
                 send(PipelineEvent::StepStarted { index, step });
                 let result = match step {
-                    PipelineStep::CompileEngine => run_cargo_build(&workdir, &cancel, send),
+                    PipelineStep::CompileEngine => {
+                        if let Some(ws) = workspace_dir.as_deref() {
+                            run_cargo_build(ws, &cancel, send)
+                        } else {
+                            Err(
+                                "charon-player binary not found (reinstall Charon or run from a source checkout)"
+                                    .into(),
+                            )
+                        }
+                    }
                     PipelineStep::CompileClient => {
                         let bin = if build_engine {
-                            Readiness::probe(
-                                &Settings {
-                                    workdir: workdir.clone(),
-                                    ..Settings::default()
-                                },
-                                None,
-                            )
-                            .charon_bin()
+                            find_player_bin(workspace_dir.as_deref())
+                                .unwrap_or_else(|| initial_bin.clone())
                         } else {
                             initial_bin.clone()
                         };
-                        run_client_compile(&bin, &workdir, pinned.as_deref(), &cancel, send)
+                        run_client_compile(&bin, &cache_dir, pinned.as_deref(), &cancel, send)
                     }
                     PipelineStep::WarmShaders => Ok(()),
                 };
@@ -1380,18 +1526,29 @@ impl Manager {
         }
     }
 
-    /// Verifies `.ROBLOSECURITY` asynchronously before starting `charon run`.
+    /// Verifies the active account's `.ROBLOSECURITY` asynchronously before starting `charon-player run`.
     fn launch(&mut self, cx: &mut Context<'_, Self>) {
         if self.verifying_launch || self.active_pipeline.is_some() {
             return;
         }
+        let Some(user_id) = self.active_account_id() else {
+            self.readiness.auth = AuthStatus::Missing;
+            self.set_status(
+                Status::Error("Not signed in — sign in to launch".into()),
+                cx,
+            );
+            return;
+        };
         self.verifying_launch = true;
         self.set_status(Status::Info("Verifying session…".into()), cx);
 
-        let workdir = self.settings.workdir.clone();
+        let secrets_dir = self.secrets_dir.clone();
         cx.spawn(async move |this, cx| {
             let res =
-                spawn_tokio(async move { auth::validate_stored_cookie(&workdir).await }).await;
+                spawn_tokio(
+                    async move { auth::validate_account_cookie(&secrets_dir, user_id).await },
+                )
+                .await;
             let check = match res {
                 Ok(c) => c,
                 Err(e) => AuthCheck::NetworkError(e.to_string()),
@@ -1400,13 +1557,11 @@ impl Manager {
                 this.verifying_launch = false;
                 match check {
                     AuthCheck::Valid(user) => {
-                        this.readiness.auth = AuthStatus::SignedIn(user.clone());
-                        this.persist_account(Some(user), cx);
+                        this.on_account_signed_in(user, cx);
                         this.spawn_charon(cx);
                     }
                     AuthCheck::Missing => {
                         this.readiness.auth = AuthStatus::Missing;
-                        this.persist_account(None, cx);
                         this.set_status(
                             Status::Error("Not signed in — sign in to launch".into()),
                             cx,
@@ -1414,7 +1569,6 @@ impl Manager {
                     }
                     AuthCheck::Invalid => {
                         this.readiness.auth = AuthStatus::Invalid;
-                        this.persist_account(None, cx);
                         this.set_status(
                             Status::Error("Session expired — sign in again".into()),
                             cx,
@@ -1434,22 +1588,38 @@ impl Manager {
         .detach();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "spawns charon-player, pipes cookie stdin, streams stderr, and tracks exit"
+    )]
     fn spawn_charon(&mut self, cx: &mut Context<'_, Self>) {
-        if let Err(err) = std::fs::create_dir_all(&self.settings.workdir) {
-            let msg = format!("Failed to create workdir: {err}");
+        if let Err(err) = std::fs::create_dir_all(&self.cache_dir) {
+            let msg = format!("Failed to create cache dir: {err}");
             self.set_status(Status::Error(msg.into()), cx);
             return;
         }
         let place = self.settings.place;
-        let mut args = self.settings.run_args();
+        let cookie = self
+            .active_account_id()
+            .and_then(|uid| auth::read_account_cookie_blocking(&self.secrets_dir, uid));
+        let mut args = self.settings.run_args(&self.cache_dir, cookie.is_some());
         args.push("--status-json".into());
-        let spawned = Command::new(self.readiness.charon_bin())
+        let spawned = Command::new(self.readiness.player_bin())
             .args(&args)
-            .current_dir(&self.settings.workdir)
+            .stdin(if cookie.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped())
             .spawn();
         match spawned {
             Ok(mut child) => {
+                if let (Some(cookie), Some(mut stdin)) = (cookie, child.stdin.take()) {
+                    let _ = stdin.write_all(cookie.expose().as_bytes());
+                    let _ = stdin.flush();
+                    // Drop stdin immediately so `charon-player --cookie-stdin` reads EOF.
+                }
                 let stderr = child.stderr.take();
                 let cancel = CancelHandle::new();
                 self.running_clients += 1;
@@ -1521,8 +1691,8 @@ impl Manager {
                             && !status.success()
                         {
                             let msg = match status.code() {
-                                Some(code) => format!("charon exited with code {code}"),
-                                None => "charon terminated unexpectedly".into(),
+                                Some(code) => format!("charon-player exited with code {code}"),
+                                None => "charon-player terminated unexpectedly".into(),
                             };
                             this.set_status(Status::Error(msg.into()), cx);
                         }
@@ -1533,9 +1703,9 @@ impl Manager {
             }
             Err(e) => {
                 let msg = if e.kind() == std::io::ErrorKind::NotFound {
-                    "charon binary not found — click Install to build it".to_owned()
+                    "charon-player binary not found — click Install to build it".to_owned()
                 } else {
-                    format!("Couldn't start charon: {e}")
+                    format!("Couldn't start charon-player: {e}")
                 };
                 self.set_status(Status::Error(msg.into()), cx);
             }
@@ -1554,8 +1724,11 @@ impl Manager {
     }
 
     fn command_line(&self) -> String {
-        std::iter::once("charon".to_owned())
-            .chain(self.settings.run_args())
+        std::iter::once("charon-player".to_owned())
+            .chain(
+                self.settings
+                    .run_args(&self.cache_dir, self.active_account_id().is_some()),
+            )
             .collect::<Vec<_>>()
             .join(" ")
     }
