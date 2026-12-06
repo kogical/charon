@@ -1,0 +1,34 @@
+id: com.kogical.charon
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+command: charon-manager
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+
+modules:
+  - name: charon
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bin/charon /app/bin/charon
+      - install -Dm755 bin/charon-manager /app/bin/charon-manager
+      - install -Dm644 share/applications/com.kogical.charon.desktop /app/share/applications/com.kogical.charon.desktop
+      - install -Dm644 share/applications/com.kogical.charon.manager.desktop /app/share/applications/com.kogical.charon.manager.desktop
+      - install -Dm644 share/metainfo/com.kogical.charon.manager.metainfo.xml /app/share/metainfo/com.kogical.charon.manager.metainfo.xml
+      - install -Dm644 share/icons/hicolor/scalable/apps/com.kogical.charon.svg /app/share/icons/hicolor/scalable/apps/com.kogical.charon.svg
+      - |
+        for sz in 16 24 32 48 64 96 128 256 512; do
+          install -Dm644 "share/icons/hicolor/${sz}x${sz}/apps/com.kogical.charon.png" \
+            "/app/share/icons/hicolor/${sz}x${sz}/apps/com.kogical.charon.png"
+        done
+      - install -Dm644 LICENSE /app/share/licenses/charon/LICENSE
+    sources:
+      - type: dir
+        path: stage

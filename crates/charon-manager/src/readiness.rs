@@ -149,18 +149,20 @@ impl Readiness {
 
     /// Derives the primary Home action from the current readiness state.
     pub(crate) fn action(&self) -> LaunchAction {
-        let mut missing = Vec::new();
-        if !self.has_git {
-            missing.push("git");
-        }
-        if !self.has_cargo {
-            missing.push("cargo");
-        }
-        if !missing.is_empty() {
-            return LaunchAction::MissingTools { missing };
+        let build_engine = !matches!(self.engine, EngineStatus::Ready(_));
+        if build_engine {
+            let mut missing = Vec::new();
+            if !self.has_git {
+                missing.push("git");
+            }
+            if !self.has_cargo {
+                missing.push("cargo");
+            }
+            if !missing.is_empty() {
+                return LaunchAction::MissingTools { missing };
+            }
         }
 
-        let build_engine = !matches!(self.engine, EngineStatus::Ready(_));
         let compile_client = !matches!(self.client, ClientStatus::Ready { .. });
 
         if !build_engine && !compile_client {
@@ -419,6 +421,26 @@ mod tests {
             r.action(),
             LaunchAction::MissingTools {
                 missing: vec!["git"]
+            }
+        );
+    }
+
+    #[test]
+    fn packaged_ready_engine_does_not_require_git_or_cargo() {
+        let r = Readiness {
+            has_git: false,
+            has_cargo: false,
+            engine: EngineStatus::Ready(PathBuf::from("/usr/bin/charon")),
+            client: ClientStatus::NeedsCompile,
+            auth: AuthStatus::Missing,
+            compat_hash: Some("0123456789abcdef".into()),
+            remote_latest: None,
+        };
+        assert_eq!(
+            r.action(),
+            LaunchAction::Install {
+                build_engine: false,
+                compile_client: true,
             }
         );
     }

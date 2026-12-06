@@ -378,6 +378,7 @@ impl Manager {
             }
             DemoStep::MissingDeps => {
                 self.readiness.has_cargo = false;
+                self.readiness.engine = EngineStatus::Missing;
             }
             DemoStep::InstallReady => {
                 self.readiness.engine = EngineStatus::Missing;
@@ -1434,6 +1435,11 @@ impl Manager {
     }
 
     fn spawn_charon(&mut self, cx: &mut Context<'_, Self>) {
+        if let Err(err) = std::fs::create_dir_all(&self.settings.workdir) {
+            let msg = format!("Failed to create workdir: {err}");
+            self.set_status(Status::Error(msg.into()), cx);
+            return;
+        }
         let place = self.settings.place;
         let mut args = self.settings.run_args();
         args.push("--status-json".into());
