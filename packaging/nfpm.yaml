@@ -7,8 +7,8 @@ section: "games"
 priority: "optional"
 maintainer: "kogical <https://github.com/kogical/charon>"
 description: |
-  Native Linux host and desktop manager for running the official WebAssembly web client.
-  Bundles both charon and charon-manager with Wayland, PipeWire, and Vulkan/WebGPU support.
+  Native Linux desktop app and player for running the official WebAssembly web client.
+  Bundles both charon and charon-player with Wayland, PipeWire, and Vulkan/WebGPU support.
 homepage: "https://github.com/kogical/charon"
 license: "Apache-2.0"
 
@@ -17,20 +17,20 @@ contents:
     dst: "/usr/bin/charon"
     file_info:
       mode: 0755
-  - src: "${CHARON_BIN_DIR}/charon-manager"
-    dst: "/usr/bin/charon-manager"
+  - src: "${CHARON_BIN_DIR}/charon-player"
+    dst: "/usr/bin/charon-player"
     file_info:
       mode: 0755
   - src: "${CHARON_ICONS_DIR}/applications/com.kogical.charon.desktop"
     dst: "/usr/share/applications/com.kogical.charon.desktop"
     file_info:
       mode: 0644
-  - src: "${CHARON_ICONS_DIR}/applications/com.kogical.charon.manager.desktop"
-    dst: "/usr/share/applications/com.kogical.charon.manager.desktop"
+  - src: "${CHARON_ICONS_DIR}/applications/com.kogical.charon.player.desktop"
+    dst: "/usr/share/applications/com.kogical.charon.player.desktop"
     file_info:
       mode: 0644
-  - src: "packaging/com.kogical.charon.manager.metainfo.xml"
-    dst: "/usr/share/metainfo/com.kogical.charon.manager.metainfo.xml"
+  - src: "packaging/com.kogical.charon.metainfo.xml"
+    dst: "/usr/share/metainfo/com.kogical.charon.metainfo.xml"
     file_info:
       mode: 0644
   - src: "${CHARON_ICONS_DIR}/hicolor/scalable/apps/com.kogical.charon.svg"

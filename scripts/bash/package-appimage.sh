@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package prebuilt `charon` and `charon-manager` binaries into an AppImage.
+# Package prebuilt `charon` and `charon-player` binaries into an AppImage.
 #
 # Usage: scripts/bash/package-appimage.sh
 # Env overrides:
@@ -46,14 +46,14 @@ BIN_DIR="${CHARON_BIN_DIR:-target/release}"
 ICONS_DIR="${CHARON_ICONS_DIR:-.cache/icons}"
 DIST_DIR="${CHARON_DIST_DIR:-dist}"
 
-for bin in charon charon-manager; do
+for bin in charon charon-player; do
     if [[ ! -x "${BIN_DIR}/${bin}" ]]; then
         echo "error: missing executable ${BIN_DIR}/${bin}" >&2
         exit 1
     fi
 done
 
-if [[ ! -f "${ICONS_DIR}/applications/com.kogical.charon.manager.desktop" ]]; then
+if [[ ! -f "${ICONS_DIR}/applications/com.kogical.charon.player.desktop" ]]; then
     scripts/bash/icons.sh build
 fi
 
@@ -68,16 +68,16 @@ mkdir -p \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
 install -Dm755 "${BIN_DIR}/charon" "$APPDIR/usr/bin/charon"
-install -Dm755 "${BIN_DIR}/charon-manager" "$APPDIR/usr/bin/charon-manager"
+install -Dm755 "${BIN_DIR}/charon-player" "$APPDIR/usr/bin/charon-player"
 
 install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.desktop" \
     "$APPDIR/usr/share/applications/com.kogical.charon.desktop"
-install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.manager.desktop" \
-    "$APPDIR/usr/share/applications/com.kogical.charon.manager.desktop"
-install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.manager.desktop" \
-    "$APPDIR/com.kogical.charon.manager.desktop"
-install -Dm644 "packaging/com.kogical.charon.manager.metainfo.xml" \
-    "$APPDIR/usr/share/metainfo/com.kogical.charon.manager.metainfo.xml"
+install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.player.desktop" \
+    "$APPDIR/usr/share/applications/com.kogical.charon.player.desktop"
+install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.desktop" \
+    "$APPDIR/com.kogical.charon.desktop"
+install -Dm644 "packaging/com.kogical.charon.metainfo.xml" \
+    "$APPDIR/usr/share/metainfo/com.kogical.charon.metainfo.xml"
 
 install -Dm644 "${ICONS_DIR}/hicolor/scalable/apps/com.kogical.charon.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/com.kogical.charon.svg"
@@ -94,11 +94,11 @@ cat >"$APPDIR/AppRun" <<'EOF'
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 export PATH="$HERE/usr/bin:${PATH:-}"
-if [[ "${1:-}" == "--engine" ]]; then
+if [[ "${1:-}" == "--player" || "${1:-}" == "--engine" ]]; then
     shift
-    exec "$HERE/usr/bin/charon" "$@"
+    exec "$HERE/usr/bin/charon-player" "$@"
 fi
-exec "$HERE/usr/bin/charon-manager" "$@"
+exec "$HERE/usr/bin/charon" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 

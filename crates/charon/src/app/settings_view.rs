@@ -375,7 +375,8 @@ impl Manager {
             "Register Charon as the roblox-player: handler so Play buttons in your browser open here."
         };
 
-        let workdir_display = self.settings.workdir.display().to_string();
+        let data_display = self.data_dir.display().to_string();
+        let cache_display = self.cache_dir.display().to_string();
 
         let rows = div()
             .flex()
@@ -419,10 +420,22 @@ impl Manager {
                     .border_color(theme::line())
                     .py(px(24.))
                     .child(inspector_row(
-                        "Workspace",
-                        "Directory holding the .cache/ and .secrets/ folders.",
+                        "App data",
+                        "XDG data directory holding state.db and per-account secrets.",
                         None,
-                        meta(workdir_display).text_color(theme::ink_soft()),
+                        meta(data_display).text_color(theme::ink_soft()),
+                    )),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .py(px(24.))
+                    .child(inspector_row(
+                        "Cache",
+                        "XDG cache directory holding downloaded builds, compiled modules, and assets.",
+                        Some("--cache"),
+                        meta(cache_display).text_color(theme::ink_soft()),
                     )),
             );
 
@@ -564,16 +577,18 @@ impl Manager {
 
     /// Multiline display version of the launch command (matching Stitch's `\` wrapped preview).
     fn formatted_command_lines(&self) -> SharedString {
-        let args = self.settings.run_args();
+        let args = self
+            .settings
+            .run_args(&self.cache_dir, self.active_account_id().is_some());
         let mut lines: Vec<String> = Vec::new();
-        let mut head = String::from("charon");
+        let mut head = String::from("charon-player");
         let mut i = 0;
         while i < args.len() {
             let a = &args[i];
-            if a == "--no-desktop-graphics" || a == "--show-debug" {
+            if a == "--no-desktop-graphics" || a == "--show-debug" || a == "--cookie-stdin" {
                 lines.push(format!("  {a}"));
                 i += 1;
-            } else if a == "--fflag" || a == "--client-version" {
+            } else if a == "--fflag" || a == "--client-version" || a == "--cache" {
                 if let Some(val) = args.get(i + 1) {
                     lines.push(format!("  {a} {val}"));
                     i += 2;

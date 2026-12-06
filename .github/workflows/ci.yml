@@ -126,15 +126,15 @@ jobs:
           cache-key: release
           extra-apt-packages: librsvg2-bin desktop-file-utils
 
-      - name: Build charon and charon-manager (release)
-        run: cargo build --release --locked -p charon -p charon-manager
+      - name: Build charon and charon-player (release)
+        run: cargo build --release --locked -p charon -p charon-player
 
       - name: Strip binaries and build icons/desktop entries
         run: |
-          strip target/release/charon target/release/charon-manager
+          strip target/release/charon target/release/charon-player
           scripts/bash/icons.sh build
           mkdir -p bundle/bin
-          cp target/release/charon target/release/charon-manager bundle/bin/
+          cp target/release/charon target/release/charon-player bundle/bin/
           cp -r .cache/icons bundle/icons
           tar --zstd -cf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle .
           ls -lh "release-bundle-${{ matrix.arch }}.tar.zst"

@@ -1,17 +1,17 @@
-//! Startup and post-build readiness checks for `charon-manager`.
+//! Startup and post-build readiness checks for `charon`.
 //!
 //! Checks:
-//! 1. `git` and `cargo` on `PATH`
-//! 2. Whether the `charon` engine binary is built and matches the current workspace
+//! 1. `git` and `cargo` on `PATH` (when building from a local Cargo workspace)
+//! 2. Whether the `charon-player` engine binary is built and matches the current workspace
 //! 3. Whether the active channel's `WebClient.wasm` is downloaded and has a matching compiled
-//!    `.cwasm` in `.cache/compiled/` (using `charon compat-hash`, the exact compatibility hash from
-//!    `charon_host::module::load_or_compile`).
+//!    `.cwasm` in `<cache_dir>/compiled/` (using `charon-player compat-hash`, the exact
+//!    compatibility hash from `charon_host::module::load_or_compile`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-use crate::auth::{AuthenticatedUser, has_cookie_file};
+use crate::auth::{AuthenticatedUser, has_account_cookie};
 use crate::settings::{Channel, Settings};
 
 /// Status of the stored `.ROBLOSECURITY` session.
@@ -110,16 +110,27 @@ impl Default for Readiness {
 
 impl Readiness {
     /// Runs local synchronous readiness checks (no network I/O).
-    pub(crate) fn probe(settings: &Settings, remote_latest: Option<String>) -> Self {
+    pub(crate) fn probe(
+        settings: &Settings,
+        cache_dir: &Path,
+        workspace_dir: Option<&Path>,
+        active_account_id: Option<u64>,
+        secrets_dir: &Path,
+        remote_latest: Option<String>,
+    ) -> Self {
         let has_git = tool_on_path("git");
         let has_cargo = tool_on_path("cargo");
-        let engine = probe_engine(&settings.workdir);
+        let engine = probe_engine(workspace_dir);
         let compat_hash = engine.path().and_then(query_compat_hash);
-        let client = probe_client(settings, compat_hash.as_deref(), remote_latest.as_deref());
-        let auth = if has_cookie_file(&settings.workdir) {
-            AuthStatus::Checking
-        } else {
-            AuthStatus::Missing
+        let client = probe_client(
+            settings,
+            cache_dir,
+            compat_hash.as_deref(),
+            remote_latest.as_deref(),
+        );
+        let auth = match active_account_id {
+            Some(uid) if has_account_cookie(secrets_dir, uid) => AuthStatus::Checking,
+            _ => AuthStatus::Missing,
         };
         Self {
             has_git,
@@ -136,11 +147,13 @@ impl Readiness {
     pub(crate) fn with_remote_latest(
         mut self,
         settings: &Settings,
+        cache_dir: &Path,
         remote_latest: Option<String>,
     ) -> Self {
         self.remote_latest = remote_latest;
         self.client = probe_client(
             settings,
+            cache_dir,
             self.compat_hash.as_deref(),
             self.remote_latest.as_deref(),
         );
@@ -203,11 +216,11 @@ impl Readiness {
         }
     }
 
-    /// Best path to invoke `charon`.
-    pub(crate) fn charon_bin(&self) -> PathBuf {
+    /// Best path to invoke `charon-player`.
+    pub(crate) fn player_bin(&self) -> PathBuf {
         self.engine
             .path()
-            .map_or_else(default_charon_bin, Path::to_path_buf)
+            .map_or_else(default_player_bin, Path::to_path_buf)
     }
 }
 
@@ -220,38 +233,41 @@ pub(crate) fn tool_on_path(tool: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(&name).is_file())
 }
 
-/// Whether `charon-manager` itself was built in release mode.
+/// Whether `charon` itself was built in release mode.
 pub(crate) fn is_release_profile() -> bool {
     !cfg!(debug_assertions)
 }
 
-/// Locates `charon` next to this executable, in the workspace `target/`, or on `PATH`.
-pub(crate) fn default_charon_bin() -> PathBuf {
+/// Locates `charon-player` next to this executable, in the workspace `target/`, or on `PATH`.
+pub(crate) fn default_player_bin() -> PathBuf {
+    let bin_name = format!("charon-player{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
         .and_then(|exe| {
-            let sibling = exe.with_file_name(format!("charon{}", std::env::consts::EXE_SUFFIX));
+            let sibling = exe.with_file_name(&bin_name);
             sibling.is_file().then_some(sibling)
         })
-        .unwrap_or_else(|| PathBuf::from("charon"))
+        .unwrap_or_else(|| PathBuf::from(bin_name))
 }
 
-fn find_charon_bin(workdir: &Path) -> Option<PathBuf> {
-    let bin_name = format!("charon{}", std::env::consts::EXE_SUFFIX);
+pub(crate) fn find_player_bin(workspace_dir: Option<&Path>) -> Option<PathBuf> {
+    let bin_name = format!("charon-player{}", std::env::consts::EXE_SUFFIX);
     if let Ok(exe) = std::env::current_exe() {
         let sibling = exe.with_file_name(&bin_name);
         if sibling.is_file() {
             return Some(sibling);
         }
     }
-    let profile = if is_release_profile() {
-        "release"
-    } else {
-        "debug"
-    };
-    let workspace_bin = workdir.join("target").join(profile).join(&bin_name);
-    if workspace_bin.is_file() {
-        return Some(workspace_bin);
+    if let Some(workspace) = workspace_dir {
+        let profile = if is_release_profile() {
+            "release"
+        } else {
+            "debug"
+        };
+        let workspace_bin = workspace.join("target").join(profile).join(&bin_name);
+        if workspace_bin.is_file() {
+            return Some(workspace_bin);
+        }
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
@@ -264,17 +280,17 @@ fn find_charon_bin(workdir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn probe_engine(workdir: &Path) -> EngineStatus {
-    let Some(bin) = find_charon_bin(workdir) else {
+fn probe_engine(workspace_dir: Option<&Path>) -> EngineStatus {
+    let Some(bin) = find_player_bin(workspace_dir) else {
         return EngineStatus::Missing;
     };
-    if !workdir.join("Cargo.toml").is_file() {
+    let Some(workspace) = workspace_dir else {
         return EngineStatus::Ready(bin);
-    }
+    };
     let Ok(bin_mtime) = std::fs::metadata(&bin).and_then(|m| m.modified()) else {
         return EngineStatus::Ready(bin);
     };
-    if let Some(src_mtime) = newest_engine_source_mtime(workdir)
+    if let Some(src_mtime) = newest_engine_source_mtime(workspace)
         && src_mtime > bin_mtime
     {
         return EngineStatus::Outdated(bin);
@@ -282,18 +298,18 @@ fn probe_engine(workdir: &Path) -> EngineStatus {
     EngineStatus::Ready(bin)
 }
 
-/// Newest modification time among `Cargo.toml`, `Cargo.lock`, and the `charon` engine crates.
-fn newest_engine_source_mtime(workdir: &Path) -> Option<SystemTime> {
+/// Newest modification time among `Cargo.toml`, `Cargo.lock`, and the `charon-player` engine crates.
+fn newest_engine_source_mtime(workspace: &Path) -> Option<SystemTime> {
     let mut newest: Option<SystemTime> = None;
     let mut consider = |path: &Path| {
         if let Ok(mtime) = std::fs::metadata(path).and_then(|m| m.modified()) {
             newest = Some(newest.map_or(mtime, |cur| cur.max(mtime)));
         }
     };
-    consider(&workdir.join("Cargo.toml"));
-    consider(&workdir.join("Cargo.lock"));
-    for crate_name in ["charon", "charon-host", "charon-webclient"] {
-        let dir = workdir.join("crates").join(crate_name);
+    consider(&workspace.join("Cargo.toml"));
+    consider(&workspace.join("Cargo.lock"));
+    for crate_name in ["charon-player", "charon-host", "charon-webclient"] {
+        let dir = workspace.join("crates").join(crate_name);
         consider(&dir.join("Cargo.toml"));
         visit_rs_files(&dir.join("src"), &mut consider);
     }
@@ -339,6 +355,7 @@ pub(crate) fn query_remote_latest(charon_bin: &Path) -> Option<String> {
 
 fn probe_client(
     settings: &Settings,
+    cache_dir: &Path,
     compat_hash: Option<&str>,
     remote_latest: Option<&str>,
 ) -> ClientStatus {
@@ -350,8 +367,7 @@ fn probe_client(
         return ClientStatus::NeedsCompile;
     };
 
-    let cache = settings.cache_dir();
-    let wasm = cache
+    let wasm = cache_dir
         .join("webclient")
         .join(&build.upload)
         .join("WebClient.wasm");
@@ -359,7 +375,7 @@ fn probe_client(
         return ClientStatus::NeedsCompile;
     }
 
-    let compiled_dir = cache.join("compiled");
+    let compiled_dir = cache_dir.join("compiled");
     let has_cwasm = match compat_hash {
         Some(hash) => compiled_dir
             .join(format!("{}-{hash}.cwasm", build.upload))

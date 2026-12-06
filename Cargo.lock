@@ -1229,14 +1229,16 @@ name = "charon"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "charon-host",
  "charon-webclient",
- "clap",
- "png",
+ "futures-util",
+ "gpui",
+ "gpui_platform",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
- "tracing",
- "tracing-subscriber",
- "winit",
+ "tokio-tungstenite",
+ "turso",
 ]
 
 [[package]]
@@ -1275,20 +1277,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "charon-manager"
+name = "charon-player"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "charon-host",
  "charon-webclient",
- "futures-util",
- "gpui",
- "gpui_platform",
- "reqwest",
- "serde",
- "serde_json",
+ "clap",
+ "png",
  "tokio",
- "tokio-tungstenite",
- "turso",
+ "tracing",
+ "tracing-subscriber",
+ "winit",
 ]
 
 [[package]]

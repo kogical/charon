@@ -232,6 +232,102 @@ impl Manager {
         let popover = if self.account_menu_open {
             let p = enter_progress(self.account_menu_opened_at, POPOVER_ENTER_TIME, window);
             let slide_y = (1.0 - p) * 6.0;
+            let active_id = self.active_account_id();
+            let account_rows: Vec<_> = self
+                .accounts
+                .iter()
+                .map(|acct| {
+                    let uid = acct.user.id;
+                    let is_active = active_id == Some(uid);
+                    let init = acct
+                        .user
+                        .display_name
+                        .chars()
+                        .next()
+                        .or_else(|| acct.user.name.chars().next())
+                        .unwrap_or('R')
+                        .to_ascii_uppercase()
+                        .to_string();
+                    let display_name = acct.user.display_name.clone();
+                    let handle = format!("@{}", acct.user.name);
+                    div()
+                        .id(("popover-account", uid))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .when(is_active, |d| d.bg(theme::surface_high()))
+                        .when(!is_active, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(theme::surface_high()))
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .size(px(24.))
+                                        .flex_none()
+                                        .rounded(px(4.))
+                                        .bg(if is_active {
+                                            theme::violet()
+                                        } else {
+                                            theme::surface_highest()
+                                        })
+                                        .text_color(if is_active {
+                                            theme::on_primary()
+                                        } else {
+                                            theme::ink()
+                                        })
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(init),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme::ink())
+                                                .child(display_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(theme::MONO)
+                                                .text_size(px(11.))
+                                                .text_color(theme::ink_soft())
+                                                .child(handle),
+                                        ),
+                                ),
+                        )
+                        .when(is_active, |d| d.child(check_icon(theme::violet_light())))
+                        .when(!is_active, |d| {
+                            d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.account_menu_open = false;
+                                this.switch_account(uid, cx);
+                            }))
+                        })
+                })
+                .collect();
+            let has_accounts = !account_rows.is_empty();
+            let sign_out_label: SharedString = match self.active_account() {
+                Some(acct) => format!("Sign out @{}", acct.user.name).into(),
+                None => "Sign out".into(),
+            };
             Some(
                 div()
                     .id("account-popover")
@@ -254,77 +350,10 @@ impl Manager {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .when_some(
-                        match &self.readiness.auth {
-                            AuthStatus::SignedIn(u) => Some(u.clone()),
-                            _ => None,
-                        },
-                        |d, user| {
-                            let init = user
-                                .display_name
-                                .chars()
-                                .next()
-                                .unwrap_or('R')
-                                .to_ascii_uppercase()
-                                .to_string();
-                            d.child(
-                                div()
-                                    .px(px(8.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(theme::surface_high())
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .size(px(24.))
-                                                    .flex_none()
-                                                    .rounded(px(4.))
-                                                    .bg(theme::violet())
-                                                    .text_color(theme::on_primary())
-                                                    .text_size(px(12.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(init),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_size(px(12.))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(theme::ink())
-                                                            .child(user.display_name),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .font_family(theme::MONO)
-                                                            .text_size(px(11.))
-                                                            .text_color(theme::ink_soft())
-                                                            .child(format!("@{}", user.name)),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(check_icon(theme::violet_light())),
-                            )
-                            .child(div().my(px(2.)).h(px(1.)).bg(theme::line()))
-                        },
-                    )
+                    .children(account_rows)
+                    .when(has_accounts, |d| {
+                        d.child(div().my(px(2.)).h(px(1.)).bg(theme::line()))
+                    })
                     .when(!signing_in, |d| {
                         d.child(
                             div()
@@ -341,7 +370,11 @@ impl Manager {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::surface_high()))
                                 .child(plus_icon(theme::violet_light()))
-                                .child("Quick login")
+                                .child(if has_accounts {
+                                    "Add account (Quick login)"
+                                } else {
+                                    "Quick login"
+                                })
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.account_menu_open = false;
                                     this.start_quick_login(cx);
@@ -355,19 +388,25 @@ impl Manager {
                                 .rounded(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(8.))
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme::ink_soft())
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::surface_high()).text_color(theme::ink()))
                                 .child(plus_icon(theme::ink_soft()))
-                                .child("Browser login")
                                 .child(
                                     div()
-                                        .text_size(px(11.))
-                                        .text_color(theme::fault())
-                                        .child("(experimental)"),
+                                        .flex()
+                                        .items_baseline()
+                                        .gap(px(6.))
+                                        .child("Browser login")
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme::fault())
+                                                .child("(experimental)"),
+                                        ),
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.account_menu_open = false;
@@ -395,12 +434,13 @@ impl Manager {
                         )
                     })
                     .when(
-                        matches!(
-                            self.readiness.auth,
-                            AuthStatus::SignedIn(_)
-                                | AuthStatus::Invalid
-                                | AuthStatus::NetworkError(_)
-                        ),
+                        active_id.is_some()
+                            || matches!(
+                                self.readiness.auth,
+                                AuthStatus::SignedIn(_)
+                                    | AuthStatus::Invalid
+                                    | AuthStatus::NetworkError(_)
+                            ),
                         |d| {
                             d.child(
                                 div()
@@ -430,7 +470,7 @@ impl Manager {
                                     .text_color(theme::fault())
                                     .cursor_pointer()
                                     .hover(|s| s.bg(theme::surface_high()))
-                                    .child("Sign out")
+                                    .child(sign_out_label)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.account_menu_open = false;
                                         this.sign_out(cx);

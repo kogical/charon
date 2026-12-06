@@ -27,10 +27,10 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 
 | Crate | Kind | Role |
 |---|---|---|
-| `crates/charon` | bin | CLI and app entry point |
+| `crates/charon` | bin | Core desktop app (`com.kogical.charon`) built on gpui: accounts, XDG state/secrets/cache, settings, protocol handler; spawns `charon-player`. See [app.md](app.md) |
+| `crates/charon-player` | bin | Stateless player (`com.kogical.charon.player`) invoked by `charon`, `just` recipes, or CI |
 | `crates/charon-webclient` | lib | Find, download and cache the web client build; parse `WebClient.fsindex.txt` and the `EM_ASM` table |
-| `crates/charon-abi` | bin | ABI fingerprints for CI (see [version-drift.md](version-drift.md)); kept out of `charon` so CI builds fast |
-| `crates/charon-manager` | bin | Desktop settings/launcher window built on gpui; starts `charon run`. See [manager.md](manager.md) |
+| `crates/charon-abi` | bin | ABI fingerprints for CI (see [version-drift.md](version-drift.md)); kept out of `charon-player` so CI builds fast |
 | `crates/charon-host` | lib | wasmtime embedding, the Emscripten/browser imports, threads and fibers, HTTP (reqwest on tokio), WebTransport (wtransport on tokio). See [host.md](host.md) |
 
 Add a crate when a subsystem (renderer, net, audio) grows big enough to justify its own compile unit.
@@ -40,5 +40,5 @@ Add a crate when a subsystem (renderer, net, audio) grows big enough to justify 
 1. **Fibers.** Solved with pooled OS threads; see [host.md](host.md#fibers). wasmtime async would need several suspended calls on one store at once, which it cannot do. A fiber is a thread with its own instance, so it shares memory and TLS but not wasm globals; this is fine as long as the engine only changes the stack globals per fiber.
 2. **embind.** `_embind_register_*` builds a JS-side type registry at startup. The host has to mirror enough of it to call the setters in engine-api.md and to handle anything the engine calls through `emval`.
 3. **Emscripten glue behaviour.** Many imports assume details of the generated JS (memory layout of event structs, proxying queues). `WebClient.js` is the reference; check against it, not against Emscripten docs, because Roblox patches it.
-4. **Version drift.** The client updates often and its ABI can change. `charon run` checks each build against a verified baseline before compiling, and a CI job watches for new builds. See [version-drift.md](version-drift.md).
+4. **Version drift.** The client updates often and its ABI can change. `charon-player run` checks each build against a verified baseline before compiling, and a CI job watches for new builds. See [version-drift.md](version-drift.md).
 5. **Login.** We need a way to get `.ROBLOSECURITY`: a login webview, or importing it from a browser.

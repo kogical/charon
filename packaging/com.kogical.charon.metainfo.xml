@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.kogical.charon.manager</id>
+  <id>com.kogical.charon</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
   <name>Charon</name>
@@ -11,7 +11,7 @@
       and WebGPU (wgpu) instead of a browser, with Wayland and PipeWire support.
     </p>
   </description>
-  <launchable type="desktop-id">com.kogical.charon.manager.desktop</launchable>
+  <launchable type="desktop-id">com.kogical.charon.desktop</launchable>
   <url type="homepage">https://github.com/kogical/charon</url>
   <url type="bugtracker">https://github.com/kogical/charon/issues</url>
   <developer id="com.kogical">

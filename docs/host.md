@@ -1,6 +1,6 @@
 # Engine host (`charon-host`)
 
-How `charon run` hosts `WebClient.wasm`. Facts were checked against client `version-aef21dbbee1e453e`.
+How `charon-player run` hosts `WebClient.wasm`. Facts were checked against client `version-aef21dbbee1e453e`.
 
 ## Running it
 
@@ -12,7 +12,9 @@ just play 2551991523 15 --screenshot frame.png   # save the presented frame ever
 just play 2551991523 0 --show-debug              # draw the FPS / frame-time / memory stats HUD
 ```
 
-`charon run --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cache .cache] [--cookie-file .secrets/roblosecurity]`.
+`charon-player` is the stateless player binary invoked by the core `charon` app, `just` recipes, or CI (not meant for manual end-user invocation). Every path and credential source is passed explicitly:
+
+`charon-player run --cache <PATH> --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cookie-stdin | --cookie-file PATH]`.
 Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
@@ -111,7 +113,7 @@ The game-server connection (`DFLog::RbxTransportWasmRna`, "RNA") is WebTransport
 
 ## Input
 
-`input.rs`, plus the window side in `crates/charon/src/window.rs`. Linux targets Wayland and X11 is best-effort (see [development.md](development.md#platform-policy-wayland-first)).
+`input.rs`, plus the window side in `crates/charon-player/src/window.rs`. Linux targets Wayland and X11 is best-effort (see [development.md](development.md#platform-policy-wayland-first)).
 
 - `emscripten_set_{keydown,keyup,mousedown,mouseup,mousemove,wheel,mouseenter,mouseleave,blur,focus}_callback_on_thread` record handlers. Passing callback 0 removes them. In the browser these calls are proxied to the page thread, and the engine registers them all on its main thread: mouse and wheel on `#canvas`, mouseup and keys on `document`, blur and focus on `window`. Each handler resolves its target thread like the glue's `getTargetThreadForEventCallback` (1 = main, 2 = caller).
 - The window posts `input::Event`s to the **engine main thread's queue**. There, one reusable struct per kind is filled with the glue's layouts (see the module doc), and the callback `cb(eventType, struct, userData)` is called directly. If a handler targets another thread, it goes through the `_emscripten_run_callback_on_thread` export, as the glue does.

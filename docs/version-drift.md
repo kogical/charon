@@ -26,7 +26,7 @@ So a clean fingerprint means *likely* compatible. A build only becomes `verified
 | `charon-abi` | `crates/charon-abi` | Small CLI for CI and the just recipes. Builds without wasmtime/wgpu |
 | Baseline | `compat/baseline.json` | Fingerprint of the last verified build. Embedded in `charon` at compile time |
 | History | `compat/versions.json` | Every build the watcher saw, newest first, with status, summary and issue link |
-| Preflight | `crates/charon-host/src/abi.rs` | `charon run` checks the downloaded build against the baseline before compiling |
+| Preflight | `crates/charon-host/src/abi.rs` | `charon-player run` checks the downloaded build against the baseline before compiling |
 | Watcher | `.github/workflows/abi-watch.yml` | Hourly. Records new builds, opens an `abi-drift` issue when the fingerprint changed |
 
 Only signatures and hashes are committed. The watcher deletes the downloaded build after the check.
@@ -43,7 +43,7 @@ Only signatures and hashes are committed. The watcher deletes the downloaded bui
 
 `AbiDiff` sorts changes into:
 
-- **Breaking** (`charon run` refuses the build): added imports, changed import signatures, removed or changed exports, any change to globals.
+- **Breaking** (`charon-player run` refuses the build): added imports, changed import signatures, removed or changed exports, any change to globals.
 - **Minor** (logged): removed imports, added exports.
 - **`EM_ASM`** (logged, listed in the issue): new or removed block hashes. Minified argument names are part of the source, so a rebuild can change a hash without changing behaviour. Check the block in the issue before porting anything.
 

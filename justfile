@@ -7,9 +7,12 @@ import 'scripts/just/webclient.just'
 import 'scripts/just/secrets.just'
 import 'scripts/just/engine.just'
 import 'scripts/just/icons.just'
-import 'scripts/just/manager.just'
 import 'scripts/just/release.just'
 
 # List available recipes
 default:
     @just --list
+
+# Explain and run a recipe (or list all recipes when called without arguments)
+help *args:
+    @just --explain {{args}}

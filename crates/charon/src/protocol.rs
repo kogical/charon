@@ -1,15 +1,14 @@
 //! `roblox-player:` and `roblox:` URI parsing and Linux XDG protocol handler registration.
 
-use std::path::PathBuf;
-
 use anyhow::Context as _;
 
 use crate::auth::SecretString;
+use crate::paths::{APP_ID, PLAYER_APP_ID, xdg_applications_dir};
 use crate::settings::parse_place;
 
-const DESKTOP_FILENAME: &str = "com.kogical.charon.manager.desktop";
-const ICON_ID: &str = "com.kogical.charon";
-const MANAGER_WM_CLASS: &str = "com.kogical.charon.manager";
+const DESKTOP_FILENAME: &str = "com.kogical.charon.desktop";
+const PLAYER_DESKTOP_FILENAME: &str = "com.kogical.charon.player.desktop";
+const LEGACY_DESKTOP_FILENAME: &str = "com.kogical.charon.manager.desktop";
 const SCHEMES: [&str; 2] = ["x-scheme-handler/roblox-player", "x-scheme-handler/roblox"];
 
 /// Parsed browser launch URI (`roblox-player:1+launchmode:play+gameinfo:...` or `roblox://...`).
@@ -130,15 +129,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn xdg_applications_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("applications")
-}
-
-/// Checks whether `com.kogical.charon.manager.desktop` is currently registered as the default
+/// Checks whether `com.kogical.charon.desktop` is currently registered as the default
 /// handler for `x-scheme-handler/roblox-player`.
 pub(crate) async fn is_protocol_registered() -> bool {
     let Ok(output) = tokio::process::Command::new("xdg-mime")
@@ -151,10 +142,20 @@ pub(crate) async fn is_protocol_registered() -> bool {
     output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == DESKTOP_FILENAME
 }
 
-/// Installs/updates `~/.local/share/applications/com.kogical.charon.manager.desktop` with
-/// `roblox-player:` and `roblox:` MIME types and registers it as the default handler via `xdg-mime`.
+/// Installs/updates `~/.local/share/applications/com.kogical.charon.desktop` (with
+/// `roblox-player:` and `roblox:` MIME types) and `com.kogical.charon.player.desktop`
+/// (`NoDisplay=true`, so Wayland compositors resolve the Charon icon for the player window),
+/// cleans up any legacy `com.kogical.charon.manager.desktop`, and registers `com.kogical.charon.desktop`
+/// as the default handler via `xdg-mime`.
 pub(crate) async fn register_protocol_handler() -> anyhow::Result<()> {
-    let exe = std::env::current_exe().context("resolving charon-manager executable path")?;
+    let exe = std::env::current_exe().context("resolving charon executable path")?;
+    let player_exe = exe.with_file_name(format!("charon-player{}", std::env::consts::EXE_SUFFIX));
+    let player_exec_str = if player_exe.is_file() {
+        player_exe.to_string_lossy().into_owned()
+    } else {
+        "charon-player".to_owned()
+    };
+
     let apps_dir = xdg_applications_dir();
     tokio::fs::create_dir_all(&apps_dir)
         .await
@@ -165,19 +166,41 @@ pub(crate) async fn register_protocol_handler() -> anyhow::Result<()> {
     let contents = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Charon Manager\n\
-         Comment=Configure and launch Charon\n\
+         Name=Charon\n\
+         Comment=Run Roblox's official web client natively\n\
          Exec={exec_line} %u\n\
-         Icon={ICON_ID}\n\
+         Icon={APP_ID}\n\
          Terminal=false\n\
          Categories=Game;\n\
          StartupNotify=false\n\
-         StartupWMClass={MANAGER_WM_CLASS}\n\
+         StartupWMClass={APP_ID}\n\
          MimeType=x-scheme-handler/roblox-player;x-scheme-handler/roblox;\n"
     );
     tokio::fs::write(&desktop_path, contents)
         .await
         .with_context(|| format!("writing {}", desktop_path.display()))?;
+
+    let player_desktop_path = apps_dir.join(PLAYER_DESKTOP_FILENAME);
+    let player_exec_line = escape_desktop_exec(&player_exec_str);
+    let player_contents = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Charon Player\n\
+         Comment=Charon game window\n\
+         Exec={player_exec_line}\n\
+         Icon={APP_ID}\n\
+         NoDisplay=true\n\
+         Terminal=false\n\
+         Categories=Game;\n\
+         StartupNotify=false\n\
+         StartupWMClass={PLAYER_APP_ID}\n"
+    );
+    tokio::fs::write(&player_desktop_path, player_contents)
+        .await
+        .with_context(|| format!("writing {}", player_desktop_path.display()))?;
+
+    // Clean up legacy desktop entry from before the `com.kogical.charon` rename.
+    let _ = tokio::fs::remove_file(apps_dir.join(LEGACY_DESKTOP_FILENAME)).await;
 
     for scheme in SCHEMES {
         let status = tokio::process::Command::new("xdg-mime")

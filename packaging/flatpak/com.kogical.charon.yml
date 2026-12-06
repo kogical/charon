@@ -2,7 +2,7 @@ id: com.kogical.charon
 runtime: org.freedesktop.Platform
 runtime-version: "24.08"
 sdk: org.freedesktop.Sdk
-command: charon-manager
+command: charon
 
 finish-args:
   - --share=ipc
@@ -18,10 +18,10 @@ modules:
     buildsystem: simple
     build-commands:
       - install -Dm755 bin/charon /app/bin/charon
-      - install -Dm755 bin/charon-manager /app/bin/charon-manager
+      - install -Dm755 bin/charon-player /app/bin/charon-player
       - install -Dm644 share/applications/com.kogical.charon.desktop /app/share/applications/com.kogical.charon.desktop
-      - install -Dm644 share/applications/com.kogical.charon.manager.desktop /app/share/applications/com.kogical.charon.manager.desktop
-      - install -Dm644 share/metainfo/com.kogical.charon.manager.metainfo.xml /app/share/metainfo/com.kogical.charon.manager.metainfo.xml
+      - install -Dm644 share/applications/com.kogical.charon.player.desktop /app/share/applications/com.kogical.charon.player.desktop
+      - install -Dm644 share/metainfo/com.kogical.charon.metainfo.xml /app/share/metainfo/com.kogical.charon.metainfo.xml
       - install -Dm644 share/icons/hicolor/scalable/apps/com.kogical.charon.svg /app/share/icons/hicolor/scalable/apps/com.kogical.charon.svg
       - |
         for sz in 16 24 32 48 64 96 128 256 512; do
