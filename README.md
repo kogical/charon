@@ -3,14 +3,21 @@
 </p>
 
 <p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/charon-logotype-on-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/charon-logotype-on-light.svg">
+    <img src="docs/brand/charon-logotype-on-light.svg" alt="Charon" width="240">
+  </picture>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-edition%202024-orange.svg" alt="Rust Edition 2024"></a>
-  <a href="docs/development.md"><img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%2B%20PipeWire)-brightgreen.svg" alt="Platform: Linux (Wayland + PipeWire)"></a>
+  <a href="docs/development.md"><img src="https://img.shields.io/badge/platform-Linux-brightgreen.svg" alt="Platform: Linux"></a>
   <a href="#what-works"><img src="https://img.shields.io/badge/status-experimental-yellow.svg" alt="Status: experimental"></a>
 </p>
 
 <p align="center">
-  <strong>Run Roblox's official web client natively, without a browser.</strong>
+  <strong>Run Roblox's official web client natively on Linux, without a browser.</strong>
 </p>
 
 > [!CAUTION]
@@ -24,63 +31,47 @@
 > - Please do not contact Roblox for help with charon; report issues here instead.
 > - You are responsible for following [Roblox's Terms of Use](https://www.roblox.com/info/terms).
 
----
-
 ## Why charon?
 
-charon is built primarily for Linux, targeting **Wayland** and **PipeWire** first (with X11 and other audio backends best-effort). Nothing prevents compiling it on other operating systems, though Windows, macOS, Android, and iOS already have official native clients.
+Roblox ships official native apps for Windows, macOS, Android, and iOS, leaving Linux players without one. Existing community tools bridge that gap by running the Android mobile build through a compatibility layer.
 
-On Linux, existing community compatibility layers run the official x86-64 Android build by providing an Android/Bionic compatibility layer and shimming the JNI/Java OS interface onto native Linux APIs. charon explores a different path: hosting the unmodified official WebAssembly client directly in a native Rust runtime (`wasmtime`), replacing the browser's JavaScript glue with native graphics (`wgpu`), windowing (`winit`), audio (`cpal`), and networking (`wtransport` / `tokio-tungstenite`).
+charon takes a different route. It runs Roblox's unmodified WebAssembly web client directly in a native Linux desktop app, translating its WebGPU graphics, audio, input, and networking straight to your system instead of running inside a web browser.
 
 ## What works
 
-charon can join live experiences and render them natively:
+You can join live experiences and play them in a native window:
 
-- **Graphics** — native WebGPU rendering via `wgpu` (Vulkan) in a `winit` window, with borderless fullscreen (`F11`)
-- **Networking** — live game-server transport over native WebTransport (HTTP/3) and WebSocket
-- **Input** — keyboard, mouse, scroll wheel, window focus, and Wayland pointer lock
-- **Text** — in-game text input, IME, and focused text-box rendering
-- **Audio** — native playback via `cpal` (PipeWire first on Linux)
-- **Caching** — local caching of compiled Wasm modules and downloaded assets
+- **Native graphics** with WebGPU rendering and borderless fullscreen (`F11`)
+- **Live multiplayer** with direct game-server networking
+- **Desktop controls** including keyboard, mouse, scroll wheel, and pointer lock
+- **In-game text** with chat, text boxes, and IME input
+- **Native audio** playback
+- **Faster repeat launches** via local caching of the client and downloaded assets
 
-Not yet implemented:
+Not yet supported:
 
 - Gamepad and touch input
-- Built-in login flow (currently reads `.ROBLOSECURITY` from `.secrets/roblosecurity`)
+- Built-in login flow (currently uses a locally saved session cookie)
 
 ## Quick start
 
-Prerequisites: Rust (toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml)) and [`just`](https://github.com/casey/just). See [`docs/development.md`](docs/development.md) for full setup details.
+Requires Rust and [`just`](https://github.com/casey/just). See [development setup](docs/development.md) for full instructions, release builds, and desktop integration.
 
 ```sh
 just secret-set          # save your login cookie locally (never committed)
-just icons-install       # optional: install Wayland desktop entry & hicolor icons
-just play 2551991523     # join a place in a native window
-```
-
-For release performance:
-
-```sh
-cargo build --release -p charon
-target/release/charon run --window --place 2551991523
-```
-
-Other common commands:
-
-```sh
-just                     # list all recipes
-just ci                  # format check, clippy, and tests
-just icons               # generate hicolor PNG/SVG icons & .desktop into .cache/icons/
+just play 2551991523     # join an experience in a native window
+just manager             # or open the desktop launcher window
 ```
 
 ## Documentation
 
-All technical details live in [`docs/`](docs/README.md):
+All technical and contributor documentation lives in [`docs/`](docs/README.md):
 
 - [Architecture](docs/architecture.md) — browser-to-native mapping, crate layout, and open problems
 - [Engine host](docs/host.md) — runtime, threading, rendering, audio, input, and networking
-- [Version drift](docs/version-drift.md) — ABI fingerprinting, preflight checks, and client updates
-- [Development](docs/development.md) — toolchain, `just` recipes, Wayland/PipeWire policy, and scripted testing
+- [Desktop manager](docs/manager.md) — launcher window, settings, and build management
+- [Version drift](docs/version-drift.md) — client update checks and compatibility tracking
+- [Development](docs/development.md) — toolchain, `just` recipes, Wayland/PipeWire setup, and testing
 - [Brand assets](docs/brand/README.md) — SVG sources, colour palette, and third-party mark attributions
 
 ## License
