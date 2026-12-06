@@ -63,21 +63,6 @@ impl Default for LaunchOptions {
     }
 }
 
-/// Benign desktop-parity graphics FFlags applied when [`LaunchOptions::desktop_graphics`] is set.
-/// Leaves FPS caps untouched.
-const DESKTOP_GRAPHICS_FFLAGS: &[(&str, &str)] = &[
-    // Stop WebClient from forcing the mobile FrameRateManager profile.
-    ("FFlagFRMWebUseMobileFrameRateProfile", "False"),
-    // Disable moderate-QL FRM profile cap.
-    ("FFlagFRMDrawModerateQLProfile", "False"),
-    // Disable Dynamic Resolution Scaling (DRS) framebuffer downscaling.
-    ("FFlagRenderDynamicResolutionScale12", "False"),
-    ("FFlagAutomaticDRS5", "False"),
-    ("FIntAutomaticDRSHundredthPercent", "0"),
-    // Disable WebGL/Wasm compatibility rendering fallbacks (we run native WebGPU).
-    ("FFlagRenderWebGLWasmCompatibilityFallbacks", "False"),
-];
-
 /// Everything the engine host needs, resolved.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
@@ -183,13 +168,12 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
     flags["applicationSettings"]["FFlagHideCursorForNonMouseUsers"] = "False".into();
     flags["applicationSettings"]["BaseUrl"] = format!("https://{WEBSITE_HOST}").into();
     if opts.desktop_graphics {
-        for &(k, v) in DESKTOP_GRAPHICS_FFLAGS {
+        let mut n = 0;
+        for (k, v) in charon_webclient::graphics::all_graphics_flags() {
             flags["applicationSettings"][k] = v.into();
+            n += 1;
         }
-        tracing::info!(
-            "[Flags] applied {} desktop-graphics overrides",
-            DESKTOP_GRAPHICS_FFLAGS.len()
-        );
+        tracing::info!("[Flags] applied {n} desktop-graphics overrides");
     }
     if let Some(mb) = opts.memory_mb {
         let pages = crate::memory_pages_from_mb(mb);

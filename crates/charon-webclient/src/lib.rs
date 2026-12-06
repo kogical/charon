@@ -5,6 +5,7 @@
 pub mod abi;
 mod asmconsts;
 mod fsindex;
+pub mod graphics;
 
 pub use abi::{AbiDiff, Fingerprint};
 pub use asmconsts::parse_asm_consts;

@@ -7,6 +7,7 @@ All technical detail lives here. `AGENTS.md` at the repo root only holds what ne
 | [architecture.md](architecture.md) | How charon hosts the web client natively; crate layout; open problems |
 | [host.md](host.md) | The native engine host: status, threads, fibers, globals, EM_ASM, fetch |
 | [version-drift.md](version-drift.md) | How new client builds are detected and checked (ABI fingerprint, preflight, CI watcher) |
+| [manager.md](manager.md) | The `charon-manager` desktop window: settings, builds, launch |
 | [development.md](development.md) | Toolchain, `just` recipes, lint/format setup, debug Chrome |
 | [brand/README.md](brand/README.md) | Vector brand assets (mark, logotypes, app icons, README banner) |
 | [webclient/boot-chain.md](webclient/boot-chain.md) | How `play.roblox.com` loads and starts the engine, step by step |
