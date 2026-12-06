@@ -17,9 +17,12 @@ pub const GLOBAL_EXPORT_PREFIX: &str = "__charon_global_";
 /// Native stack each wasm thread may use, in bytes. The engine recurses deeply (Luau, UI).
 pub const MAX_WASM_STACK: usize = 16 << 20;
 
-/// Build the wasmtime engine with every feature the web client needs.
-pub fn engine() -> wasmtime::Result<Engine> {
+/// Build the wasmtime engine with every feature the web client needs. `profiler` only changes
+/// what is reported to external profilers, not the generated code, so the `.cwasm` cache is
+/// shared.
+pub fn engine(profiler: crate::prof::WasmProfiler) -> wasmtime::Result<Engine> {
     let mut config = Config::new();
+    config.profiler(profiler.strategy());
     config
         .wasm_threads(true)
         .shared_memory(true)

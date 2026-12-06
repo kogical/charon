@@ -18,6 +18,14 @@ tokio.workspace = true
 winit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+serde_json.workspace = true
+tracing-tracy = { workspace = true, optional = true }
+
+[features]
+# Stream `tracing` spans and frame marks to the Tracy profiler (`--tracy`).
+tracy = ["dep:tracing-tracy", "charon-host/tracy"]
+# Let `--wasm-profiler jitdump` write `perf inject --jit` dumps.
+jitdump = ["charon-host/jitdump"]
 
 [lints]
 workspace = true

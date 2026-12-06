@@ -16,9 +16,11 @@ pub enum Level {
 }
 
 /// Engine log output, as `tracing` events with target `engine` and the engine thread's name.
+/// `STYX` benchmark lines are also copied to the `--timeline`.
 pub fn log_line(c: &Caller<'_, Ctx>, level: Level, msg: &str) {
     let thread = c.data().name.as_str();
     for line in msg.trim_end_matches(['\n', '\r']).split('\n') {
+        crate::timeline::engine_log(line);
         match level {
             Level::Info => tracing::info!(target: "engine", thread, "{line}"),
             Level::Warn => tracing::warn!(target: "engine", thread, "{line}"),

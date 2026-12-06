@@ -329,7 +329,7 @@ impl Runtime {
             .as_secs_f64()
             * 1000.0;
         let mem = Mem::new(&memory);
-        let stats = ImportStats::new(&module, config.collect_stats);
+        let stats = ImportStats::new(&module, config.collect_stats, config.import_timing);
         let show_debug = config.show_debug;
         Self {
             config,
@@ -668,7 +668,11 @@ pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime
             }
             last_iter = Instant::now();
             let ex = store.data().ex()?;
-            let r = ex.main_loop_iteration.call(&mut *store, ());
+            let r = {
+                let _span =
+                    tracing::trace_span!(target: "charon::prof", "main_loop_iteration").entered();
+                ex.main_loop_iteration.call(&mut *store, ())
+            };
             handle_call(store, "main_loop_iteration", r)?;
             iterations += 1;
             if last_report.elapsed() >= Duration::from_secs(1) {
@@ -711,6 +715,7 @@ fn queue_try(q: &Queue) -> Option<Task> {
 }
 
 fn run_task(store: &mut Store<Ctx>, task: Task) -> wasmtime::Result<()> {
+    let _span = tracing::trace_span!(target: "charon::prof", "event_task").entered();
     let r = task(store);
     handle_call(store, "event task", r).map(|_| ())
 }

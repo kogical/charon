@@ -1480,6 +1480,7 @@ fn queue_submit(c: &mut C<'_>, _queue: u32, n: u32, at: u32) -> R<()> {
         }
         v
     };
+    let _span = tracing::trace_span!(target: "charon::prof", "queue_submit", n).entered();
     rt.gpu.gpu()?.queue.submit(bufs);
     rt.gpu.notify_poll();
     Ok(())
@@ -1574,7 +1575,7 @@ fn surface_configure(c: &mut C<'_>, _surface: u32, cfg: u32) -> R<()> {
         format: format(mem.u32(cfg + 8)?)?,
         width: w.max(1),
         height: h.max(1),
-        present_mode: wgpu::PresentMode::AutoVsync,
+        present_mode: rt.config.present_mode.to_wgpu(&caps.present_modes),
         desired_maximum_frame_latency: 2,
         alpha_mode: if caps.alpha_modes.contains(&alpha) {
             alpha
@@ -1585,10 +1586,22 @@ fn surface_configure(c: &mut C<'_>, _surface: u32, cfg: u32) -> R<()> {
         color_space: wgpu::SurfaceColorSpace::Auto,
     };
     tracing::info!(
-        "[WebGPU] surface configured: {}x{} {:?}",
+        "[WebGPU] surface configured: {}x{} {:?} {:?} (requested {:?})",
         config.width,
         config.height,
-        config.format
+        config.format,
+        config.present_mode,
+        rt.config.present_mode
+    );
+    crate::timeline::mark(
+        "surface",
+        serde_json::json!({
+            "width": config.width,
+            "height": config.height,
+            "present_mode": format!("{:?}", config.present_mode),
+            "requested": format!("{:?}", rt.config.present_mode),
+            "supported": caps.present_modes.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
+        }),
     );
     gpu.surface.configure(&gpu.device, &config);
     *crate::runtime::Runtime::lock(&gpu.surface_config) = Some(config);
@@ -1691,7 +1704,12 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
             Err(e) => tracing::warn!("[WebGPU] screenshot failed: {e:#}"),
         }
     }
-    gpu.queue.present(frame);
+    {
+        let _span = tracing::trace_span!(target: "charon::prof", "present").entered();
+        gpu.queue.present(frame);
+    }
+    crate::timeline::frame();
+    crate::prof::frame_mark();
     if n == 0 {
         tracing::info!(
             "[WebGPU] first frame presented ({}x{})",

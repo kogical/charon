@@ -12,6 +12,25 @@ pub static CANVAS_H: AtomicU32 = AtomicU32::new(720);
 /// Set when the window size changed and the engine hasn't picked it up yet (`ResizeObserver`).
 pub static RESIZE_PENDING: AtomicBool = AtomicBool::new(true);
 
+/// `requestAnimationFrame` period in microseconds. Browsers fire it once per display refresh;
+/// headless runs keep the historical 16 ms until a window reports its monitor.
+static RAF_INTERVAL_US: AtomicU32 = AtomicU32::new(16_000);
+
+/// Pace `requestAnimationFrame` callbacks (`emscripten_async_call` with a negative delay) at
+/// `interval`, clamped to at least 1 ms.
+pub fn set_raf_interval(interval: std::time::Duration) {
+    let us = u32::try_from(interval.as_micros())
+        .unwrap_or(u32::MAX)
+        .max(1000);
+    RAF_INTERVAL_US.store(us, Ordering::Relaxed);
+}
+
+/// Current `requestAnimationFrame` period.
+#[must_use]
+pub fn raf_interval() -> std::time::Duration {
+    std::time::Duration::from_micros(u64::from(RAF_INTERVAL_US.load(Ordering::Relaxed)))
+}
+
 /// Report a new canvas size to the engine (window resize).
 pub fn set_canvas_size(w: u32, h: u32) {
     CANVAS_W.store(w.max(1), Ordering::Relaxed);

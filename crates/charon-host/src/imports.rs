@@ -74,7 +74,8 @@ impl<'a> Reg<'a> {
     }
 }
 
-/// Register an implemented import. The body evaluates to `wasmtime::Result<T>`.
+/// Register an implemented import. The body evaluates to `wasmtime::Result<T>`. With
+/// `--import-timing` each call is timed by a drop guard (see [`crate::stats::CallTimer`]).
 #[macro_export]
 macro_rules! imp {
     ($r:expr, $name:literal, |$c:ident $(, $a:ident : $t:ty)* $(,)?| $(-> $ret:ty)? $body:block) => {{
@@ -86,9 +87,14 @@ macro_rules! imp {
                 $name,
                 move |#[allow(unused_mut)] mut $c: ::wasmtime::Caller<'_, $crate::runtime::Ctx> $(, $a: $t)*|
                       -> ::wasmtime::Result<$crate::imp!(@ret $($ret)?)> {
-                    if let Some(i) = idx {
-                        $c.data().rt.stats.hit(i);
-                    }
+                    let _timer = match idx {
+                        Some(i) => {
+                            let rt = &$c.data().rt;
+                            rt.stats.hit(i);
+                            rt.stats.timer(rt, i)
+                        }
+                        None => None,
+                    };
                     $body
                 },
             )?;

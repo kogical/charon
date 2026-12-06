@@ -114,12 +114,18 @@ impl StatusEvent {
     }
 }
 
-/// Write a single JSON line to stderr if `--status-json` is enabled.
+/// Write a single JSON line to stderr if `--status-json` is enabled (and to the `--timeline`).
 pub fn emit(event: &StatusEvent) {
-    if !is_json_enabled() {
+    let json = is_json_enabled();
+    if !json && !crate::timeline::enabled() {
         return;
     }
-    if let Ok(line) = serde_json::to_string(&event.to_json()) {
+    let value = event.to_json();
+    crate::timeline::status(&value);
+    if !json {
+        return;
+    }
+    if let Ok(line) = serde_json::to_string(&value) {
         let mut err = std::io::stderr().lock();
         let _ = writeln!(err, "{line}");
         let _ = err.flush();
@@ -155,4 +161,12 @@ pub fn record_first_frame(width: u32, height: u32) {
         shaders,
         pipelines,
     });
+}
+
+/// Shader modules and pipelines compiled so far.
+pub(crate) fn compiled_totals() -> (u64, u64) {
+    (
+        SHADERS_COMPILED.load(Ordering::Relaxed),
+        PIPELINES_COMPILED.load(Ordering::Relaxed),
+    )
 }

@@ -43,6 +43,12 @@ pub struct LaunchOptions {
     pub allow_abi_drift: bool,
     /// Render the Vello + Parley FPS and runtime debug stats HUD (`--show-debug`).
     pub show_debug: bool,
+    /// Time every import call (implies `collect_stats`; see `stats.rs`).
+    pub import_timing: bool,
+    /// How frames are presented to the window (vsync by default).
+    pub present_mode: crate::gpu::PresentMode,
+    /// Profiling agent that describes JIT code to `perf`/`samply`.
+    pub wasm_profiler: crate::prof::WasmProfiler,
 }
 
 impl Default for LaunchOptions {
@@ -59,11 +65,15 @@ impl Default for LaunchOptions {
             collect_stats: false,
             allow_abi_drift: false,
             show_debug: false,
+            import_timing: false,
+            present_mode: crate::gpu::PresentMode::default(),
+            wasm_profiler: crate::prof::WasmProfiler::default(),
         }
     }
 }
 
 /// Everything the engine host needs, resolved.
+#[allow(clippy::struct_excessive_bools)] // independent launch switches
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub version: String,
@@ -88,6 +98,9 @@ pub struct HostConfig {
     pub memory_mb: Option<u32>,
     pub collect_stats: bool,
     pub show_debug: bool,
+    pub import_timing: bool,
+    pub present_mode: crate::gpu::PresentMode,
+    pub wasm_profiler: crate::prof::WasmProfiler,
 }
 
 const WEBSITE_HOST: &str = "www.roblox.com";
@@ -104,6 +117,22 @@ impl HostConfig {
             .as_str()
             .is_some_and(|v| v.eq_ignore_ascii_case("true"))
     }
+}
+
+/// Effective flags that can cap or pace the frame rate (`FRM*`, `*FrameRate*`, `*Fps*`), so a
+/// benchmark records any engine-side limiter next to its numbers.
+fn frame_rate_flags(flags: &Value) -> Value {
+    let Some(map) = flags["applicationSettings"].as_object() else {
+        return Value::Object(serde_json::Map::new());
+    };
+    map.iter()
+        .filter(|(k, _)| {
+            let l = k.to_ascii_lowercase();
+            l.contains("frm") || l.contains("framerate") || l.contains("fps")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 async fn download(net: &Net, url: &str, path: &Path) -> wasmtime::Result<()> {
@@ -200,6 +229,12 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
     if !opts.fflags.is_empty() {
         tracing::info!("[Flags] applied {} custom overrides", opts.fflags.len());
     }
+    let frame_flags = frame_rate_flags(&flags);
+    tracing::debug!("[Flags] frame-rate flags: {frame_flags}");
+    crate::timeline::mark(
+        "frame_rate_flags",
+        serde_json::json!({ "flags": frame_flags }),
+    );
 
     let (roblox_locale, game_locale) = match locales {
         Ok(v) => {
@@ -254,6 +289,9 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         memory_mb: opts.memory_mb,
         collect_stats: opts.collect_stats,
         show_debug: opts.show_debug,
+        import_timing: opts.import_timing,
+        present_mode: opts.present_mode,
+        wasm_profiler: opts.wasm_profiler,
     };
     // The page only passes the user id when realtime-on-startup is enabled.
     if cfg.fflag("WebClientStartRealtimeOnStartup") {

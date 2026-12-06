@@ -28,6 +28,7 @@ Run `just` to list them. Main ones:
 | `just engine [place] [seconds]` | Boot the player headless for a place and print import hits (see [host.md](host.md)) |
 | `just play [place] [seconds] [--screenshot f.png]` | Boot the player in a window, rendered with wgpu |
 | `just engine-instantiate` | Compile/cache and instantiate the engine only |
+| `just bench-run` / `bench-coldstart` / `bench-profile` / `bench-tracy` | Benchmark and profile the player (see [benchmarking.md](benchmarking.md)) |
 | `just icons` | Render hicolor PNG/SVG icons, `com.kogical.charon.desktop`, and `com.kogical.charon.player.desktop` into `.cache/icons/` |
 | `just icons-install` | Build and install icons + `.desktop` entry into `$XDG_DATA_HOME` so Wayland shows the app icon |
 | `just icons-uninstall` | Remove the installed icons and `.desktop` entry from `$XDG_DATA_HOME` |

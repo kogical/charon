@@ -176,11 +176,11 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         "emscripten_async_call",
         |c, f: u32, arg: u32, millis: i32| {
             c.data().keepalive_add(1);
-            // millis < 0 means requestAnimationFrame; we use a 60 Hz tick.
+            // millis < 0 means requestAnimationFrame: one display refresh (see `platform.rs`).
             let delay = if millis >= 0 {
                 Duration::from_millis(millis as u64)
             } else {
-                Duration::from_millis(16)
+                crate::platform::raf_interval()
             };
             c.data().queue.post_after(
                 delay,
