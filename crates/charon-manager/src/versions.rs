@@ -60,16 +60,19 @@ impl VersionStore {
             self.previous = builds.next();
             return;
         }
-        let Some(newest) = builds.first() else { return };
-        let known = [&self.current, &self.previous]
-            .into_iter()
-            .flatten()
-            .any(|b| b.upload == newest.upload);
+        let Some(newest) = builds.iter().find(|b| {
+            ![&self.current, &self.previous]
+                .into_iter()
+                .flatten()
+                .any(|known| known.upload == b.upload)
+        }) else {
+            return;
+        };
         let newer = self
             .current
             .as_ref()
             .is_some_and(|c| newest.seen_at > c.seen_at);
-        if known || !newer {
+        if !newer {
             return;
         }
         if let Some(evicted) = self.observe(&newest.upload, newest.seen_at) {
