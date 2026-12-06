@@ -31,8 +31,6 @@
 > - Please do not contact Roblox for help with charon; report issues here instead.
 > - You are responsible for following [Roblox's Terms of Use](https://www.roblox.com/info/terms).
 
----
-
 ## Why charon?
 
 Roblox ships official native apps for Windows, macOS, Android, and iOS, leaving Linux players without one. Existing community tools bridge that gap by running the Android mobile build through a compatibility layer.
