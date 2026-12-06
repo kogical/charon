@@ -3,6 +3,7 @@
 -- clones. Everything else runs on the client, so no scene content is replicated.
 const Players = game:GetService("Players")
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const ServerStorage = game:GetService("ServerStorage")
 
 const Config = require("@game/ReplicatedStorage/Shared/Config")
 
@@ -22,6 +23,10 @@ end
 const function buildUnionTemplates(): Folder
 	const folder = Instance.new("Folder")
 	folder.Name = TEMPLATE_FOLDER
+	-- CSG needs its inputs in the DataModel.
+	const scratch = Instance.new("Folder")
+	scratch.Name = "StyxCsgScratch"
+	scratch.Parent = ServerStorage
 	const recipes: { { base: BasePart, others: { BasePart }, subtract: boolean } } = {
 		{
 			base = part(Enum.PartType.Block, Vector3.new(4, 4, 4), Vector3.zero),
@@ -47,6 +52,12 @@ const function buildUnionTemplates(): Folder
 			subtract = false,
 		},
 	}
+	for _, recipe in recipes do
+		recipe.base.Parent = scratch
+		for _, other in recipe.others do
+			other.Parent = scratch
+		end
+	end
 	for i, recipe in recipes do
 		const ok, result = pcall(function(): BasePart
 			if recipe.subtract then
@@ -65,6 +76,7 @@ const function buildUnionTemplates(): Folder
 			other:Destroy()
 		end
 	end
+	scratch:Destroy()
 	return folder
 end
 

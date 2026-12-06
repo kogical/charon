@@ -71,14 +71,14 @@ Each render scene builds its content on the client (nothing is replicated), then
 
 | Scene | Content |
 |---|---|
-| `town` | 8×8 city blocks: ~260 buildings with window strips, ~9k parts, 144 shadow-casting street lights (a third are SpotLights), trees, 96 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 48 cars driven with `BulkMoveTo`. Future lighting, `ClockTime` 16. Meant to load a client like a busy roleplay server (Brookhaven runs at ~70 FPS in charon) |
+| `town` | 8×8 city blocks: ~260 buildings with window strips, ~9k parts, 144 shadow-casting street lights (a third are SpotLights), trees, 96 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 48 cars driven with `BulkMoveTo`. `ClockTime` 16. Meant to load a client like a busy roleplay server (Brookhaven runs at ~70 FPS in charon) |
 | `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 2 % `EditableMesh` MeshParts (falling back to SpecialMesh spheres where `EditableMesh` is unavailable; `info.mesh_kind` says which), 2 % clones of server-built CSG unions, 48 half-transparent panes the camera flies through (overdraw), and a terrain heightfield. Default lighting |
-| `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). Future lighting at night |
+| `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). night (`ClockTime` 0) |
 | `luau` | Microbenchmarks, no rendering load. `alloc`: small tables, arrays, closures, string concat/format/builder, buffer read/write. `sched`: coroutine create/resume, yield/resume, wrap, `task.spawn`, `task.defer`, `task.delay(0)`, `task.wait` churn. `bridge`: property get/set, `Instance.new`/`Destroy`, `BindableEvent` fire, CFrame and Vector3 math. `compute`: numeric loop, metatable OOP, recursive calls, `table.sort` |
 
 Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 1 s measured) with a `task.wait()` between batches, and report ops/s. `task.delay(0)` and `task.wait` churn use a fixed 2000 threads per batch because they are frame-bound. Scripts run without `--!native`, so the default script mode is what's measured.
 
-`Lighting.Technology` can't be written at runtime on every client. The place asks for Future in the shadow scenes and each result records the technology actually in effect.
+`Lighting.Technology` is `RobloxScriptSecurity` (game scripts can neither read nor write it), so the lighting technology is a property of the place, not of a scene. Scenes only change `GlobalShadows` and `ClockTime`.
 
 ### Metrics
 
@@ -100,10 +100,10 @@ The client prints one line per event, `STYX ` followed by JSON (`HttpService:JSO
 
 | `event` | Fields |
 |---|---|
-| `hello` | `mode`, `scenes`, `from_launch_data`, `client_version`, `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `technology`, `signal_behavior`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
+| `hello` | `mode`, `scenes`, `from_launch_data`, `client_version` (`version()`), `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
 | `run_start` | Same as `hello`, when the scenes start |
 | `scene_build`, `scene_start` | `scene`, `variant`; `scene_start` adds `build_ms` |
-| `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `technology`, `info`, `stats` |
+| `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `info`, `stats` |
 | `luau_result` | `group`, `name`, `ops_per_s`, `ops`, `seconds` |
 | `fps_series` | `fps`: frames in each whole second since the first `RenderStepped` the script saw (the cold-start ramp) |
 | `summary` | `scene_fps` (per scene), `score` |
@@ -141,6 +141,8 @@ just player run --window --cache .cache --cookie-file .secrets/roblosecurity --p
 - [ ] Game Settings → Places/Basic Info: **max players 1**
 - [ ] Workspace → **StreamingEnabled off**
 - [ ] Game Settings → Security: **Allow HTTP Requests off**
+- [ ] Game Settings → Security: **Allow Mesh / Image APIs on** (otherwise `geometry` falls back to SpecialMesh spheres; `info.mesh_kind` says which ran)
+- [ ] Workspace: only `Lobby` and `SpawnLocation` (delete a template `Baseplate`: it sits where the scenes build)
 - [ ] Lighting: **default** properties (Future is set at runtime only in `town` and `effects`)
 - [ ] Avatar settings left at defaults (the character is hidden during runs)
 - [ ] Bump `SUITE_VERSION` in `bench/src/shared/Config.luau` whenever a scene changes in a way that makes results incomparable

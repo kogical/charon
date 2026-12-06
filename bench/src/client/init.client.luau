@@ -1,16 +1,14 @@
 --!strict
 -- Styx client: reads the launch config, shows the menu or auto-runs, plays each scene's camera
 -- path (warm-up, then a measured window), and reports every result as a `STYX {json}` line.
-const GuiService = game:GetService("GuiService")
 const Lighting = game:GetService("Lighting")
 const Players = game:GetService("Players")
 const RunService = game:GetService("RunService")
 const StarterGui = game:GetService("StarterGui")
-const UserInputService = game:GetService("UserInputService")
-const Workspace = game:GetService("Workspace")
 
 const CameraPath = require("@self/CameraPath")
 const Character = require("@self/Character")
+const ClientInfo = require("@self/ClientInfo")
 const Config = require("@game/ReplicatedStorage/Shared/Config")
 const Effects = require("@self/Scenes/Effects")
 const EngineStats = require("@self/EngineStats")
@@ -48,53 +46,13 @@ const function geomean(values: { number }): number
 	return math.exp(logSum / #values)
 end
 
-const function qualityLevel(): string
-	const ok, value = pcall(function(): string
-		return UserSettings():GetService("UserGameSettings").SavedQualityLevel.Name
-	end)
-	return if ok then value else "unknown"
-end
-
-const function technology(): string
-	const ok, value = pcall(function(): string
-		return Lighting.Technology.Name
-	end)
-	return if ok then value else "unknown"
-end
-
-const function signalBehavior(): string
-	const ok, value = pcall(function(): string
-		-- Type boundary: SignalBehavior is missing from the type definitions.
-		return ((Workspace :: any).SignalBehavior :: EnumItem).Name
-	end)
-	return if ok then value else "unknown"
-end
-
-const function clientVersion(): string
-	const ok, value = pcall(function(): string
-		return RunService:GetRobloxVersion()
-	end)
-	return if ok then value else "unknown"
-end
-
 const function clientInfo(launch: Config.Launch): { [string]: unknown }
-	const viewport = Workspace.CurrentCamera.ViewportSize
-	return {
-		mode = launch.mode,
-		scenes = launch.scenes,
-		from_launch_data = launch.fromLaunchData,
-		client_version = clientVersion(),
-		place_id = game.PlaceId,
-		place_version = game.PlaceVersion,
-		quality = qualityLevel(),
-		resolution = { math.floor(viewport.X), math.floor(viewport.Y) },
-		technology = technology(),
-		signal_behavior = signalBehavior(),
-		touch = UserInputService.TouchEnabled,
-		keyboard = UserInputService.KeyboardEnabled,
-		ten_foot = GuiService:IsTenFootInterface(),
-		since_first_frame_s = round(FrameRecorder.sinceFirstFrame()),
-	}
+	const info = ClientInfo.collect()
+	info.mode = launch.mode
+	info.scenes = launch.scenes
+	info.from_launch_data = launch.fromLaunchData
+	info.since_first_frame_s = round(FrameRecorder.sinceFirstFrame())
+	return info
 end
 
 const function setCoreGui(enabled: boolean)
@@ -104,22 +62,16 @@ const function setCoreGui(enabled: boolean)
 	end)
 end
 
-type LightingState = { technology: Enum.Technology?, clockTime: number, globalShadows: boolean }
+type LightingState = { clockTime: number, globalShadows: boolean }
 
+-- Lighting.Technology is fixed by the place (game scripts can't read or write it); scenes only
+-- change shadows and time of day.
 const function applyLighting(built: Types.Built): LightingState
 	const saved: LightingState = {
-		technology = (pcall(function()
-			return Lighting.Technology
-		end)) and Lighting.Technology or nil,
 		clockTime = Lighting.ClockTime,
 		globalShadows = Lighting.GlobalShadows,
 	}
 	if built.shadows then
-		-- Technology may not be writable at runtime on every client; the result records what
-		-- was actually in effect.
-		pcall(function()
-			Lighting.Technology = Enum.Technology.Future
-		end)
 		Lighting.GlobalShadows = true
 	end
 	if built.clockTime then
@@ -129,12 +81,6 @@ const function applyLighting(built: Types.Built): LightingState
 end
 
 const function restoreLighting(saved: LightingState)
-	if saved.technology then
-		const tech = saved.technology
-		pcall(function()
-			Lighting.Technology = tech
-		end)
-	end
 	Lighting.ClockTime = saved.clockTime
 	Lighting.GlobalShadows = saved.globalShadows
 end
@@ -176,7 +122,6 @@ const function runVariantAsync(
 	task.wait(duration - (os.clock() - start))
 	const frames = FrameRecorder.stop()
 	const stats = EngineStats.sample()
-	const tech = technology()
 	stopCamera()
 	if animation then
 		animation:Disconnect()
@@ -194,7 +139,6 @@ const function runVariantAsync(
 		frames = frames.frames,
 		seconds = round(frames.seconds, 3),
 		build_ms = round(buildMs, 0),
-		technology = tech,
 		info = built.info,
 		stats = stats,
 	}
@@ -340,6 +284,7 @@ Report.setContext({
 	run = launch.run,
 	client = launch.client,
 })
+ClientInfo.waitForViewportAsync(5)
 Report.emit("hello", clientInfo(launch))
 Ui.setStatus("")
 
