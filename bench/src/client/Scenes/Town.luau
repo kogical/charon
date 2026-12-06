@@ -5,7 +5,7 @@
 const Workspace = game:GetService("Workspace")
 
 const Build = require("../Build")
-const Config = require("@game/ReplicatedStorage/Shared/Config")
+const Meshes = require("../Meshes")
 const Types = require("./Types")
 
 const BLOCKS = 8
@@ -18,7 +18,36 @@ const NPC_COUNT = 96
 const CAR_COUNT = 48
 const CAR_SPEED = { 20, 45 }
 const WINDOW_MATERIALS = { Enum.Material.Glass, Enum.Material.SmoothPlastic }
-const WALL_MATERIALS = { Enum.Material.Concrete, Enum.Material.Brick, Enum.Material.Plaster }
+-- Materials batch separately, so a varied palette costs draw calls the way a real map does.
+const WALL_MATERIALS = {
+	Enum.Material.Concrete,
+	Enum.Material.Brick,
+	Enum.Material.Plaster,
+	Enum.Material.Marble,
+	Enum.Material.Granite,
+	Enum.Material.WoodPlanks,
+	Enum.Material.Sandstone,
+	Enum.Material.Limestone,
+	Enum.Material.Cobblestone,
+	Enum.Material.Pavement,
+}
+const PROP_MATERIALS = {
+	Enum.Material.Slate,
+	Enum.Material.Basalt,
+	Enum.Material.Metal,
+	Enum.Material.CorrodedMetal,
+	Enum.Material.Wood,
+	Enum.Material.SmoothPlastic,
+}
+-- Unique-mesh props (planters, bollards, sculptures) on each block's kerb: every one is a
+-- distinct mesh, so each needs its own draw call like the imported meshes of a real map.
+const PROP_OFFSETS = {
+	Vector3.new(31, 0, -15),
+	Vector3.new(-31, 0, 15),
+	Vector3.new(15, 0, 31),
+	Vector3.new(-15, 0, -31),
+}
+const PROP_LABEL_EVERY = 8
 
 type Car = {
 	parts: { BasePart },
@@ -125,6 +154,7 @@ const function streetLight(rng: Random, at: Vector3, spot: boolean, parent: Inst
 		light.Range = 24
 	end
 	light.Parent = head
+	Build.label(head, if spot then "shadowed spot light" else "shadowed point light", 2, 70)
 end
 
 const function tree(rng: Random, at: Vector3, parent: Instance)
@@ -220,6 +250,7 @@ const function npc(rng: Random, at: Vector3, parent: Instance): Humanoid
 	humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 	humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
 	humanoid.Parent = model
+	Build.label(root, "humanoid", 3.5, 90)
 	model.Parent = parent
 	return humanoid
 end
@@ -306,6 +337,7 @@ const function car(rng: Random, parent: Instance): Car
 		parts[i] = p
 		offsets[i] = CFrame.new(s.offset) * rot
 	end
+	Build.label(parts[1], "moving object", 4, 120)
 	const axis: "x" | "z" = if rng:NextNumber() < 0.5 then "x" else "z"
 	const dir = if rng:NextNumber() < 0.5 then 1 else -1
 	-- Drive on the right-hand lane of a random street.
@@ -333,6 +365,23 @@ const function carCFrame(c: Car, t: number): CFrame
 		* CFrame.Angles(0, if c.dir > 0 then -math.pi / 2 else math.pi / 2, 0)
 end
 
+const function prop(rng: Random, p: MeshPart, at: Vector3, index: number, parent: Instance)
+	const h = rng:NextNumber(2, 4.5)
+	const w = rng:NextNumber(1.6, 3)
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.Size = Vector3.new(w, h, w)
+	p.CFrame = CFrame.new(at + Vector3.new(0, h / 2, 0)) * CFrame.Angles(0, rng:NextNumber(0, 6), 0)
+	p.Color = Build.color(rng, 0.3, 0.9)
+	p.Material = PROP_MATERIALS[rng:NextInteger(1, #PROP_MATERIALS)]
+	p.Parent = parent
+	if index % PROP_LABEL_EVERY == 1 then
+		Build.label(p, "unique mesh", 3, 70)
+	end
+end
+
 const function sidewalkRing(center: Vector3): { Vector3 }
 	const r = BLOCK / 2 - 2.5
 	return {
@@ -356,22 +405,26 @@ const function walk(rng: Random, humanoid: Humanoid, ring: { Vector3 }, start: n
 	humanoid:MoveTo(ring[index])
 end
 
+-- High keys stay above the tallest building (14 floors + antenna, ~155 studs) and the camera
+-- only drops to street level outside the city, so it never cuts through a block. The street run
+-- follows the centre street (z = 0).
 const function keys(): { { pos: Vector3, look: Vector3 } }
 	const e = EXTENT
 	return {
 		{ pos = Vector3.new(-e - 150, 220, -e - 150), look = Vector3.zero },
-		{ pos = Vector3.new(-e * 0.5, 120, -e * 0.6), look = Vector3.new(0, 20, 0) },
-		{ pos = Vector3.new(-e * 0.8, 8, 0), look = Vector3.new(-e * 0.4, 8, 0) },
-		{ pos = Vector3.new(-e * 0.2, 8, 4), look = Vector3.new(e * 0.2, 10, 0) },
-		{ pos = Vector3.new(e * 0.4, 10, 0), look = Vector3.new(e * 0.8, 20, -40) },
-		{ pos = Vector3.new(e * 0.8, 90, e * 0.3), look = Vector3.zero },
-		{ pos = Vector3.new(e * 0.2, 160, e * 1.1), look = Vector3.zero },
-		{ pos = Vector3.new(-e * 0.9, 140, e * 0.6), look = Vector3.zero },
+		{ pos = Vector3.new(-e - 60, 170, 0), look = Vector3.new(0, 20, 0) },
+		{ pos = Vector3.new(-e - 20, 12, 0), look = Vector3.new(0, 8, 0) },
+		{ pos = Vector3.new(-e * 0.4, 8, 0), look = Vector3.new(0, 8, 0) },
+		{ pos = Vector3.new(e * 0.3, 8, 0), look = Vector3.new(e, 10, 0) },
+		{ pos = Vector3.new(e + 30, 30, 0), look = Vector3.new(e + 100, 40, 0) },
+		{ pos = Vector3.new(e + 120, 180, e * 0.5), look = Vector3.zero },
+		{ pos = Vector3.new(0, 200, e + 150), look = Vector3.zero },
+		{ pos = Vector3.new(-e - 100, 190, e * 0.6), look = Vector3.zero },
 	}
 end
 
-const function buildAsync(_variant: string): Types.Built
-	const rng = Random.new(Config.SEED + 1)
+const function buildAsync(_variant: string, run: Types.Run): Types.Built
+	const rng = Random.new(run.seed + 1)
 	const pace = Build.pacer(400)
 	const root = Instance.new("Folder")
 	root.Name = "StyxTown"
@@ -385,6 +438,11 @@ const function buildAsync(_variant: string): Types.Built
 	)
 	local parts = 1
 	local lights = 0
+	local props = 0
+	-- Own generators, so the layout is the same whether or not EditableMesh is available.
+	const propMeshes =
+		Meshes.uniqueAsync(Random.new(run.seed + 21), BLOCKS * BLOCKS * #PROP_OFFSETS)
+	const propRng = Random.new(run.seed + 22)
 	const rings: { { Vector3 } } = {}
 	for bx = 1, BLOCKS do
 		for bz = 1, BLOCKS do
@@ -415,6 +473,13 @@ const function buildAsync(_variant: string): Types.Built
 				parts += 2
 			end
 			table.insert(rings, sidewalkRing(center))
+			for _, offset in PROP_OFFSETS do
+				const mesh = propMeshes[props + 1]
+				if mesh then
+					props += 1
+					prop(propRng, mesh, center + offset, props, root)
+				end
+			end
 		end
 	end
 	-- One light per street segment, at the segment midpoint on the kerb; every third is a spot.
@@ -473,6 +538,7 @@ const function buildAsync(_variant: string): Types.Built
 		end,
 		info = {
 			parts = parts,
+			unique_meshes = props,
 			lights = lights,
 			npcs = NPC_COUNT,
 			cars = CAR_COUNT,

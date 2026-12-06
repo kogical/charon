@@ -3,7 +3,7 @@
 -- server (which reads Player:GetJoinData) and the client (which runs the scenes).
 const HttpService = game:GetService("HttpService")
 
-export type SceneId = "town" | "geometry" | "effects" | "luau"
+export type SceneId = "town" | "geometry" | "effects" | "physics" | "luau"
 export type Mode = "auto" | "manual"
 
 export type Launch = {
@@ -11,20 +11,28 @@ export type Launch = {
 	read run: string,
 	read client: string,
 	read scenes: { SceneId },
+	-- Run parameters; launchData or the menu can override the defaults below.
+	read seed: number,
+	read warmupS: number,
+	read measureS: number,
 	-- False when the place was joined without launchData (auto-run after a countdown).
 	read fromLaunchData: boolean,
 }
 
-const ALL_SCENES: { SceneId } = { "town", "geometry", "effects", "luau" }
+const ALL_SCENES: { SceneId } = { "town", "geometry", "effects", "physics", "luau" }
 
 const Config = {
 	SUITE = "styx",
 	-- Bump when a scene changes in a way that makes results incomparable with older runs.
 	SUITE_VERSION = 1,
+	-- Defaults; results from other values are flagged as non-standard (`standard = false`).
 	SEED = 20261206,
 	WARMUP_S = 5,
 	MEASURE_S = 30,
-	COUNTDOWN_S = 10,
+	-- Accepted ranges for overrides; values outside are clamped.
+	WARMUP_RANGE = { min = 0, max = 120 },
+	MEASURE_RANGE = { min = 1, max = 600 },
+	COUNTDOWN_S = 15,
 	-- Player attribute the server sets to the raw launchData string ("" when absent).
 	LAUNCH_ATTRIBUTE = "StyxLaunch",
 	ALL_SCENES = ALL_SCENES,
@@ -48,7 +56,49 @@ const function defaults(fromLaunchData: boolean): Launch
 		run = "",
 		client = "",
 		scenes = table.clone(ALL_SCENES),
+		seed = Config.SEED,
+		warmupS = Config.WARMUP_S,
+		measureS = Config.MEASURE_S,
 		fromLaunchData = fromLaunchData,
+	}
+end
+
+-- A seed: any integer that fits a double exactly. Returns nil for anything else.
+function Config.toSeed(value: unknown): number?
+	const n = if typeof(value) == "string" then tonumber(value) else value
+	if typeof(n) ~= "number" or n ~= n or math.abs(n) > 2 ^ 53 then
+		return nil
+	end
+	return math.floor(n)
+end
+
+-- Seconds clamped to `range`, or nil when `value` is not a number.
+function Config.toSeconds(value: unknown, range: { min: number, max: number }): number?
+	const n = if typeof(value) == "string" then tonumber(value) else value
+	if typeof(n) ~= "number" or n ~= n then
+		return nil
+	end
+	return math.clamp(n, range.min, range.max)
+end
+
+-- Whether a run used the default seed and timings, so its results compare with other runs.
+function Config.isStandard(launch: Launch): boolean
+	return launch.seed == Config.SEED
+		and launch.warmupS == Config.WARMUP_S
+		and launch.measureS == Config.MEASURE_S
+end
+
+-- A copy of `launch` with new run parameters (from the menu).
+function Config.withParams(launch: Launch, seed: number, warmupS: number, measureS: number): Launch
+	return {
+		mode = launch.mode,
+		run = launch.run,
+		client = launch.client,
+		scenes = launch.scenes,
+		seed = seed,
+		warmupS = warmupS,
+		measureS = measureS,
+		fromLaunchData = launch.fromLaunchData,
 	}
 end
 
@@ -81,6 +131,9 @@ function Config.parseLaunch(raw: string): Launch
 		run = if typeof(data.run) == "string" then data.run else "",
 		client = if typeof(data.client) == "string" then data.client else "",
 		scenes = if #scenes > 0 then scenes else table.clone(ALL_SCENES),
+		seed = Config.toSeed(data.seed) or Config.SEED,
+		warmupS = Config.toSeconds(data.warmup_s, Config.WARMUP_RANGE) or Config.WARMUP_S,
+		measureS = Config.toSeconds(data.measure_s, Config.MEASURE_RANGE) or Config.MEASURE_S,
 		fromLaunchData = true,
 	}
 end

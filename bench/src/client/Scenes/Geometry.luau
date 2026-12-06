@@ -1,21 +1,27 @@
 --!strict
 -- "geometry": raw part throughput at 10k / 50k / 200k anchored parts (plain and material-
--- textured), with MeshParts, CSG unions, a stack of transparent panes for overdraw, and terrain.
-const AssetService = game:GetService("AssetService")
+-- textured), with MeshParts cloned from 100 / 250 / 500 unique meshes, CSG unions, a stack of
+-- transparent panes for overdraw, and terrain.
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const Workspace = game:GetService("Workspace")
 
 const Build = require("../Build")
-const Config = require("@game/ReplicatedStorage/Shared/Config")
+const Meshes = require("../Meshes")
 const Types = require("./Types")
 
 const TIERS: { [string]: number } = { ["10k"] = 10_000, ["50k"] = 50_000, ["200k"] = 200_000 }
 const PARTS_PER_COLUMN = 10
 const SPACING = 8
-const MESH_SHARE = 0.02
+const MESH_SHARE = 0.03
+-- Distinct meshes the MeshParts are cloned from. Clones of one mesh batch together, so this,
+-- not the MeshPart count, is what adds draw calls (see Meshes.luau).
+-- Sized for roughly 300 / 1000 / 3000 scene draw calls, about what busy real games reach.
+const UNIQUE_MESHES: { [string]: number } = { ["10k"] = 200, ["50k"] = 700, ["200k"] = 2300 }
 const UNION_SHARE = 0.02
 const TEXTURED_SHARE = 0.3
 const OVERDRAW_PANES = 48
+-- Caption one in this many meshes and unions (all of them would be thousands of billboards).
+const LABEL_EVERY = 40
 const TERRAIN_CELL = 16
 const MATERIALS = {
 	Enum.Material.Brick,
@@ -29,45 +35,6 @@ const MATERIALS = {
 	Enum.Material.Slate,
 	Enum.Material.Pebble,
 }
-
--- An octahedron-ish rock as an EditableMesh: procedural, so no mesh asset is needed.
-const function rockMeshPart(rng: Random): MeshPart?
-	const ok, result = pcall(function(): MeshPart
-		const mesh = AssetService:CreateEditableMesh()
-		const ring = 8
-		const top = mesh:AddVertex(Vector3.new(0, 1, 0))
-		const bottom = mesh:AddVertex(Vector3.new(0, -1, 0))
-		const verts: { number } = {}
-		for i = 1, ring do
-			const a = (i - 1) / ring * math.pi * 2
-			const r = rng:NextNumber(0.7, 1)
-			verts[i] = mesh:AddVertex(
-				Vector3.new(math.cos(a) * r, rng:NextNumber(-0.3, 0.3), math.sin(a) * r)
-			)
-		end
-		for i = 1, ring do
-			const a = verts[i]
-			const b = verts[i % ring + 1]
-			mesh:AddTriangle(top, b, a)
-			mesh:AddTriangle(bottom, a, b)
-		end
-		return AssetService:CreateMeshPartAsync(Content.fromObject(mesh))
-	end)
-	if ok then
-		return result
-	end
-	warn(`[Styx] EditableMesh unavailable ({result}); using SpecialMesh spheres`)
-	return nil
-end
-
--- Fallback "mesh" when EditableMesh is unavailable on this client.
-const function sphereMeshPart(): Part
-	const p = Instance.new("Part")
-	const m = Instance.new("SpecialMesh")
-	m.MeshType = Enum.MeshType.Sphere
-	m.Parent = p
-	return p
-end
 
 const function terrainAsync(half: number, rng: Random): boolean
 	const terrain = Workspace.Terrain
@@ -109,9 +76,9 @@ const function keys(half: number): { { pos: Vector3, look: Vector3 } }
 	}
 end
 
-const function buildAsync(variant: string): Types.Built
+const function buildAsync(variant: string, run: Types.Run): Types.Built
 	const count = TIERS[variant] or TIERS["10k"]
-	const rng = Random.new(Config.SEED + 2)
+	const rng = Random.new(run.seed + 2)
 	const pace = Build.pacer(2000)
 	const root = Instance.new("Folder")
 	root.Name = "StyxGeometry"
@@ -125,18 +92,14 @@ const function buildAsync(variant: string): Types.Built
 			end
 		end
 	end
-	const meshTemplates: { BasePart } = {}
-	local meshKind = "editable_mesh"
-	for _ = 1, 4 do
-		const m = rockMeshPart(rng)
-		if not m then
-			meshKind = "special_mesh"
-			break
-		end
-		table.insert(meshTemplates, m)
-	end
+	-- Own generator, so the layout is the same whether or not EditableMesh is available.
+	const meshTemplates: { BasePart } = Meshes.uniqueAsync(
+		Random.new(run.seed + 20),
+		UNIQUE_MESHES[variant] or UNIQUE_MESHES["10k"]
+	) :: { any }
+	const meshKind = if #meshTemplates > 0 then "editable_mesh" else "special_mesh"
 	if #meshTemplates == 0 then
-		table.insert(meshTemplates, sphereMeshPart())
+		table.insert(meshTemplates, Meshes.sphere())
 	end
 
 	const columns = math.ceil(count / PARTS_PER_COLUMN)
@@ -163,11 +126,23 @@ const function buildAsync(variant: string): Types.Built
 			const roll = rng:NextNumber()
 			local p: BasePart
 			if roll < MESH_SHARE then
-				p = meshTemplates[rng:NextInteger(1, #meshTemplates)]:Clone()
+				-- Round-robin, so every unique mesh is on screen somewhere.
+				p = meshTemplates[meshes % #meshTemplates + 1]:Clone()
 				meshes += 1
+				if meshes % LABEL_EVERY == 1 then
+					Build.label(
+						p,
+						if meshKind == "editable_mesh" then "mesh (EditableMesh)" else "mesh",
+						3,
+						80
+					)
+				end
 			elseif roll < MESH_SHARE + UNION_SHARE and #unions > 0 then
 				p = unions[rng:NextInteger(1, #unions)]:Clone()
 				unionCount += 1
+				if unionCount % LABEL_EVERY == 1 then
+					Build.label(p, "union (CSG)", 3, 80)
+				end
 			else
 				p = Instance.new("Part")
 				if rng:NextNumber() < TEXTURED_SHARE then
@@ -193,16 +168,26 @@ const function buildAsync(variant: string): Types.Built
 	-- straight through. Looking through the stack shades each pixel up to 48 times, which
 	-- measures fill rate and transparency sorting rather than part count.
 	for i = 1, OVERDRAW_PANES do
-		Build.part({
+		const pane = Build.part({
 			size = Vector3.new(0.2, 60, 60),
 			cframe = CFrame.new(-24 + i, 70, 0),
 			color = Color3.fromHSV(i / OVERDRAW_PANES, 0.6, 1),
 			transparency = 0.6,
 			parent = root,
 		})
+		if i == 1 then
+			Build.label(pane, `overdraw: {OVERDRAW_PANES} transparent panes`, 34, 300)
+		end
 	end
 	root.Parent = Workspace
 	const terrainOk = terrainAsync(half + 64, rng)
+	const terrainMark = Build.part({
+		size = Vector3.one,
+		cframe = CFrame.new(-half - 40, 30, -half - 40),
+		transparency = 1,
+		parent = root,
+	})
+	Build.label(terrainMark, "terrain", 4, 400)
 	for _, m in meshTemplates do
 		m:Destroy()
 	end

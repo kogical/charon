@@ -1,6 +1,6 @@
 --!strict
--- Menu, status line and results panel. Kept small and static so the UI itself costs next to
--- nothing while scenes are measured (the status line only changes between scenes).
+-- Menu, status line, live stats overlay and results panel. Kept small so the UI itself costs
+-- next to nothing while scenes are measured (the overlay is one label redrawn twice a second).
 const GuiService = game:GetService("GuiService")
 const Players = game:GetService("Players")
 
@@ -14,6 +14,7 @@ const TOKENS = {
 	accent = Color3.fromRGB(92, 160, 255),
 	font = Font.fromEnum(Enum.Font.BuilderSans),
 	fontBold = Font.fromEnum(Enum.Font.BuilderSansBold),
+	fontMono = Font.fromEnum(Enum.Font.RobotoMono),
 	sizeTitle = 28,
 	sizeBody = 18,
 	sizeSmall = 14,
@@ -25,6 +26,7 @@ const Ui = {}
 
 local root: ScreenGui? = nil
 local statusLabel: TextLabel? = nil
+local hudLabel: TextLabel? = nil
 
 const function panelTransparency(): number
 	-- PreferredTransparency 0 asks for opaque panels.
@@ -137,6 +139,14 @@ function Ui.mount()
 	stroke.Transparency = 0.5
 	stroke.Parent = status
 	statusLabel = status
+	const hud = label(gui, "", TOKENS.sizeSmall)
+	hud.Name = "Hud"
+	hud.Position = UDim2.fromOffset(16, 40)
+	hud.FontFace = TOKENS.fontMono
+	hud.TextColor3 = TOKENS.text
+	const hudStroke = stroke:Clone()
+	hudStroke.Parent = hud
+	hudLabel = hud
 	gui.Parent = Players.LocalPlayer:WaitForChild("PlayerGui")
 end
 
@@ -146,28 +156,89 @@ function Ui.setStatus(text: string)
 	end
 end
 
+-- Live stats overlay under the status line ("" hides it).
+function Ui.setHud(text: string)
+	if hudLabel then
+		hudLabel.Text = text
+	end
+end
+
 export type MenuHandle = { setCountdown: (seconds: number?) -> (), close: () -> () }
 
--- Start/Roam menu. `countdown` text is shown under the buttons while it is set.
-function Ui.showMenu(onStart: () -> (), onRoam: () -> ()): MenuHandle
+-- Run parameters as typed in the menu; the caller validates them.
+export type MenuFields = { seed: string, warmup: string, measure: string }
+
+export type MenuOptions = {
+	initial: MenuFields,
+	onStart: (fields: MenuFields) -> (),
+	onRoam: () -> (),
+	-- Called when a field gains focus (the caller stops the auto-start countdown).
+	onEdit: () -> (),
+}
+
+const function field(parent: Instance, order: number, caption: string, value: string): TextBox
+	const line = row(parent)
+	line.LayoutOrder = order
+	const name = label(line, caption, TOKENS.sizeBody)
+	name.TextColor3 = TOKENS.muted
+	name.AutomaticSize = Enum.AutomaticSize.Y
+	name.Size = UDim2.fromOffset(150, 0)
+	const box = Instance.new("TextBox")
+	box.Size = UDim2.fromOffset(180, 32)
+	box.BackgroundColor3 = TOKENS.ink
+	box.BackgroundTransparency = 0.2
+	box.FontFace = TOKENS.fontMono
+	box.TextSize = TOKENS.sizeBody
+	box.TextColor3 = TOKENS.text
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.ClearTextOnFocus = false
+	box.Text = value
+	const corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = box
+	const pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 10)
+	pad.Parent = box
+	box.Parent = line
+	return box
+end
+
+-- Start/Roam menu with the run parameters. Countdown text shows under the buttons while set.
+function Ui.showMenu(options: MenuOptions): MenuHandle
 	const f = panel("Menu")
 	label(f, "Styx", TOKENS.sizeTitle, true).LayoutOrder = 1
-	const hint = label(f, "Benchmark: flyover scenes and Luau microbenchmarks.", TOKENS.sizeSmall)
+	const hint =
+		label(f, "Benchmark: flyover scenes, physics and Luau microbenchmarks.", TOKENS.sizeSmall)
 	hint.TextColor3 = TOKENS.muted
 	hint.LayoutOrder = 2
+	const seed = field(f, 3, "Seed", options.initial.seed)
+	const warmup = field(f, 4, "Warm-up (s)", options.initial.warmup)
+	const measure = field(f, 5, "Measure (s)", options.initial.measure)
+	for _, box in { seed, warmup, measure } do
+		box.Focused:Connect(function()
+			options.onEdit()
+		end)
+	end
+	const note =
+		label(f, "Other values than the defaults mark results as non-standard.", TOKENS.sizeSmall)
+	note.TextColor3 = TOKENS.muted
+	note.LayoutOrder = 6
 	const buttons = row(f)
-	buttons.LayoutOrder = 3
-	button(buttons, "Start", onStart)
-	button(buttons, "Roam", onRoam)
+	buttons.LayoutOrder = 7
+	button(buttons, "Start", function()
+		options.onStart({ seed = seed.Text, warmup = warmup.Text, measure = measure.Text })
+	end)
+	button(buttons, "Roam", options.onRoam)
 	const countdownLabel = label(f, "", TOKENS.sizeSmall)
 	countdownLabel.TextColor3 = TOKENS.muted
-	countdownLabel.LayoutOrder = 4
+	countdownLabel.LayoutOrder = 8
 	countdownLabel.Visible = false
 	return {
 		setCountdown = function(seconds: number?)
 			countdownLabel.Visible = seconds ~= nil
 			if seconds then
-				countdownLabel.Text = `Starting automatically in {seconds} s. Roam cancels.`
+				countdownLabel.Text =
+					`Starting automatically in {seconds} s. Editing a field or Roam cancels.`
 			end
 		end,
 		close = function()

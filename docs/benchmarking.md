@@ -63,22 +63,29 @@ With `--tracy`, spans on target `charon::prof` cover `main_loop_iteration`, `eve
 
 ## The Styx place (`bench/`)
 
-A Rojo project (`bench/default.project.json`, sources in `bench/src/{server,client,shared}`). Everything in it is built by code from a fixed seed: no meshes, images or other uploaded assets, so anyone can read exactly what each scene renders. Looks don't matter; load does.
+A Rojo project (`bench/default.project.json`, sources in `bench/src/{server,client,shared}`). Everything in it is built by code from a seed (fixed by default): no meshes, images or other uploaded assets, so anyone can read exactly what each scene renders. Looks don't matter; load does. Short floating captions (BillboardGuis with a draw distance) name what each thing is: humanoid, moving object, shadowed point/spot light, particles, unique mesh, union, terrain, the overdraw stack and the physics pit, so a viewer can see what is being exercised. They are part of every client's scene.
+
+While a scene runs, a live overlay under the status line shows what the engine reports right now, twice a second: FPS, draw calls (scene, shadow, UI), triangles, instances, memory, physics step time and moving parts, plus a hint that Ctrl+Shift+F2 opens the engine's own stats. It is one TextLabel, so it costs next to nothing.
+
+### Draw calls and batching
+
+Roblox batches parts that share a mesh and material into few draw calls (instancing and static clustering): before the scenes accounted for this, `town`'s 10.5k parts took 21 draw calls, far below a real map full of distinct imported meshes. So the scenes include **unique meshes**: one growable `EditableMesh` lathe is copied with `CreateEditableMeshAsync(…, {FixedSize = true})`, each copy is reshaped by seeded noise, and `CreateMeshPartAsync` runs for all copies in parallel (it yields about a frame each). Fixed-size copies matter: the device's editable memory budget fits only about 8 growable meshes on a Studio client, but hundreds of fixed-size ones. With 256 unique props, `town` measured 159 draw calls in Studio. Each distinct material is also its own batch, so the scenes use a varied material palette. If `EditableMesh` is unavailable, scenes place fewer unique meshes (`info.unique_meshes` reports how many) and their layout is otherwise unchanged.
 
 ### Scenes
 
-Each render scene builds its content on the client (nothing is replicated), then plays a time-based scripted camera path (`CameraType.Scriptable`, Catmull-Rom through key points, parameterised by wall time so every client sees the same view at the same second): 5 s warm-up (not counted) + 30 s measured. The character is anchored and hidden, and core UI (chat, player list) is turned off while measuring.
+Each render scene builds its content on the client (nothing is replicated), then plays a time-based scripted camera path (`CameraType.Scriptable`, Catmull-Rom through key points, parameterised by wall time so every client sees the same view at the same second): 5 s warm-up (not counted) + 30 s measured by default (see launchData for overrides). The character is anchored and hidden, and core UI (chat, player list) is turned off while measuring.
 
 | Scene | Content |
 |---|---|
-| `town` | 8×8 city blocks: ~260 buildings with window strips, ~9k parts, 144 shadow-casting street lights (a third are SpotLights), trees, 96 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 48 cars driven with `BulkMoveTo`. `ClockTime` 16. Meant to load a client like a busy roleplay server (Brookhaven runs at ~70 FPS in charon) |
-| `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 2 % `EditableMesh` MeshParts (falling back to SpecialMesh spheres where `EditableMesh` is unavailable; `info.mesh_kind` says which), 2 % clones of server-built CSG unions, an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
+| `town` | 8×8 city blocks: ~260 buildings with window strips in ten wall materials, ~9k parts, 256 unique-mesh props on the kerbs, 144 shadow-casting street lights (a third are SpotLights), trees, 96 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 48 cars driven with `BulkMoveTo`. `ClockTime` 16. Meant to load a client like a busy roleplay server (Brookhaven runs at ~70 FPS in charon) |
+| `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 3 % MeshParts cloned round-robin from 200 / 700 / 2300 unique meshes, sized for roughly 300 / 1000 / 3000 scene draw calls, about what busy real games reach (clones of one mesh batch, so the unique count is what adds draw calls; SpecialMesh spheres where `EditableMesh` is unavailable, and `info.mesh_kind` says which), 2 % clones of server-built CSG unions, an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
 | `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). night (`ClockTime` 0) |
+| `physics` | Two variants: 1k and 2k unanchored parts (blocks, balls, cylinders in three materials) dropped into a walled pit and thrown around by impulses: 10 kick events per second, each kicking 4 % of the parts with a random velocity change and spin. The whole kick schedule (time, part, impulse) is computed from the seed into a buffer before the scene starts, so nothing random happens while measuring and every run applies the same impulses in the same order. Kicks are applied by elapsed time, not by frame (each frame applies every kick due by then), so a slow client applies the same kicks, batched into fewer frames. The input is identical across runs; the simulation itself isn't bit-identical across clients. `ClockTime` 14, shadows on |
 | `luau` | Microbenchmarks. The camera slowly orbits a Luau-logo statue in the lobby, next to a board showing the running benchmark (a few parts and one SurfaceGui updated once per benchmark), so there is something to watch without adding meaningful load. `alloc`: small tables, arrays, closures, string concat/format/builder, buffer read/write. `sched`: coroutine create/resume, yield/resume, wrap, `task.spawn`, `task.defer`, `task.delay(0)`, `task.wait` churn. `bridge`: property get/set, `Instance.new`/`Destroy`, `BindableEvent` fire, CFrame and Vector3 math. `compute`: numeric loop, metatable OOP, recursive calls, `table.sort` |
 
 Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 1 s measured) with a `task.wait()` between batches, and report ops/s. `task.delay(0)` and `task.wait` churn use a fixed 2000 threads per batch because they are frame-bound. Scripts run without `--!native`, so the default script mode is what's measured.
 
-`Lighting.Technology` is `RobloxScriptSecurity` (game scripts can neither read nor write it), so the lighting technology is a property of the place, not of a scene. Scenes only change `GlobalShadows` and `ClockTime`.
+`Lighting.Technology` is `RobloxScriptSecurity` (game scripts can neither read nor write it), so the lighting technology is a property of the place, not of a scene: the place uses Future for every scene. Scenes only change `GlobalShadows` and `ClockTime`.
 
 ### Metrics
 
@@ -100,7 +107,7 @@ The client prints one line per event, `STYX ` followed by JSON (`HttpService:JSO
 
 | `event` | Fields |
 |---|---|
-| `hello` | `mode`, `scenes`, `from_launch_data`, `client_version` (`version()`), `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
+| `hello` | `mode`, `scenes`, `seed`, `warmup_s`, `measure_s`, `standard` (default seed and timings), `from_launch_data`, `client_version` (`version()`), `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
 | `run_start` | Same as `hello`, when the scenes start |
 | `scene_build`, `scene_start` | `scene`, `variant`; `scene_start` adds `build_ms` |
 | `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `info`, `stats` |
@@ -116,7 +123,7 @@ An on-screen results panel shows the same numbers at the end.
 The server reads `Player:GetJoinData().LaunchData` and hands the raw string to the client in the `StyxLaunch` player attribute. It's JSON:
 
 ```json
-{"mode": "auto", "run": "20261206-1", "client": "charon", "scenes": ["town", "geometry", "effects", "luau"]}
+{"mode": "auto", "run": "20261206-1", "client": "charon", "scenes": ["town", "geometry", "effects", "physics", "luau"], "seed": 20261206, "warmup_s": 5, "measure_s": 30}
 ```
 
 | Field | Meaning |
@@ -124,8 +131,12 @@ The server reads `Player:GetJoinData().LaunchData` and hands the raw string to t
 | `mode` | `auto`: run the scenes straight away. `manual`: show the Start/Roam menu |
 | `run`, `client` | Labels copied into every event |
 | `scenes` | Which scenes to run, in order (default: all) |
+| `seed` | Seed every scene's generators derive from (default 20261206) |
+| `warmup_s`, `measure_s` | Warm-up and measured seconds per render scene (defaults 5 and 30; clamped to 0–120 and 1–600) |
 
-Without launchData the menu shows a 10 s countdown and then runs every scene; Roam cancels it. Roam builds `town` and lets you walk around it with the normal camera; its Menu button tears it down again. Invalid fields fall back to the defaults.
+Results from another seed or other timings are only comparable with each other: events carry `standard: false` and the results panel marks the score non-standard. The microbenchmarks keep their own fixed timings and data.
+
+Without launchData the menu shows a 15 s countdown and then runs every scene. The menu has Seed, Warm-up and Measure fields prefilled with the current values; editing a field or pressing Roam cancels the countdown, and Start uses what was typed (invalid entries keep the previous value). Roam builds `town` and lets you walk around it with the normal camera; its Menu button tears it down again. Invalid fields fall back to the defaults.
 
 With charon:
 
@@ -136,14 +147,14 @@ just player run --window --cache .cache --cookie-file .secrets/roblosecurity --p
 
 ### Building and publishing
 
-`just bench-place` builds `.cache/styx/styx.rbxl`. Open it in Studio and publish it to its own experience. Rojo sets `Workspace.StreamingEnabled = false` and `HttpService.HttpEnabled = false` and leaves `Lighting` at its defaults; check the rest by hand before every publish:
+`just bench-place` builds `.cache/styx/styx.rbxl`. Open it in Studio and publish it to its own experience. Rojo sets `Workspace.StreamingEnabled = false`, `HttpService.HttpEnabled = false` and `Lighting.Technology = Future`; check the rest by hand before every publish:
 
 - [ ] Game Settings → Places/Basic Info: **max players 1**
 - [ ] Workspace → **StreamingEnabled off**
 - [ ] Game Settings → Security: **Allow HTTP Requests off**
 - [ ] Game Settings → Security: **Allow Mesh / Image APIs on** (otherwise `geometry` falls back to SpecialMesh spheres; `info.mesh_kind` says which ran)
 - [ ] Workspace: only `Lobby` and `SpawnLocation` (delete a template `Baseplate`: it sits where the scenes build)
-- [ ] Lighting: **default** properties (Future is set at runtime only in `town` and `effects`)
+- [ ] Lighting: **Technology = Future** (set by the project file), other properties default
 - [ ] Avatar settings left at defaults (the character is hidden during runs)
 - [ ] Bump `SUITE_VERSION` in `bench/src/shared/Config.luau` whenever a scene changes in a way that makes results incomparable
 

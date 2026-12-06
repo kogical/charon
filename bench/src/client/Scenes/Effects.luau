@@ -5,7 +5,6 @@ const Players = game:GetService("Players")
 const Workspace = game:GetService("Workspace")
 
 const Build = require("../Build")
-const Config = require("@game/ReplicatedStorage/Shared/Config")
 const Types = require("./Types")
 
 const ROOM = 360
@@ -52,6 +51,12 @@ const function lights(rng: Random, root: Instance): ({ Mover }, number)
 			light.Face = Enum.NormalId.Bottom
 		end
 		light.Parent = bulb
+		Build.label(
+			bulb,
+			if i <= POINT_LIGHTS then "shadowed point light" else "shadowed spot light",
+			2,
+			60
+		)
 		n += 1
 		if i % 2 == 0 then
 			table.insert(movers, {
@@ -88,6 +93,7 @@ const function emitters(rng: Random, root: Instance)
 		e.Color = ColorSequence.new(Color3.fromHSV(rng:NextNumber(), 0.7, 1))
 		e.LightEmission = 0.6
 		e.Parent = holder
+		Build.label(holder, "particles", 3, 60)
 	end
 end
 
@@ -144,8 +150,8 @@ const function keys(): { { pos: Vector3, look: Vector3 } }
 	return out
 end
 
-const function buildAsync(_variant: string): Types.Built
-	const rng = Random.new(Config.SEED + 3)
+const function buildAsync(_variant: string, run: Types.Run): Types.Built
+	const rng = Random.new(run.seed + 3)
 	const pace = Build.pacer(200)
 	const root = Instance.new("Folder")
 	root.Name = "StyxEffects"

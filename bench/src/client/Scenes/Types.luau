@@ -16,9 +16,13 @@ export type Built = {
 	spawn: CFrame?,
 }
 
+-- Run parameters a scene is built for: the run seed (each scene derives its own generators
+-- from it) and the scene's total time, warm-up plus measured.
+export type Run = { read seed: number, read durationS: number }
+
 export type RenderScene = {
 	read variants: { string },
-	read buildAsync: (variant: string) -> Built,
+	read buildAsync: (variant: string, run: Run) -> Built,
 }
 
 return {}

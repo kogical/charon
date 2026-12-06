@@ -66,6 +66,34 @@ function Build.pacer(every: number): () -> ()
 	end
 end
 
+-- A short floating caption above `adornee` saying what it is, so viewers can see what each
+-- scene exercises. Captions are part of every client's scene, so they cost the same everywhere;
+-- `maxDistance` keeps distant ones from drawing.
+function Build.label(adornee: BasePart, text: string, height: number, maxDistance: number?)
+	const gui = Instance.new("BillboardGui")
+	gui.Name = "StyxLabel"
+	gui.Size = UDim2.fromOffset(220, 26)
+	gui.StudsOffsetWorldSpace = Vector3.new(0, height, 0)
+	gui.MaxDistance = maxDistance or 90
+	gui.LightInfluence = 0
+	gui.ResetOnSpawn = false
+	const l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Size = UDim2.fromScale(1, 1)
+	l.FontFace = Font.fromEnum(Enum.Font.BuilderSansBold)
+	l.TextSize = 18
+	l.TextColor3 = Color3.new(1, 1, 1)
+	l.Text = text
+	const stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(16, 18, 24)
+	stroke.Thickness = 1.5
+	stroke.Transparency = 0.4
+	stroke.Parent = l
+	l.Parent = gui
+	gui.Adornee = adornee
+	gui.Parent = adornee
+end
+
 -- A random color from a seeded generator.
 function Build.color(rng: Random, lo: number?, hi: number?): Color3
 	const a = lo or 0.2

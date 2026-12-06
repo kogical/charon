@@ -7,10 +7,16 @@ const RunService = game:GetService("RunService")
 const Workspace = game:GetService("Workspace")
 
 const CENTER = Vector3.new(0, 0, 3985)
-const ORBIT_RADIUS = 34
+const ORBIT_RADIUS = 44
 const ORBIT_HEIGHT = 12
 const ORBIT_PERIOD_S = 24
 const BIND_NAME = "StyxStatueCamera"
+const GROUP_TITLES: { [string]: string } = {
+	alloc = "Allocation & GC",
+	sched = "Coroutines & task scheduler",
+	bridge = "Engine bridge (Instance & math APIs)",
+	compute = "Pure compute",
+}
 
 export type Statue = {
 	show: (group: string, name: string, index: number, total: number, last: string?) -> (),
@@ -86,8 +92,8 @@ function Statue.build(): Statue
 
 	-- Board beside the statue with the running benchmark.
 	const board = block(
-		Vector3.new(14, 7, 0.4),
-		CFrame.new(CENTER + Vector3.new(15, 5.5, 2)) * CFrame.Angles(0, math.rad(-20), 0),
+		Vector3.new(26, 11, 0.4),
+		CFrame.new(CENTER + Vector3.new(22, 6.5, 3)) * CFrame.Angles(0, math.rad(-20), 0),
 		Color3.fromRGB(24, 27, 36),
 		Enum.Material.SmoothPlastic,
 		root
@@ -108,10 +114,12 @@ function Statue.build(): Statue
 	list.Parent = gui
 	const title = textLine(gui, 44, true, 1)
 	title.Text = "Luau microbenchmarks"
-	const current = textLine(gui, 56, true, 2)
-	const progress = textLine(gui, 34, false, 3)
+	const kind = textLine(gui, 34, false, 2)
+	kind.TextColor3 = Color3.fromRGB(110, 200, 255)
+	const current = textLine(gui, 56, true, 3)
+	const progress = textLine(gui, 34, false, 4)
 	progress.TextColor3 = Color3.fromRGB(150, 156, 172)
-	const last = textLine(gui, 30, false, 4)
+	const last = textLine(gui, 30, false, 5)
 	last.TextColor3 = Color3.fromRGB(110, 200, 255)
 	gui.Parent = board
 	root.Parent = Workspace
@@ -119,7 +127,7 @@ function Statue.build(): Statue
 	const camera = Workspace.CurrentCamera
 	camera.CameraType = Enum.CameraType.Scriptable
 	const start = os.clock()
-	const focus = CENTER + Vector3.new(4, 9, 0)
+	const focus = CENTER + Vector3.new(10, 8, 0)
 	RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 1, function()
 		-- A half orbit back and forth, so the front of the statue and the board stay in view.
 		const a = math.sin((os.clock() - start) / ORBIT_PERIOD_S * math.pi * 2) * math.rad(50)
@@ -136,7 +144,8 @@ function Statue.build(): Statue
 			total: number,
 			lastText: string?
 		)
-			current.Text = `{group} · {name}`
+			kind.Text = GROUP_TITLES[group] or group
+			current.Text = name
 			progress.Text = `{index} of {total}`
 			last.Text = lastText or ""
 		end,

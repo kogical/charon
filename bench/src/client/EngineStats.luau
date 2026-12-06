@@ -53,4 +53,32 @@ function EngineStats.sample(): { [string]: unknown }
 	return out
 end
 
+const function num(stats: { [string]: unknown }, key: string): string
+	const v = stats[key]
+	if typeof(v) ~= "number" then
+		return "–"
+	end
+	if v >= 1e6 then
+		return string.format("%.2fM", v / 1e6)
+	elseif v >= 1e4 then
+		return string.format("%.1fk", v / 1e3)
+	end
+	return tostring(math.floor(v + 0.5))
+end
+
+-- The live overlay under the status line: what the engine reports drawing right now.
+function EngineStats.hudText(fps: number): string
+	const s = EngineStats.sample()
+	return table.concat({
+		`{math.floor(fps + 0.5)} FPS`,
+		`draw calls {num(s, "draw_calls")} · shadow {num(s, "shadow_draw_calls")} · UI {num(
+			s,
+			"ui_draw_calls"
+		)}`,
+		`triangles {num(s, "triangles")} · instances {num(s, "instances")} · {num(s, "memory_mb")} MB`,
+		`physics {num(s, "physics_step_ms")} ms · moving parts {num(s, "moving_primitives")}`,
+		"Ctrl+Shift+F2 for more stats",
+	}, "\n")
+end
+
 return EngineStats

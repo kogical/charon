@@ -15,6 +15,7 @@ const EngineStats = require("@self/EngineStats")
 const FrameRecorder = require("@self/FrameRecorder")
 const Geometry = require("@self/Scenes/Geometry")
 const Microbench = require("@self/Scenes/Microbench")
+const Physics = require("@self/Scenes/Physics")
 const Report = require("@self/Report")
 const Town = require("@self/Scenes/Town")
 const Types = require("@self/Scenes/Types")
@@ -26,7 +27,9 @@ const RENDER_SCENES: { [string]: Types.RenderScene } = {
 	town = Town,
 	geometry = Geometry,
 	effects = Effects,
+	physics = Physics,
 }
+const HUD_INTERVAL_S = 0.5
 
 const player = Players.LocalPlayer
 local running = false
@@ -51,6 +54,10 @@ const function clientInfo(launch: Config.Launch): { [string]: unknown }
 	info.mode = launch.mode
 	info.scenes = launch.scenes
 	info.from_launch_data = launch.fromLaunchData
+	info.seed = launch.seed
+	info.warmup_s = launch.warmupS
+	info.measure_s = launch.measureS
+	info.standard = Config.isStandard(launch)
 	info.since_first_frame_s = round(FrameRecorder.sinceFirstFrame())
 	return info
 end
@@ -96,32 +103,62 @@ const function animate(built: Types.Built, start: number): RBXScriptConnection?
 	end)
 end
 
+-- Live stats overlay, refreshed every HUD_INTERVAL_S; returns a function that hides it.
+const function startHud(): () -> ()
+	local frames = 0
+	local since = os.clock()
+	local active = true
+	const conn = RunService.RenderStepped:Connect(function()
+		frames += 1
+	end)
+	task.spawn(function()
+		while active do
+			task.wait(HUD_INTERVAL_S)
+			if not active then
+				break
+			end
+			const now = os.clock()
+			Ui.setHud(EngineStats.hudText(frames / (now - since)))
+			frames = 0
+			since = now
+		end
+	end)
+	return function()
+		active = false
+		conn:Disconnect()
+		Ui.setHud("")
+	end
+end
+
 const function runVariantAsync(
 	id: string,
 	scene: Types.RenderScene,
-	variant: string
+	variant: string,
+	launch: Config.Launch
 ): { [string]: unknown }
 	const label = if variant == "default" then id else `{id} {variant}`
 	Ui.setStatus(`Building {label}…`)
 	Report.emit("scene_build", { scene = id, variant = variant })
+	const duration = launch.warmupS + launch.measureS
 	const buildStart = os.clock()
-	const built = scene.buildAsync(variant)
+	const built = scene.buildAsync(variant, { seed = launch.seed, durationS = duration })
 	const buildMs = (os.clock() - buildStart) * 1000
 	const savedLighting = applyLighting(built)
 	-- Let the first frames with the new content (shader and texture loads) settle into warm-up.
 	task.wait()
 	const start = os.clock()
-	const duration = Config.WARMUP_S + Config.MEASURE_S
 	const stopCamera = CameraPath.play(built.keys, duration)
 	const animation = animate(built, start)
+	const stopHud = startHud()
 	Ui.setStatus(`{label}: warm-up`)
 	Report.emit("scene_start", { scene = id, variant = variant, build_ms = round(buildMs, 0) })
-	task.wait(Config.WARMUP_S - (os.clock() - start))
+	task.wait(launch.warmupS - (os.clock() - start))
 	Ui.setStatus(`{label}: measuring`)
 	FrameRecorder.begin()
 	task.wait(duration - (os.clock() - start))
 	const frames = FrameRecorder.stop()
 	const stats = EngineStats.sample()
+	stopHud()
 	stopCamera()
 	if animation then
 		animation:Disconnect()
@@ -146,18 +183,34 @@ const function runVariantAsync(
 	return result
 end
 
-const function runRenderSceneAsync(id: string, scene: Types.RenderScene): SceneSummary
+const function drawCalls(result: { [string]: unknown }): string
+	const stats = result.stats
+	if typeof(stats) == "table" then
+		-- Type boundary: EngineStats.sample() output stored in the result.
+		const v = (stats :: { [string]: unknown }).draw_calls
+		if typeof(v) == "number" then
+			return tostring(v)
+		end
+	end
+	return "?"
+end
+
+const function runRenderSceneAsync(
+	id: string,
+	scene: Types.RenderScene,
+	launch: Config.Launch
+): SceneSummary
 	const fpsValues: { number } = {}
 	const rows: { Ui.ResultRow } = {}
 	for _, variant in scene.variants do
-		const r = runVariantAsync(id, scene, variant)
+		const r = runVariantAsync(id, scene, variant, launch)
 		-- Type boundary: fields written by runVariantAsync above.
 		const fps = (r.fps_avg :: any) :: number? or 0
 		table.insert(fpsValues, fps)
 		const label = if variant == "default" then id else `{id} {variant}`
 		table.insert(rows, {
 			label = label,
-			value = `{fps} FPS · 1% low {r.low1_fps} · p99 {r.p99_ms} ms`,
+			value = `{fps} FPS · 1% low {r.low1_fps} · p99 {r.p99_ms} ms · {drawCalls(r)} draws`,
 		})
 	end
 	return { scene = id, fps = geomean(fpsValues), rows = rows }
@@ -208,7 +261,7 @@ const function runAllAsync(launch: Config.Launch)
 	for _, id in launch.scenes do
 		const scene = RENDER_SCENES[id]
 		if scene then
-			const s = runRenderSceneAsync(id, scene)
+			const s = runRenderSceneAsync(id, scene, launch)
 			table.insert(summaries, s)
 			for _, row in s.rows do
 				table.insert(rows, row)
@@ -229,7 +282,12 @@ const function runAllAsync(launch: Config.Launch)
 	Report.emit("fps_series", { fps = FrameRecorder.rampSeries() })
 	Report.emit("summary", { scene_fps = perScene, score = round(score) })
 	Report.emit("done")
-	table.insert(rows, 1, { label = "Score (geomean FPS)", value = tostring(round(score)) })
+	table.insert(rows, 1, {
+		label = "Score (geomean FPS)",
+		value = if Config.isStandard(launch)
+			then tostring(round(score))
+			else `{round(score)} (non-standard: seed {launch.seed}, {launch.warmupS} + {launch.measureS} s)`,
+	})
 	Ui.setStatus("")
 	setCoreGui(true)
 	running = false
@@ -240,17 +298,19 @@ const function runAllAsync(launch: Config.Launch)
 	end)
 end
 
-const function roamAsync()
+const function roamAsync(launch: Config.Launch)
 	setCoreGui(true)
 	Ui.setStatus("Roam: building town…")
-	const built = Town.buildAsync("default")
+	const built = Town.buildAsync("default", { seed = launch.seed, durationS = 0 })
 	const savedLighting = applyLighting(built)
 	const animation = animate(built, os.clock())
 	Character.free(built.spawn)
 	Ui.setStatus("")
+	const stopHud = startHud()
 	local closeBar: () -> () = function() end
 	closeBar = Ui.showRoamBar(function()
 		closeBar()
+		stopHud()
 		if animation then
 			animation:Disconnect()
 		end
@@ -288,22 +348,47 @@ ClientInfo.waitForViewportAsync(5)
 Report.emit("hello", clientInfo(launch))
 Ui.setStatus("")
 
+-- The menu's run parameters; Start keeps them for later runs from the menu.
+local current = launch
+
 showMenu = function(countdown: number?)
 	local cancelled = false
 	local menu: Ui.MenuHandle? = nil
+	const function stopCountdown()
+		cancelled = true
+		const m = menu
+		if m then
+			m.setCountdown(nil)
+		end
+	end
 	const function close()
 		cancelled = true
 		if menu then
 			menu.close()
 		end
 	end
-	menu = Ui.showMenu(function()
-		close()
-		task.spawn(runAllAsync, launch)
-	end, function()
-		close()
-		task.spawn(roamAsync)
-	end)
+	menu = Ui.showMenu({
+		initial = {
+			seed = tostring(current.seed),
+			warmup = tostring(current.warmupS),
+			measure = tostring(current.measureS),
+		},
+		onStart = function(fields)
+			close()
+			current = Config.withParams(
+				current,
+				Config.toSeed(fields.seed) or current.seed,
+				Config.toSeconds(fields.warmup, Config.WARMUP_RANGE) or current.warmupS,
+				Config.toSeconds(fields.measure, Config.MEASURE_RANGE) or current.measureS
+			)
+			task.spawn(runAllAsync, current)
+		end,
+		onRoam = function()
+			close()
+			task.spawn(roamAsync, current)
+		end,
+		onEdit = stopCountdown,
+	})
 	if countdown then
 		task.spawn(function()
 			for left = countdown, 1, -1 do
@@ -318,7 +403,7 @@ showMenu = function(countdown: number?)
 			end
 			if not cancelled then
 				close()
-				runAllAsync(launch)
+				runAllAsync(current)
 			end
 		end)
 	end
