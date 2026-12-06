@@ -79,12 +79,13 @@ EOF
 Type=Application
 Name=Charon Manager
 Comment=Configure and launch Charon
-Exec=${CHARON_MANAGER_EXEC:-charon-manager}
+Exec=${CHARON_MANAGER_EXEC:-charon-manager} %u
 Icon=${APP_ID}
 Terminal=false
 Categories=Game;
 StartupNotify=false
 StartupWMClass=${MANAGER_APP_ID}
+MimeType=x-scheme-handler/roblox-player;x-scheme-handler/roblox;
 EOF
 
   if command -v desktop-file-validate >/dev/null 2>&1; then
@@ -108,6 +109,11 @@ do_install() {
     "$DATA_DIR/applications/${APP_ID}.desktop"
   install -Dm644 "$OUT/applications/${MANAGER_APP_ID}.desktop" \
     "$DATA_DIR/applications/${MANAGER_APP_ID}.desktop"
+
+  if command -v xdg-mime >/dev/null 2>&1; then
+    xdg-mime default "${MANAGER_APP_ID}.desktop" x-scheme-handler/roblox-player || true
+    xdg-mime default "${MANAGER_APP_ID}.desktop" x-scheme-handler/roblox || true
+  fi
 
   refresh_caches
   echo "Installed ${APP_ID} icons and desktop entries to $DATA_DIR"

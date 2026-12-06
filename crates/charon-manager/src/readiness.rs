@@ -11,7 +11,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+use crate::auth::{AuthenticatedUser, has_cookie_file};
 use crate::settings::{Channel, Settings};
+
+/// Status of the stored `.ROBLOSECURITY` session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AuthStatus {
+    /// Cookie file exists; currently verifying against `users.roblox.com`.
+    Checking,
+    /// No `.secrets/roblosecurity` file found.
+    Missing,
+    /// Cookie was rejected by Roblox (expired or revoked).
+    Invalid,
+    /// Temporary network or upstream failure while checking the cookie.
+    NetworkError(String),
+    /// Verified authenticated Roblox account.
+    SignedIn(AuthenticatedUser),
+}
 
 /// Status of the `charon` native engine binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +76,9 @@ pub(crate) enum LaunchAction {
         compile_client: bool,
         reason: String,
     },
-    /// Everything is built and compiled; ready to launch immediately.
+    /// Engine and client are ready, but the user needs to sign in (or re-authenticate).
+    SignIn { expired: bool },
+    /// Everything is built, compiled, and authenticated; ready to launch immediately.
     Play,
 }
 
@@ -71,6 +89,7 @@ pub(crate) struct Readiness {
     pub(crate) has_cargo: bool,
     pub(crate) engine: EngineStatus,
     pub(crate) client: ClientStatus,
+    pub(crate) auth: AuthStatus,
     pub(crate) compat_hash: Option<String>,
     pub(crate) remote_latest: Option<String>,
 }
@@ -82,6 +101,7 @@ impl Default for Readiness {
             has_cargo: true,
             engine: EngineStatus::Missing,
             client: ClientStatus::NeedsCompile,
+            auth: AuthStatus::Missing,
             compat_hash: None,
             remote_latest: None,
         }
@@ -96,11 +116,17 @@ impl Readiness {
         let engine = probe_engine(&settings.workdir);
         let compat_hash = engine.path().and_then(query_compat_hash);
         let client = probe_client(settings, compat_hash.as_deref(), remote_latest.as_deref());
+        let auth = if has_cookie_file(&settings.workdir) {
+            AuthStatus::Checking
+        } else {
+            AuthStatus::Missing
+        };
         Self {
             has_git,
             has_cargo,
             engine,
             client,
+            auth,
             compat_hash,
             remote_latest,
         }
@@ -138,7 +164,13 @@ impl Readiness {
         let compile_client = !matches!(self.client, ClientStatus::Ready { .. });
 
         if !build_engine && !compile_client {
-            return LaunchAction::Play;
+            return match self.auth {
+                AuthStatus::Missing => LaunchAction::SignIn { expired: false },
+                AuthStatus::Invalid => LaunchAction::SignIn { expired: true },
+                AuthStatus::Checking | AuthStatus::NetworkError(_) | AuthStatus::SignedIn(_) => {
+                    LaunchAction::Play
+                }
+            };
         }
 
         // Distinguish Install (first-time / missing artifacts) from Update (already have a working
@@ -379,6 +411,7 @@ mod tests {
             has_cargo: true,
             engine: EngineStatus::Missing,
             client: ClientStatus::NeedsCompile,
+            auth: AuthStatus::Missing,
             compat_hash: None,
             remote_latest: None,
         };
@@ -399,10 +432,31 @@ mod tests {
             client: ClientStatus::Ready {
                 version: "version-abc".into(),
             },
+            auth: AuthStatus::SignedIn(AuthenticatedUser {
+                id: 1,
+                name: "tester".into(),
+                display_name: "Tester".into(),
+            }),
             compat_hash: Some("0123456789abcdef".into()),
             remote_latest: Some("version-abc".into()),
         };
         assert_eq!(r.action(), LaunchAction::Play);
+    }
+
+    #[test]
+    fn missing_auth_prompts_sign_in() {
+        let r = Readiness {
+            has_git: true,
+            has_cargo: true,
+            engine: EngineStatus::Ready(PathBuf::from("charon")),
+            client: ClientStatus::Ready {
+                version: "version-abc".into(),
+            },
+            auth: AuthStatus::Missing,
+            compat_hash: Some("0123456789abcdef".into()),
+            remote_latest: Some("version-abc".into()),
+        };
+        assert_eq!(r.action(), LaunchAction::SignIn { expired: false });
     }
 
     #[test]
@@ -415,6 +469,7 @@ mod tests {
                 current: "version-old".into(),
                 latest: "version-new".into(),
             },
+            auth: AuthStatus::Missing,
             compat_hash: Some("0123456789abcdef".into()),
             remote_latest: Some("version-new".into()),
         };

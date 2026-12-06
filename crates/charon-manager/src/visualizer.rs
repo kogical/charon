@@ -10,6 +10,7 @@
 //! 3. **WebGPU shader & pipeline warmup** — 16×16 live spark lattice where shaders spark Gold and
 //!    pipelines spark Violet as they compile, settling on the first presented frame.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -19,10 +20,10 @@ use gpui::{
 
 use crate::theme;
 
-/// Outer size of the centerpiece visualizer square.
-pub(crate) const CANVAS_SIZE: f32 = 240.;
-/// Inner padding inside the obsidian well.
-const INNER_PAD: f32 = 8.;
+/// Outer size of the centerpiece visualizer square (matching Stitch's ~310px wafer grid).
+pub(crate) const CANVAS_SIZE: f32 = 310.;
+/// Inner padding inside the canvas (the outer well container supplies the 16px frame & border).
+const INNER_PAD: f32 = 0.;
 /// Duration of the Gold → Violet completion flash on freshly compiled crates.
 const FLASH_DURATION: Duration = Duration::from_millis(260);
 /// Side length of the WASM download / shader spark lattice (16×16 = 256 cells).
@@ -168,11 +169,11 @@ impl GridLayout {
 
 fn gap_for(max_dim: usize) -> f32 {
     if max_dim <= 18 {
-        2.0
+        3.0
     } else if max_dim <= 28 {
-        1.5
+        2.5
     } else {
-        1.0
+        1.5
     }
 }
 
@@ -211,6 +212,13 @@ pub(crate) struct CrateCell {
     pub(crate) name: Option<SharedString>,
 }
 
+/// One line in the collapsible build output log.
+#[derive(Debug, Clone)]
+pub(crate) struct BuildLogEntry {
+    pub(crate) crate_name: SharedString,
+    pub(crate) cached: bool,
+}
+
 /// Live state for Step 1: Rust compilation (`cargo build -p charon`).
 #[derive(Debug, Clone)]
 pub(crate) struct RustBuildVisual {
@@ -221,6 +229,7 @@ pub(crate) struct RustBuildVisual {
     next_slot: usize,
     pub(crate) latest_crate: Option<SharedString>,
     pub(crate) linking: bool,
+    pub(crate) recent_log: VecDeque<BuildLogEntry>,
 }
 
 impl RustBuildVisual {
@@ -241,15 +250,25 @@ impl RustBuildVisual {
             next_slot: 0,
             latest_crate: None,
             linking: false,
+            recent_log: VecDeque::with_capacity(12),
         }
     }
 
     /// Records a finished Cargo compiler-artifact unit.
     pub(crate) fn record_unit(&mut self, crate_name: String, fresh: bool, is_final_bin: bool) {
+        let shared: SharedString = crate_name.into();
+        if self.recent_log.len() >= 10 {
+            self.recent_log.pop_back();
+        }
+        self.recent_log.push_front(BuildLogEntry {
+            crate_name: shared.clone(),
+            cached: fresh,
+        });
+
         if self.next_slot >= self.cells.len() {
             // If Cargo emitted slightly more units than metadata predicted (e.g. build scripts),
             // clamp cleanly without exceeding the packed wafer.
-            self.latest_crate = Some(crate_name.into());
+            self.latest_crate = Some(shared);
             if is_final_bin {
                 self.linking = false;
             }
@@ -258,7 +277,6 @@ impl RustBuildVisual {
         let cell_idx = self.shuffle[self.next_slot];
         self.next_slot += 1;
         self.completed = self.next_slot;
-        let shared: SharedString = crate_name.into();
         self.cells[cell_idx] = CrateCell {
             state: if fresh {
                 CrateCellState::Cached
@@ -490,6 +508,40 @@ impl StepVisual {
             Self::Shaders(v) => v.readout(),
         }
     }
+
+    /// Honest step progress fraction (`0.0..=1.0`) for the horizontal step bar.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "progress counts and 0..=1 ratio fit cleanly in f32"
+    )]
+    pub(crate) fn progress_fraction(&self) -> f32 {
+        match self {
+            Self::Rust(v) => (v.completed as f32 / v.total.max(1) as f32).clamp(0.04, 1.0),
+            Self::Wasm(w) => match w {
+                WasmBuildVisual::Resolving => 0.08,
+                WasmBuildVisual::Downloading {
+                    bytes,
+                    total_bytes: Some(total),
+                    ..
+                } if *total > 0 => {
+                    ((*bytes as f64 / *total as f64) as f32 * 0.55).clamp(0.08, 0.55)
+                }
+                WasmBuildVisual::Downloading { .. } => 0.25,
+                WasmBuildVisual::Patching { .. } => 0.62,
+                WasmBuildVisual::Compiling { .. } => 0.78,
+                WasmBuildVisual::Ready { .. } => 1.0,
+            },
+            Self::Shaders(s) => {
+                if s.settled_at.is_some() {
+                    1.0
+                } else {
+                    let count = (s.shaders + s.pipelines) as f32;
+                    (0.12 + (count / 220.0).min(0.82)).clamp(0.12, 0.94)
+                }
+            }
+        }
+    }
 }
 
 // --- GPUI Canvas rendering ------------------------------------------------------------------
@@ -506,7 +558,6 @@ pub(crate) fn render_square(
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, (), window: &mut Window, _| {
-            paint_well(bounds, window);
             let inner = Bounds::new(
                 point(bounds.left() + px(INNER_PAD), bounds.top() + px(INNER_PAD)),
                 size(
@@ -524,14 +575,6 @@ pub(crate) fn render_square(
     .size(px(CANVAS_SIZE))
 }
 
-fn paint_well(bounds: Bounds<Pixels>, window: &mut Window) {
-    let mut quad = fill(bounds, theme::well());
-    quad.corner_radii = Corners::all(px(10.));
-    quad.border_widths = gpui::Edges::all(px(1.));
-    quad.border_color = theme::line().into();
-    window.paint_quad(quad);
-}
-
 fn paint_rust_wafer(
     inner: Bounds<Pixels>,
     state: &RustBuildVisual,
@@ -540,7 +583,7 @@ fn paint_rust_wafer(
 ) {
     let side = f32::from(inner.size.width.min(inner.size.height));
     let layout = GridLayout::pack(state.cells.len(), side);
-    let pending_bg = theme::mix(theme::well(), theme::surface(), 0.55);
+    let pending_bg = theme::surface_high();
     let radius = if layout.cell_w.min(layout.cell_h) >= 10. {
         px(2.5)
     } else {
@@ -594,7 +637,7 @@ fn paint_wasm(inner: Bounds<Pixels>, state: &WasmBuildVisual, window: &mut Windo
                 reason = "bounded 0..=256"
             )]
             let filled = ((frac * total_cells as f64).floor() as usize).min(total_cells);
-            let pending_bg = theme::mix(theme::well(), theme::surface(), 0.55);
+            let pending_bg = theme::surface_high();
 
             for idx in 0..total_cells {
                 let (x, y) = layout.cell_origin(idx);
@@ -727,7 +770,7 @@ fn paint_parallel_scan_field(
 fn paint_shader_lattice(inner: Bounds<Pixels>, state: &ShaderWarmupVisual, window: &mut Window) {
     let side = f32::from(inner.size.width.min(inner.size.height));
     let layout = GridLayout::pack(state.cells.len(), side);
-    let empty_bg = theme::mix(theme::well(), theme::surface(), 0.50);
+    let empty_bg = theme::surface_high();
     let settle_t = state
         .settled_at
         .map(|t| (t.elapsed().as_secs_f32() / 0.4).clamp(0., 1.));

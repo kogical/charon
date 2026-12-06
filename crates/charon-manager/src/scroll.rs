@@ -11,8 +11,6 @@ use gpui::{Pixels, ScrollDelta, ScrollHandle, Window, point, px};
 
 /// Decay time constant (seconds) for mouse-wheel notches (~200ms settle).
 const WHEEL_TAU: f32 = 0.055;
-/// Decay time constant (seconds) for sidebar section jumps (~240ms settle).
-const JUMP_TAU: f32 = 0.068;
 /// Snap to target once within half a pixel so animation frames stop promptly.
 const SETTLE_PX: f32 = 0.5;
 /// Clamp frame dt so returning from a suspended window doesn't teleport.
@@ -69,28 +67,6 @@ impl SmoothScroll {
         }
     }
 
-    /// Brings the top of child `ix` to the top of the viewport, eased or at once. Returns
-    /// false while the layout isn't known yet; try again next frame.
-    pub(crate) fn go_to_item(&mut self, ix: usize, animate: bool) -> bool {
-        let Some(item) = self.handle.bounds_for_item(ix) else {
-            return false;
-        };
-        let viewport = self.handle.bounds();
-        // `bounds_for_item` returns unscrolled layout bounds, so `viewport.top - item.top` is
-        // the exact scroll offset that places the child at the top of the viewport.
-        let target = self.clamp(f32::from(viewport.origin.y - item.origin.y));
-        self.target = target;
-        if animate {
-            self.tau = Some(JUMP_TAU);
-            self.last_frame = Some(Instant::now());
-        } else {
-            self.current = target;
-            self.tau = None;
-            self.last_frame = None;
-        }
-        true
-    }
-
     /// Advances the scroll position for this frame and writes it into the scroll container.
     pub(crate) fn apply(&mut self, window: &Window) {
         self.target = self.clamp(self.target);
@@ -114,34 +90,6 @@ impl SmoothScroll {
         }
         let x = self.handle.offset().x;
         self.handle.set_offset(point(x, px(self.current)));
-    }
-
-    /// Returns which top-level child section is currently in view, for sidebar scrollspy.
-    pub(crate) fn active_item(&self, count: usize) -> Option<usize> {
-        if count == 0 {
-            return None;
-        }
-        let viewport = self.handle.bounds();
-        if f32::from(viewport.size.height) <= 0. {
-            return None;
-        }
-        // If scrolled nearly to the bottom, highlight the last section.
-        let max = self.max_scroll();
-        if max > 0. && -self.current >= max - 24. {
-            return Some(count - 1);
-        }
-        // Pick the last section whose top has crossed 120px below the viewport top.
-        let probe = f32::from(viewport.origin.y) - self.current + 120.;
-        let mut active = 0;
-        for ix in 0..count {
-            let Some(bounds) = self.handle.bounds_for_item(ix) else {
-                break;
-            };
-            if f32::from(bounds.origin.y) <= probe {
-                active = ix;
-            }
-        }
-        Some(active)
     }
 
     /// Scrollbar `(top_ratio, height_ratio)` in `0..=1`, or `None` when content fits.
