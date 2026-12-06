@@ -9,6 +9,7 @@ All technical detail lives here. `AGENTS.md` at the repo root only holds what ne
 | [version-drift.md](version-drift.md) | How new client builds are detected and checked (ABI fingerprint, preflight, CI watcher) |
 | [manager.md](manager.md) | The `charon-manager` desktop window: settings, builds, launch |
 | [development.md](development.md) | Toolchain, `just` recipes, lint/format setup, debug Chrome |
+| [brand/README.md](brand/README.md) | Vector brand assets (mark, logotypes, app icons, README banner) |
 | [webclient/boot-chain.md](webclient/boot-chain.md) | How `play.roblox.com` loads and starts the engine, step by step |
 | [webclient/downloads.md](webclient/downloads.md) | Every file and HTTP endpoint the web client touches |
 | [webclient/wasm-module.md](webclient/wasm-module.md) | The `WebClient.wasm` binary: features, memory, threads, import groups |
