@@ -113,6 +113,9 @@ enum Command {
         /// Stream `tracing` spans to the Tracy profiler (needs the `tracy` feature).
         #[arg(long)]
         tracy: bool,
+        /// Play silence (the engine's audio is still produced and consumed).
+        #[arg(long)]
+        mute: bool,
     },
 }
 
@@ -205,7 +208,9 @@ fn main() -> anyhow::Result<()> {
             timeline: _,
             wasm_profiler,
             tracy: _,
+            mute,
         } => {
+            charon_host::audio::set_muted(mute);
             if status_json {
                 charon_host::status::enable_json();
             }

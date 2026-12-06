@@ -69,7 +69,7 @@ impl App {
         let window = Arc::new(el.create_window(attrs).context("creating window")?);
         window.set_cursor_visible(false);
         log_backend(el);
-        pace_animation_frames(&window, self.rt().config.present_mode);
+        pace_animation_frames(el, &window, self.rt().config.present_mode);
         let size = window.inner_size();
         charon_host::platform::set_canvas_size(size.width, size.height);
         let gpu = charon_host::gpu::Gpu::for_window(
@@ -317,10 +317,25 @@ fn log_backend(_el: &ActiveEventLoop) {}
 /// engine stops. Returns the engine's result (`Ok` if the window was closed first).
 /// Fire `requestAnimationFrame` once per refresh of the window's monitor, or as often as the
 /// engine asks (1 ms floor) when presentation is uncapped.
-fn pace_animation_frames(window: &Window, mode: charon_host::gpu::PresentMode) {
+/// Wayland only knows the window's monitor once the surface is mapped, so fall back to the
+/// primary monitor, then the fastest connected one.
+fn pace_animation_frames(
+    el: &ActiveEventLoop,
+    window: &Window,
+    mode: charon_host::gpu::PresentMode,
+) {
     let mhz = window
         .current_monitor()
-        .and_then(|m| m.refresh_rate_millihertz());
+        .and_then(|m| m.refresh_rate_millihertz())
+        .or_else(|| {
+            el.primary_monitor()
+                .and_then(|m| m.refresh_rate_millihertz())
+        })
+        .or_else(|| {
+            el.available_monitors()
+                .filter_map(|m| m.refresh_rate_millihertz())
+                .max()
+        });
     let interval = if mode.uncapped() {
         std::time::Duration::from_millis(1)
     } else {

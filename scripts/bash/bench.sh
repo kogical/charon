@@ -56,7 +56,7 @@ player_args() { # out place seconds
   printf '%s\n' run --window --cache "$CACHE" --cookie-file "$COOKIE" \
     --place "$2" --seconds "$3" \
     --window-size 1920x1080 --present-mode immediate \
-    --import-timing --timeline "$1/timeline.jsonl"
+    --import-timing --mute --timeline "$1/timeline.jsonl"
 }
 
 run_player() { # out place seconds [extra...]

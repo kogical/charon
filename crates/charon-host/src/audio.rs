@@ -54,6 +54,15 @@ enum Cmd {
     Stop,
 }
 
+/// Output silence while still consuming the engine's buffers (`--mute`), so the audio thread's
+/// timing and the futex handshake are unchanged in benchmarks.
+static MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Mute (or unmute) audio output.
+pub fn set_muted(muted: bool) {
+    MUTED.store(muted, Ordering::Relaxed);
+}
+
 /// Shared audio subsystem state on [`Runtime`].
 #[derive(Default)]
 pub struct Audio {
@@ -360,6 +369,9 @@ impl Reader {
                 self.frame_pos = 0;
                 self.buffer_flag ^= 1;
             }
+        }
+        if MUTED.load(Ordering::Relaxed) {
+            out.fill(0.0);
         }
         let cb = self.callbacks.fetch_add(1, Ordering::Relaxed) + 1;
         let total_nz = self.nonzero.fetch_add(nz, Ordering::Relaxed) + nz;
