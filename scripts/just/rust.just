@@ -24,3 +24,8 @@ ci: lint test
 [group('rust')]
 run *args:
     cargo run -p charon -- {{args}}
+
+# Check the system libraries and tools charon needs (add --install to install them)
+[group('rust')]
+setup *args:
+    scripts/bash/setup.sh {{args}}

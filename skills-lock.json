@@ -1,0 +1,157 @@
+{
+  "skills": {
+    "animate": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "c622e29fa956aea703dc4e2b8726d9a017d438beb284a60bc3fdb2540c602102",
+      "installMode": "copy",
+      "skillPath": "skills/animate/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "animation-vocabulary": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "e1d19134dc63dfb09379f7b42557b63b6123becdd36d15bae991d0b6ca5b2110",
+      "installMode": "copy",
+      "skillPath": "skills/animation-vocabulary/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "apple-design": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "163ba8b42c7d9d5ccb08674266d4727c9ec610b9d876c906b1f29ce5e0d933da",
+      "installMode": "copy",
+      "skillPath": "skills/apple-design/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "break-ui": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "f089f3663e197fb4e106249df70e815a96e3236520a2e1c0919d1694816baca8",
+      "installMode": "copy",
+      "skillPath": "skills/break-ui/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "choreograph": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "a33a7cf57eacff502f833778eed62244fb5a890bb25124dacde73bcf8716218c",
+      "installMode": "copy",
+      "skillPath": "skills/choreograph/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "emil-design-eng": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "e1b377ccde1d32743d1d3f7d8626629deb8055c9114d180c184697928cc66cc6",
+      "installMode": "copy",
+      "skillPath": "skills/emil-design-eng/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "frontend-design": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
+      "installMode": "copy",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
+    "gpui-actions": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "47cef7b2cc57b394b05e9065d3f48ffd64adbb464c6c967db06f33b21447ef16",
+      "installMode": "copy",
+      "skillPath": "gpui-actions/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-async": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "2bd3768dd776492b8a0a947fe002e5c979b44522fbada0b2cf8e7cb57986f48e",
+      "installMode": "copy",
+      "skillPath": "gpui-async/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-code-quality": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "67d752f159ee19f1a5783a1504628958ed4412fa18be83cecd7353e79130a0d8",
+      "installMode": "copy",
+      "skillPath": "gpui-code-quality/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-elements": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "4f492d33c4f47605df44aec2f74499cbbc8746fc870167a100620aebb654239d",
+      "installMode": "copy",
+      "skillPath": "gpui-elements/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-entities": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "e7a55436c3329bb6595b73582bad21259ffe49bec9fe974bf1193a877e5cf492",
+      "installMode": "copy",
+      "skillPath": "gpui-entities/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-fundamentals": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "aa20708ddd690a67f270dc580f5d2773bd33e1b7b0e89d78689e394b66739cd1",
+      "installMode": "copy",
+      "skillPath": "gpui-fundamentals/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-init": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "0115933c58039805fd5c7e0a1997a0faa117e988a0a2725664b1ade0189c162e",
+      "installMode": "copy",
+      "skillPath": "gpui-init/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-patterns": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "72ead20b42a3cf7eae229870e9dab5e812ab909d8f98c358cc23f8e66649616b",
+      "installMode": "copy",
+      "skillPath": "gpui-patterns/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-styling": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "9a624f3c80b334c15293de8353ab7cae2022e1d15c565bf734643456e70ce88c",
+      "installMode": "copy",
+      "skillPath": "gpui-styling/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-testing": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "b4d725ce4c7db7ef753e1d6e13afe591b1ee1ae7c7910ad4d7663f9dd4330fe9",
+      "installMode": "copy",
+      "skillPath": "gpui-testing/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "gpui-troubleshooting": {
+      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
+      "computedHash": "ba25b4ac4b0088662d940bac8166ac0abfff206e54d7c28ecc697582ed2bf86b",
+      "installMode": "copy",
+      "skillPath": "gpui-troubleshooting/SKILL.md",
+      "source": "cnwzhu/gpui-skills",
+      "sourceType": "github"
+    },
+    "review-animations": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "50f1de2394b88bb3433eca1e30da6866a4e310963d872a66af20ca77fd77f07d",
+      "installMode": "copy",
+      "skillPath": "skills/review-animations/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
