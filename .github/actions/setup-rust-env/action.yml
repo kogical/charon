@@ -1,5 +1,5 @@
 name: Setup Rust and native build environment
-description: Installs Linux build dependencies, pinned Rust toolchain, fast linker (mold), sccache, and shared compressed caches.
+description: Installs Linux build dependencies, pinned Rust toolchain, fast linker (mold), and zstd-compressed Rust cache.
 
 inputs:
   cache-key:
@@ -49,35 +49,17 @@ runs:
       with:
         tool: just, taplo, mold
 
-    - name: Setup sccache (shared zstd-compressed compilation cache)
-      uses: mozilla-actions/sccache-action@v0.0.9
-
-    - name: Configure sccache and mold linker
+    - name: Configure mold linker and compact CI builds
       shell: bash
       run: |
         {
-          echo "RUSTC_WRAPPER=sccache"
-          echo "SCCACHE_GHA_ENABLED=true"
           echo "CARGO_INCREMENTAL=0"
           echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold"
         } >>"$GITHUB_ENV"
 
-    - name: Restore shared Cargo registry and git cache (zstd)
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ~/.cargo/git/checkouts
-        key: cargo-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-        restore-keys: |
-          cargo-deps-${{ runner.os }}-${{ runner.arch }}-
-
-    - name: Restore Rust target cache (zstd, pruned)
+    - name: Restore Rust cache (zstd, pruned)
       uses: Swatinem/rust-cache@v2
       with:
         shared-key: "${{ inputs.cache-key }}-${{ runner.arch }}"
-        cache-all-crates: true
         cache-on-failure: true
         save-if: "true"
