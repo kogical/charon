@@ -13,7 +13,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
   <a href="docs/development.md"><img src="https://img.shields.io/badge/platform-Linux-brightgreen.svg" alt="Platform: Linux"></a>
-  <a href="#what-works"><img src="https://img.shields.io/badge/status-experimental-yellow.svg" alt="Status: experimental"></a>
+  <a href="#what-works"><img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: alpha"></a>
 </p>
 
 <p align="center">
@@ -30,6 +30,11 @@
 > - "Roblox" is a trademark of Roblox Corporation, used here only to describe compatibility. Third-party marks in the banner belong to their respective owners (see [brand notes](docs/brand/README.md)).
 > - Please do not contact Roblox for help with charon; report issues here instead.
 > - You are responsible for following [Roblox's Terms of Use](https://www.roblox.com/info/terms).
+
+> [!WARNING]
+> ## Alpha software
+>
+> charon is in alpha. We're still adding core features and haven't done extensive testing yet, so expect crashes, rendering glitches, and experiences that don't load. Please [report what breaks](https://github.com/kogical/charon/issues/new/choose).
 
 ## Why charon?
 
