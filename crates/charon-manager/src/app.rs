@@ -1,32 +1,42 @@
 //! The manager window: state, actions, install/update pipeline orchestration, and shared chrome.
 
 mod home;
+mod quick_login;
 mod settings_view;
+mod sidebar;
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use charon_webclient::graphics::GRAPHICS_OVERRIDES;
 use gpui::{
-    ClipboardItem, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement as _, Render, SharedString, Styled as _, Window, actions, div,
-    prelude::*, px,
+    ClipboardItem, Context, FocusHandle, Image, ImageFormat, IntoElement, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollEvent, SharedString,
+    Styled as _, Window, actions, div, prelude::*, px,
 };
 
+use self::quick_login::{QuickLoginModal, QuickLoginUiState};
+use crate::auth::{self, AuthCheck, AuthenticatedUser, BrowserLoginOutcome, QuickLoginStatus};
+use crate::db::{ManagerDb, block_on_tokio, spawn_tokio, tokio_handle};
 use crate::pipeline::{
     CancelHandle, CharonStatusEvent, PipelineEvent, PipelineStep, run_cargo_build,
     run_client_compile,
 };
-use crate::readiness::{ClientStatus, EngineStatus, LaunchAction, Readiness, query_remote_latest};
+use crate::protocol::{self, LaunchUri};
+use crate::readiness::{
+    AuthStatus, ClientStatus, EngineStatus, LaunchAction, Readiness, query_remote_latest,
+};
 use crate::scroll::SmoothScroll;
 use crate::settings::{Channel, Settings, parse_place};
 use crate::theme;
 use crate::visualizer::{RustBuildVisual, ShaderWarmupVisual, StepVisual, WasmBuildVisual};
-use crate::widgets::{Glide, brand_logotype, brand_mark, display, meta};
+use crate::widgets::{Glide, brand_mark, display, enter_progress, meta, scrollbar};
 
 actions!(manager, [Launch, ToggleSettings, CloseSettings]);
 
@@ -41,7 +51,11 @@ pub(crate) fn bind_keys(cx: &mut gpui::App) {
 
 const STATUS_TTL: Duration = Duration::from_secs(4);
 const COPIED_TTL: Duration = Duration::from_millis(1500);
-const SWITCH_TIME: Duration = Duration::from_millis(170);
+const SWITCH_TIME: Duration = Duration::from_millis(140);
+const VIEW_ENTER_TIME: Duration = Duration::from_millis(200);
+const NAV_GLIDE_TIME: Duration = Duration::from_millis(160);
+const DISCLOSURE_TIME: Duration = Duration::from_millis(150);
+const PROGRESS_GLIDE_TIME: Duration = Duration::from_millis(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
@@ -62,40 +76,12 @@ pub(crate) enum DemoStep {
     Error,
 }
 
-/// Settings sections, in scroll order.
+/// Settings sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
     Graphics,
     Client,
     Launch,
-}
-
-impl Section {
-    const ALL: [Self; 3] = [Self::Graphics, Self::Client, Self::Launch];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Graphics => "Graphics",
-            Self::Client => "Client build",
-            Self::Launch => "Launch",
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::Graphics => 0,
-            Self::Client => 1,
-            Self::Launch => 2,
-        }
-    }
-
-    fn from_index(ix: usize) -> Self {
-        match ix {
-            1 => Self::Client,
-            2 => Self::Launch,
-            _ => Self::Graphics,
-        }
-    }
 }
 
 /// A one-line message shown under the launch console.
@@ -132,14 +118,29 @@ impl ActivePipeline {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI toggle states on the root view"
+)]
 pub(crate) struct Manager {
     settings: Settings,
-    settings_path: PathBuf,
+    db: Option<ManagerDb>,
     view: View,
     section: Section,
-    settings_scroll: SmoothScroll,
-    /// A section to bring into view once its layout is known; `true` eases there.
-    pending_scroll: Option<bool>,
+    main_scroll: SmoothScroll,
+    /// Timestamp when the active main view or pipeline stage entered (for 200ms surface-enter).
+    view_entered_at: Instant,
+    /// Smoothly gliding sidebar active indicator (`0.0..=3.0`).
+    nav_indicator_glide: Option<Glide>,
+    /// Whether the sidebar account switcher popover is open.
+    account_menu_open: bool,
+    account_menu_opened_at: Instant,
+    /// Whether the pipeline build output drawer is expanded.
+    show_build_output: bool,
+    output_glide: Option<Glide>,
+    /// Smoothly gliding horizontal step progress bar fraction.
+    progress_glide: Option<Glide>,
+    progress_last_target: f32,
     root_focus: FocusHandle,
     place_focus: FocusHandle,
     /// Text in the place field while it is being edited.
@@ -152,6 +153,14 @@ pub(crate) struct Manager {
     running_clients: usize,
     readiness: Readiness,
     active_pipeline: Option<ActivePipeline>,
+    /// Active browser sign-in cancel handle.
+    login_cancel: Option<Arc<AtomicBool>>,
+    /// Active Quick Login modal state, if open.
+    quick_login: Option<QuickLoginModal>,
+    /// True while verifying `.ROBLOSECURITY` right before launching `charon run`.
+    verifying_launch: bool,
+    /// Whether `com.kogical.charon.manager.desktop` is registered for `roblox-player:`.
+    protocol_registered: bool,
     status: Option<Status>,
     /// Bumped on every new status so an old timer can't clear a newer message.
     status_generation: u64,
@@ -162,6 +171,12 @@ impl Drop for Manager {
     fn drop(&mut self) {
         if let Some(pipe) = &self.active_pipeline {
             pipe.cancel.cancel();
+        }
+        if let Some(cancel) = &self.login_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(ql) = &self.quick_login {
+            ql.cancel.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -180,43 +195,85 @@ impl Manager {
         initial_view: View,
         initial_section: Section,
         demo_step: Option<DemoStep>,
+        launch_uri: Option<LaunchUri>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let settings_path = Settings::path();
-        let settings = Settings::load(&settings_path);
+        let db_path = ManagerDb::default_path();
+        let (db, mut settings, db_err) = block_on_tokio(async move {
+            match ManagerDb::open(&db_path).await {
+                Ok(db) => match db.load_settings().await {
+                    Ok(settings) => (Some(db), settings, None),
+                    Err(e) => (
+                        Some(db),
+                        Settings::default(),
+                        Some(format!("Couldn't load settings: {e:#}")),
+                    ),
+                },
+                Err(e) => (
+                    None,
+                    Settings::default(),
+                    Some(format!("Couldn't open database: {e:#}")),
+                ),
+            }
+        });
+
+        if let Some(place_id) = launch_uri.as_ref().and_then(|u| u.place_id) {
+            settings.place = place_id;
+        }
+
         let root_focus = cx.focus_handle();
         // Actions dispatch from the focused element up, so start with the root focused.
         window.focus(&root_focus, cx);
 
         let readiness = Readiness::probe(&settings, None);
+        let now = Instant::now();
         let mut manager = Self {
             place_text: settings.place.to_string(),
             place_selected_all: false,
             place_error: None,
             settings,
-            settings_path,
+            db,
             view: initial_view,
             section: initial_section,
-            settings_scroll: SmoothScroll::default(),
-            pending_scroll: (initial_view == View::Settings
-                && initial_section != Section::Graphics)
-                .then_some(false),
+            main_scroll: SmoothScroll::default(),
+            view_entered_at: now,
+            nav_indicator_glide: None,
+            account_menu_open: false,
+            account_menu_opened_at: now,
+            show_build_output: false,
+            output_glide: None,
+            progress_glide: None,
+            progress_last_target: 0.0,
             root_focus,
             place_focus: cx.focus_handle(),
             switch_glides: HashMap::new(),
             running_clients: 0,
             readiness,
             active_pipeline: None,
+            login_cancel: None,
+            quick_login: None,
+            verifying_launch: false,
+            protocol_registered: false,
             status: None,
             status_generation: 0,
             copied_at: None,
         };
 
+        if let Some(err) = db_err {
+            manager.set_status(Status::Error(err.into()), cx);
+        }
+
         if let Some(demo) = demo_step {
             manager.apply_demo(demo);
         } else {
             manager.check_remote_latest(cx);
+            Self::check_protocol_registration(cx);
+            if let Some(uri) = launch_uri {
+                manager.handle_launch_uri(uri, cx);
+            } else {
+                manager.check_auth(cx);
+            }
         }
         manager
     }
@@ -228,7 +285,7 @@ impl Manager {
     fn apply_demo(&mut self, demo: DemoStep) {
         match demo {
             DemoStep::Rust => {
-                let mut vis = RustBuildVisual::new(196);
+                let mut vis = RustBuildVisual::new(670);
                 let sample_crates = [
                     "proc-macro2",
                     "syn",
@@ -245,13 +302,17 @@ impl Manager {
                     "charon-webclient",
                     "charon-host",
                 ];
-                for i in 0..138 {
+                for i in 0..282 {
                     let name = sample_crates[i % sample_crates.len()].to_owned();
-                    let fresh = i < 72;
+                    let fresh = i < 64;
                     vis.record_unit(name, fresh, false);
                 }
                 self.active_pipeline = Some(ActivePipeline {
-                    steps: vec![PipelineStep::CompileEngine, PipelineStep::CompileClient],
+                    steps: vec![
+                        PipelineStep::CompileEngine,
+                        PipelineStep::CompileClient,
+                        PipelineStep::WarmShaders,
+                    ],
                     step_index: 0,
                     visual: StepVisual::Rust(vis),
                     hovered_cell: None,
@@ -350,13 +411,24 @@ impl Manager {
         }
     }
 
-    /// Saves settings after a change and re-renders.
+    /// Saves settings asynchronously into Turso after a change and re-renders.
     fn changed(&mut self, cx: &mut Context<'_, Self>) {
-        if let Err(e) = self.settings.save(&self.settings_path) {
-            self.set_status(
-                Status::Error(format!("Couldn't save settings: {e:#}").into()),
-                cx,
-            );
+        if let Some(db) = self.db.clone() {
+            let settings = self.settings.clone();
+            cx.spawn(async move |this, cx| {
+                let res = spawn_tokio(async move { db.save_settings(&settings).await }).await;
+                let err = match res {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) | Err(e) => Some(format!("Couldn't save settings: {e:#}")),
+                };
+                if let Some(msg) = err {
+                    this.update(cx, |this, cx| {
+                        this.set_status(Status::Error(msg.into()), cx);
+                    })
+                    .ok();
+                }
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -379,24 +451,101 @@ impl Manager {
         cx.notify();
     }
 
-    fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn active_nav_index(&self) -> usize {
+        match self.view {
+            View::Home => 0,
+            View::Settings => match self.section {
+                Section::Client => 1,
+                Section::Graphics => 2,
+                Section::Launch => 3,
+            },
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "nav index is 0..=3")]
+    pub(super) fn nav_indicator_pos(&self, window: &Window) -> f32 {
+        let target = self.active_nav_index() as f32;
+        let (pos, moving) = Glide::value(self.nav_indicator_glide.as_ref(), target);
+        if moving {
+            window.request_animation_frame();
+        }
+        pos
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "nav index is 0..=3")]
+    pub(super) fn navigate_to(
+        &mut self,
+        view: View,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.place_focus.is_focused(window) {
             self.blur_place(window, cx);
         }
-        // Within Settings the list glides to the section; coming from Home it opens there.
-        self.pending_scroll = Some(self.view == View::Settings);
-        self.view = View::Settings;
+        self.account_menu_open = false;
+        let prev_idx = self.active_nav_index();
+        let (cur_pos, _) = Glide::value(self.nav_indicator_glide.as_ref(), prev_idx as f32);
+        self.view = view;
         self.section = section;
+        let next_idx = self.active_nav_index();
+        if next_idx != prev_idx {
+            self.nav_indicator_glide = Some(Glide::start(cur_pos, NAV_GLIDE_TIME));
+            self.view_entered_at = Instant::now();
+            self.main_scroll = SmoothScroll::default();
+        }
         cx.notify();
     }
 
+    fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.navigate_to(View::Settings, section, window, cx);
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.place_focus.is_focused(window) {
-            self.blur_place(window, cx);
-        }
-        self.view = View::Home;
+        self.navigate_to(View::Home, self.section, window, cx);
         window.focus(&self.root_focus, cx);
+    }
+
+    pub(super) fn toggle_account_menu(&mut self, cx: &mut Context<'_, Self>) {
+        self.account_menu_open = !self.account_menu_open;
+        if self.account_menu_open {
+            self.account_menu_opened_at = Instant::now();
+        }
         cx.notify();
+    }
+
+    pub(super) fn toggle_build_output(&mut self, cx: &mut Context<'_, Self>) {
+        let was_open = f32::from(u8::from(self.show_build_output));
+        let (cur, _) = Glide::value(self.output_glide.as_ref(), was_open);
+        self.show_build_output = !self.show_build_output;
+        self.output_glide = Some(Glide::start(cur, DISCLOSURE_TIME));
+        cx.notify();
+    }
+
+    pub(super) fn output_disclosure_t(&self, window: &Window) -> f32 {
+        let target = f32::from(u8::from(self.show_build_output));
+        let (x, moving) = Glide::value(self.output_glide.as_ref(), target);
+        if moving {
+            window.request_animation_frame();
+        }
+        x
+    }
+
+    pub(super) fn pipeline_progress(&self, pipe: &ActivePipeline, window: &Window) -> f32 {
+        let target = pipe.visual.progress_fraction();
+        let (x, moving) = Glide::value(self.progress_glide.as_ref(), target);
+        if moving {
+            window.request_animation_frame();
+        }
+        x.clamp(0.0, 1.0)
+    }
+
+    pub(super) fn select_place(&mut self, place_id: u64, cx: &mut Context<'_, Self>) {
+        self.place_text = place_id.to_string();
+        self.place_selected_all = false;
+        self.place_error = None;
+        self.settings.place = place_id;
+        self.changed(cx);
     }
 
     fn refresh_cache(&mut self, cx: &mut Context<'_, Self>) {
@@ -404,7 +553,9 @@ impl Manager {
         let cache = self.settings.cache_dir();
         self.settings.versions.sync_with_cache(&cache);
         let remote = self.readiness.remote_latest.clone();
+        let auth = self.readiness.auth.clone();
         self.readiness = Readiness::probe(&self.settings, remote);
+        self.readiness.auth = auth;
         if self.settings.versions == before {
             cx.notify();
         } else {
@@ -416,9 +567,438 @@ impl Manager {
     fn recheck_readiness(&mut self, cx: &mut Context<'_, Self>) {
         let cache = self.settings.cache_dir();
         self.settings.versions.sync_with_cache(&cache);
+        let auth = self.readiness.auth.clone();
         self.readiness = Readiness::probe(&self.settings, self.readiness.remote_latest.clone());
+        self.readiness.auth = auth;
         cx.notify();
         self.check_remote_latest(cx);
+    }
+
+    /// Validates `.secrets/roblosecurity` against Roblox asynchronously.
+    pub(super) fn check_auth(&mut self, cx: &mut Context<'_, Self>) {
+        let workdir = self.settings.workdir.clone();
+        if auth::has_cookie_file(&workdir) {
+            self.readiness.auth = AuthStatus::Checking;
+        } else {
+            self.readiness.auth = AuthStatus::Missing;
+            self.persist_account(None, cx);
+            cx.notify();
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res =
+                spawn_tokio(async move { auth::validate_stored_cookie(&workdir).await }).await;
+            let check = match res {
+                Ok(c) => c,
+                Err(e) => AuthCheck::NetworkError(e.to_string()),
+            };
+            this.update(cx, |this, cx| {
+                this.apply_auth_check(check, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_auth_check(&mut self, check: AuthCheck, cx: &mut Context<'_, Self>) {
+        match check {
+            AuthCheck::Valid(user) => {
+                self.readiness.auth = AuthStatus::SignedIn(user.clone());
+                self.persist_account(Some(user), cx);
+            }
+            AuthCheck::Missing => {
+                self.readiness.auth = AuthStatus::Missing;
+                self.persist_account(None, cx);
+            }
+            AuthCheck::Invalid => {
+                self.readiness.auth = AuthStatus::Invalid;
+                self.persist_account(None, cx);
+            }
+            AuthCheck::NetworkError(err) => {
+                self.readiness.auth = AuthStatus::NetworkError(err);
+            }
+        }
+        cx.notify();
+    }
+
+    fn persist_account(&self, user: Option<AuthenticatedUser>, cx: &mut Context<'_, Self>) {
+        let Some(db) = self.db.clone() else {
+            return;
+        };
+        cx.spawn(async move |_, _| {
+            let _ = spawn_tokio(async move {
+                match user {
+                    Some(u) => db.save_account(&u).await,
+                    None => db.clear_account().await,
+                }
+            })
+            .await;
+        })
+        .detach();
+    }
+
+    /// Launches a managed Chromium sign-in window and captures `.ROBLOSECURITY` over CDP.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "async Quick Login create/poll/redeem state machine"
+    )]
+    pub(super) fn start_quick_login(&mut self, cx: &mut Context<'_, Self>) {
+        // Cancel any previous Quick Login session first.
+        if let Some(prev) = self.quick_login.take() {
+            prev.cancel.store(true, Ordering::Relaxed);
+            if let Some((code, key)) = prev.active_code {
+                tokio_handle().spawn(async move { auth::cancel_quick_login(&code, &key).await });
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.quick_login = Some(QuickLoginModal {
+            opened_at: Instant::now(),
+            state: QuickLoginUiState::Loading,
+            code_copied_at: None,
+            cancel: Arc::clone(&cancel),
+            active_code: None,
+        });
+        cx.notify();
+
+        let workdir = self.settings.workdir.clone();
+        cx.spawn(async move |this, cx| {
+            let created = spawn_tokio(auth::create_quick_login()).await;
+            let session = match created {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) | Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(ql) = &mut this.quick_login
+                            && Arc::ptr_eq(&ql.cancel, &cancel)
+                        {
+                            ql.state = QuickLoginUiState::Error(format!("{e:#}").into());
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+
+            if cancel.load(Ordering::Relaxed) {
+                let code = session.code;
+                let key = session.private_key;
+                tokio_handle().spawn(async move { auth::cancel_quick_login(&code, &key).await });
+                return;
+            }
+
+            let qr_image = session
+                .qr_png
+                .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+            let code = session.code.clone();
+            let private_key = session.private_key.clone();
+
+            let still_open = this
+                .update(cx, |this, cx| {
+                    if let Some(ql) = &mut this.quick_login
+                        && Arc::ptr_eq(&ql.cancel, &cancel)
+                    {
+                        ql.active_code = Some((code.clone(), private_key.clone()));
+                        ql.state = QuickLoginUiState::Ready {
+                            code: code.clone(),
+                            qr_image: qr_image.clone(),
+                            linked_account: None,
+                            redeeming: false,
+                        };
+                        cx.notify();
+                        return true;
+                    }
+                    false
+                })
+                .unwrap_or(false);
+
+            if !still_open {
+                return;
+            }
+
+            // Poll Roblox's Quick Login status endpoint every 2 seconds until validated or cancelled.
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let poll_code = code.clone();
+                let poll_key = private_key.clone();
+                let status = spawn_tokio(async move {
+                    auth::poll_quick_login_status(&poll_code, &poll_key).await
+                })
+                .await;
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                match status {
+                    Ok(Ok(QuickLoginStatus::UserLinked { account_name })) => {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(ql) = &mut this.quick_login
+                                && Arc::ptr_eq(&ql.cancel, &cancel)
+                                && let QuickLoginUiState::Ready { linked_account, .. } =
+                                    &mut ql.state
+                            {
+                                *linked_account = account_name;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Ok(Ok(QuickLoginStatus::Validated)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(ql) = &mut this.quick_login
+                                && Arc::ptr_eq(&ql.cancel, &cancel)
+                                && let QuickLoginUiState::Ready { redeeming, .. } = &mut ql.state
+                            {
+                                *redeeming = true;
+                                cx.notify();
+                            }
+                        });
+                        let r_workdir = workdir.clone();
+                        let r_code = code.clone();
+                        let r_key = private_key.clone();
+                        let redeemed = spawn_tokio(async move {
+                            auth::redeem_quick_login(&r_workdir, &r_code, &r_key).await
+                        })
+                        .await;
+                        let _ = this.update(cx, |this, cx| {
+                            match redeemed {
+                                Ok(Ok(user)) => {
+                                    this.quick_login = None;
+                                    this.readiness.auth = AuthStatus::SignedIn(user.clone());
+                                    this.persist_account(Some(user.clone()), cx);
+                                    this.set_status(
+                                        Status::Info(format!("Signed in as @{}", user.name).into()),
+                                        cx,
+                                    );
+                                }
+                                Ok(Err(e)) | Err(e) => {
+                                    if let Some(ql) = &mut this.quick_login
+                                        && Arc::ptr_eq(&ql.cancel, &cancel)
+                                    {
+                                        ql.state =
+                                            QuickLoginUiState::Error(format!("{e:#}").into());
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Ok(Ok(QuickLoginStatus::ExpiredOrCancelled)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(ql) = &mut this.quick_login
+                                && Arc::ptr_eq(&ql.cancel, &cancel)
+                            {
+                                ql.active_code = None;
+                                ql.state = QuickLoginUiState::Expired;
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    Ok(Ok(QuickLoginStatus::Created) | Err(_)) | Err(_) => {
+                        // Still waiting or transient network hiccup; keep polling.
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn close_quick_login(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(ql) = self.quick_login.take() {
+            ql.cancel.store(true, Ordering::Relaxed);
+            if let Some((code, key)) = ql.active_code {
+                tokio_handle().spawn(async move { auth::cancel_quick_login(&code, &key).await });
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn copy_quick_login_code(&mut self, code: String, cx: &mut Context<'_, Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code));
+        if let Some(ql) = &mut self.quick_login {
+            ql.code_copied_at = Some(Instant::now());
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_TTL).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn start_browser_login(&mut self, cx: &mut Context<'_, Self>) {
+        if self.login_cancel.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.login_cancel = Some(cancel.clone());
+        self.set_status(
+            Status::Info("Complete sign-in in the browser window…".into()),
+            cx,
+        );
+
+        let workdir = self.settings.workdir.clone();
+        cx.spawn(async move |this, cx| {
+            let res =
+                spawn_tokio(async move { auth::run_browser_login(&workdir, cancel).await }).await;
+            this.update(cx, |this, cx| {
+                this.login_cancel = None;
+                match res {
+                    Ok(Ok(BrowserLoginOutcome::SignedIn(user))) => {
+                        let name = user.name.clone();
+                        this.readiness.auth = AuthStatus::SignedIn(user.clone());
+                        this.persist_account(Some(user), cx);
+                        this.set_status(Status::Info(format!("Signed in as @{name}").into()), cx);
+                    }
+                    Ok(Ok(BrowserLoginOutcome::Cancelled)) => {
+                        this.set_status(Status::Info("Sign-in cancelled".into()), cx);
+                    }
+                    Ok(Err(e)) | Err(e) => {
+                        this.set_status(Status::Error(format!("Sign-in failed: {e:#}").into()), cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn cancel_login(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(cancel) = self.login_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+            self.set_status(Status::Info("Sign-in cancelled".into()), cx);
+        }
+    }
+
+    pub(super) fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
+        let workdir = self.settings.workdir.clone();
+        self.readiness.auth = AuthStatus::Missing;
+        self.persist_account(None, cx);
+        cx.spawn(async move |this, cx| {
+            let res = spawn_tokio(async move { auth::delete_cookie(&workdir).await }).await;
+            this.update(cx, |this, cx| match res {
+                Ok(Ok(())) => this.set_status(Status::Info("Signed out".into()), cx),
+                Ok(Err(e)) | Err(e) => {
+                    this.set_status(
+                        Status::Error(format!("Couldn't remove cookie: {e:#}").into()),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn check_protocol_registration(cx: &mut Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok(registered) =
+                spawn_tokio(async move { protocol::is_protocol_registered().await }).await
+            {
+                this.update(cx, |this, cx| {
+                    this.protocol_registered = registered;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn register_protocol(cx: &mut Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = spawn_tokio(async move { protocol::register_protocol_handler().await }).await;
+            this.update(cx, |this, cx| match res {
+                Ok(Ok(())) => {
+                    this.protocol_registered = true;
+                    this.set_status(
+                        Status::Info("Registered as roblox-player: launcher".into()),
+                        cx,
+                    );
+                }
+                Ok(Err(e)) | Err(e) => {
+                    this.set_status(
+                        Status::Error(format!("Couldn't register protocol: {e:#}").into()),
+                        cx,
+                    );
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Handles a `roblox-player:` / `roblox:` browser launch URI: redeems `gameinfo` ticket for
+    /// `.ROBLOSECURITY` if present, saves it, and launches the target place when ready.
+    fn handle_launch_uri(&mut self, uri: LaunchUri, cx: &mut Context<'_, Self>) {
+        if let Some(place_id) = uri.place_id {
+            self.settings.place = place_id;
+            self.place_text = place_id.to_string();
+            self.changed(cx);
+        }
+
+        let workdir = self.settings.workdir.clone();
+        let should_launch = uri.place_id.is_some();
+
+        if let Some(ticket) = uri.auth_ticket {
+            self.readiness.auth = AuthStatus::Checking;
+            self.set_status(Status::Info("Signing in from browser link…".into()), cx);
+            cx.spawn(async move |this, cx| {
+                let res =
+                    spawn_tokio(async move { auth::redeem_auth_ticket(&workdir, &ticket).await })
+                        .await;
+                this.update(cx, |this, cx| match res {
+                    Ok(Ok(user)) => {
+                        let name = user.name.clone();
+                        this.readiness.auth = AuthStatus::SignedIn(user.clone());
+                        this.persist_account(Some(user), cx);
+                        if should_launch && matches!(this.readiness.action(), LaunchAction::Play) {
+                            this.spawn_charon(cx);
+                        } else {
+                            this.set_status(
+                                Status::Info(
+                                    format!("Signed in as @{name} — finish setup to launch").into(),
+                                ),
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(Err(e)) | Err(e) => {
+                        this.set_status(
+                            Status::Error(format!("Browser ticket failed: {e:#}").into()),
+                            cx,
+                        );
+                        this.check_auth(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            self.readiness.auth = AuthStatus::Checking;
+            cx.spawn(async move |this, cx| {
+                let res =
+                    spawn_tokio(async move { auth::validate_stored_cookie(&workdir).await }).await;
+                let check = match res {
+                    Ok(c) => c,
+                    Err(e) => AuthCheck::NetworkError(e.to_string()),
+                };
+                this.update(cx, |this, cx| {
+                    let valid = matches!(check, AuthCheck::Valid(_));
+                    this.apply_auth_check(check, cx);
+                    if valid
+                        && should_launch
+                        && matches!(this.readiness.action(), LaunchAction::Play)
+                    {
+                        this.spawn_charon(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn check_remote_latest(&self, cx: &mut Context<'_, Self>) {
@@ -488,9 +1068,9 @@ impl Manager {
         self.changed(cx);
     }
 
-    /// Primary button / `Ctrl+Enter`: runs Install, Update, or Play depending on readiness.
+    /// Primary button / `Ctrl+Enter`: runs Install, Update, Sign in, or Play depending on readiness.
     fn primary_action(&mut self, cx: &mut Context<'_, Self>) {
-        if self.active_pipeline.is_some() {
+        if self.active_pipeline.is_some() || self.verifying_launch {
             return;
         }
         match self.readiness.action() {
@@ -504,6 +1084,7 @@ impl Manager {
                 compile_client,
                 ..
             } => self.start_install_pipeline(build_engine, compile_client, cx),
+            LaunchAction::SignIn { .. } => self.start_quick_login(cx),
             LaunchAction::Play => self.launch(cx),
         }
     }
@@ -798,7 +1379,61 @@ impl Manager {
         }
     }
 
+    /// Verifies `.ROBLOSECURITY` asynchronously before starting `charon run`.
     fn launch(&mut self, cx: &mut Context<'_, Self>) {
+        if self.verifying_launch || self.active_pipeline.is_some() {
+            return;
+        }
+        self.verifying_launch = true;
+        self.set_status(Status::Info("Verifying session…".into()), cx);
+
+        let workdir = self.settings.workdir.clone();
+        cx.spawn(async move |this, cx| {
+            let res =
+                spawn_tokio(async move { auth::validate_stored_cookie(&workdir).await }).await;
+            let check = match res {
+                Ok(c) => c,
+                Err(e) => AuthCheck::NetworkError(e.to_string()),
+            };
+            this.update(cx, |this, cx| {
+                this.verifying_launch = false;
+                match check {
+                    AuthCheck::Valid(user) => {
+                        this.readiness.auth = AuthStatus::SignedIn(user.clone());
+                        this.persist_account(Some(user), cx);
+                        this.spawn_charon(cx);
+                    }
+                    AuthCheck::Missing => {
+                        this.readiness.auth = AuthStatus::Missing;
+                        this.persist_account(None, cx);
+                        this.set_status(
+                            Status::Error("Not signed in — sign in to launch".into()),
+                            cx,
+                        );
+                    }
+                    AuthCheck::Invalid => {
+                        this.readiness.auth = AuthStatus::Invalid;
+                        this.persist_account(None, cx);
+                        this.set_status(
+                            Status::Error("Session expired — sign in again".into()),
+                            cx,
+                        );
+                    }
+                    AuthCheck::NetworkError(err) => {
+                        this.readiness.auth = AuthStatus::NetworkError(err.clone());
+                        this.set_status(
+                            Status::Error(format!("Couldn't verify session: {err}").into()),
+                            cx,
+                        );
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn spawn_charon(&mut self, cx: &mut Context<'_, Self>) {
         let place = self.settings.place;
         let mut args = self.settings.run_args();
         args.push("--status-json".into());
@@ -919,14 +1554,6 @@ impl Manager {
             .join(" ")
     }
 
-    fn has_cookie(&self) -> bool {
-        self.settings
-            .workdir
-            .join(".secrets")
-            .join("roblosecurity")
-            .is_file()
-    }
-
     fn on_place_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let keystroke = &ev.keystroke;
         self.place_error = None;
@@ -1000,29 +1627,60 @@ impl Manager {
 }
 
 impl Render for Manager {
+    #[expect(clippy::too_many_lines, reason = "root workspace shell render")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if self.view == View::Settings {
-            if let Some(animate) = self.pending_scroll {
-                if self
-                    .settings_scroll
-                    .go_to_item(self.section.index(), animate)
-                {
-                    self.pending_scroll = None;
-                } else {
-                    window.request_animation_frame();
-                }
+        self.main_scroll.apply(window);
+
+        // Smoothly retarget the pipeline progress bar glide whenever the real fraction moves.
+        if let Some(pipe) = &self.active_pipeline {
+            let target = pipe.visual.progress_fraction();
+            if (target - self.progress_last_target).abs() > 0.002 {
+                let (cur, _) =
+                    Glide::value(self.progress_glide.as_ref(), self.progress_last_target);
+                self.progress_glide = Some(Glide::start(cur, PROGRESS_GLIDE_TIME));
+                self.progress_last_target = target;
             }
-            self.settings_scroll.apply(window);
-            if self.pending_scroll.is_none()
-                && let Some(active) = self.settings_scroll.active_item(Section::ALL.len())
-            {
-                self.section = Section::from_index(active);
-            }
+        } else {
+            self.progress_glide = None;
+            self.progress_last_target = 0.0;
         }
-        let view = match self.view {
-            View::Home => self.home(window, cx).into_any_element(),
-            View::Settings => self.settings_view(window, cx).into_any_element(),
+
+        let enter_p = enter_progress(self.view_entered_at, VIEW_ENTER_TIME, window);
+        let slide_y = (1.0 - enter_p) * 8.0;
+
+        let stage_inner = match self.view {
+            View::Home => self.home_content(window, cx).into_any_element(),
+            View::Settings => self.settings_content(window, cx).into_any_element(),
         };
+        let bar = self.main_scroll.scrollbar_metrics();
+
+        let main_stage = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(theme::canvas())
+            .child(
+                div()
+                    .id("main-scroll")
+                    .track_scroll(self.main_scroll.handle())
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        this.main_scroll.wheel(event.delta, window.line_height());
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .pt(px(slide_y))
+                            .opacity(enter_p)
+                            .child(stage_inner),
+                    ),
+            )
+            .when_some(bar, |d, (top, height)| d.child(scrollbar(top, height)));
+
         div()
             .track_focus(&self.root_focus)
             .on_mouse_down(
@@ -1030,6 +1688,10 @@ impl Render for Manager {
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     if this.place_focus.is_focused(window) {
                         this.blur_place(window, cx);
+                    }
+                    if this.account_menu_open {
+                        this.account_menu_open = false;
+                        cx.notify();
                     }
                 }),
             )
@@ -1041,16 +1703,24 @@ impl Render for Manager {
                 }),
             )
             .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
-                // Escape leaves the place field first, then cancels an active pipeline, then
-                // closes Settings.
-                if this.place_focus.is_focused(window) {
+                // Escape closes Quick Login / account popover / place field first, then cancels
+                // login/pipeline, then returns to Install & Launch.
+                if this.quick_login.is_some() {
+                    this.close_quick_login(cx);
+                } else if this.account_menu_open {
+                    this.account_menu_open = false;
+                    cx.notify();
+                } else if this.place_focus.is_focused(window) {
                     this.blur_place(window, cx);
+                } else if this.login_cancel.is_some() {
+                    this.cancel_login(cx);
                 } else if this.active_pipeline.is_some() && this.view == View::Home {
                     this.cancel_pipeline(cx);
                 } else if this.view == View::Settings {
                     this.close_settings(window, cx);
                 }
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1058,56 +1728,58 @@ impl Render for Manager {
             .font_family(theme::SANS)
             .text_sm()
             .text_color(theme::ink())
-            .child(view)
+            .child(Self::top_bar(self.view == View::Settings))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.sidebar(window, cx))
+                    .child(main_stage),
+            )
+            .when_some(self.quick_login.as_ref(), |d, modal| {
+                d.child(Self::quick_login_modal(modal, window, cx))
+            })
     }
 }
 
-// Pieces both views use.
+// Pieces shared across views.
 impl Manager {
-    /// Top bar shared by Home and Settings so toggling feels seamless with zero layout jump.
-    fn top_bar<R: IntoElement>(
-        subtitle: Option<&'static str>,
-        right: R,
-    ) -> impl IntoElement + use<R> {
-        let brand = if let Some(label) = subtitle {
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(brand_mark(22.))
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap_2()
-                        .child(display("Charon", 21.))
-                        .child(div().text_color(theme::line_strong()).child("/"))
-                        .child(div().text_color(theme::ink_soft()).child(label)),
-                )
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(brand_logotype(26.))
-                .child(
-                    div()
-                        .pt(px(2.))
-                        .child(meta(concat!("v", env!("CARGO_PKG_VERSION")))),
-                )
-        };
+    /// Persistent top application header (`64px`, `bg-surface-container-low`), matching Stitch.
+    fn top_bar(is_settings: bool) -> impl IntoElement {
         div()
             .flex_none()
-            .h(px(60.))
-            .px(theme::GRID)
+            .h(px(64.))
+            .px(px(24.))
             .flex()
             .items_center()
             .justify_between()
             .border_b_1()
             .border_color(theme::line())
-            .bg(theme::canvas())
-            .child(brand)
-            .child(right)
+            .bg(theme::surface_low())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(brand_mark(28.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.))
+                            .child(display("Charon", 20.))
+                            .child(if is_settings {
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(theme::ink_soft())
+                                    .child("/  Settings")
+                                    .into_any_element()
+                            } else {
+                                meta(concat!("v", env!("CARGO_PKG_VERSION"))).into_any_element()
+                            }),
+                    ),
+            )
     }
 
     /// Experience place-ID input: type digits, Ctrl+A, Ctrl+C, or Ctrl+V a full link.
@@ -1123,49 +1795,70 @@ impl Manager {
         let border = if has_error {
             theme::fault()
         } else if editing {
-            theme::violet()
-        } else if compact {
-            theme::line_strong()
+            theme::violet_light()
         } else {
             theme::line()
         };
+        let friendly_name = (!compact)
+            .then(|| home::place_friendly_name(self.settings.place))
+            .flatten();
+
         div()
             .id(id)
             .track_focus(&self.place_focus)
-            .when(compact, |d| d.w(px(212.)).h(px(36.)).px_3().rounded(px(8.)))
-            .when(!compact, |d| d.flex_1().h(px(48.)).px_4().rounded(px(10.)))
+            .when(compact, |d| d.w(px(220.)).h(px(36.)).px(px(12.)))
+            .when(!compact, |d| d.flex_1().h(px(42.)).px(px(16.)))
+            .rounded(px(8.))
             .flex()
             .items_center()
+            .justify_between()
+            .gap(px(8.))
             .bg(theme::well())
             .border_1()
             .border_color(border)
-            .font_family(theme::MONO)
-            .when(!compact, |d| d.text_size(px(15.)))
             .cursor_text()
             .when(!editing && !has_error, |d| {
-                d.hover(|s| s.border_color(theme::ink_muted()))
+                d.hover(|s| s.border_color(theme::outline()))
             })
-            .child(if self.place_text.is_empty() {
+            .child(
                 div()
-                    .text_color(theme::ink_muted())
-                    .child("place ID or link")
-            } else {
-                div()
-                    .px(px(2.))
-                    .rounded(px(3.))
-                    .when(editing && self.place_selected_all, |d| {
-                        d.bg(theme::violet().alpha(0.32))
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .font_family(theme::MONO)
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(if self.place_text.is_empty() {
+                        div()
+                            .text_color(theme::outline())
+                            .child("Place ID or experience link")
+                    } else {
+                        div()
+                            .px(px(2.))
+                            .rounded(px(3.))
+                            .when(editing && self.place_selected_all, |d| {
+                                d.bg(theme::violet().alpha(0.32))
+                            })
+                            .text_color(theme::ink())
+                            .child(SharedString::from(self.place_text.clone()))
                     })
-                    .text_color(theme::ink())
-                    .child(SharedString::from(self.place_text.clone()))
-            })
-            .when(editing && !self.place_selected_all, |d| {
+                    .when(editing && !self.place_selected_all, |d| {
+                        d.child(
+                            div()
+                                .ml(px(1.))
+                                .w(px(1.5))
+                                .h(px(17.))
+                                .bg(theme::violet_light()),
+                        )
+                    }),
+            )
+            .when_some(friendly_name, |d, name| {
                 d.child(
                     div()
-                        .ml(px(1.))
-                        .w(px(1.5))
-                        .h(px(17.))
-                        .bg(theme::violet_light()),
+                        .flex_none()
+                        .text_size(px(13.))
+                        .text_color(theme::ink_soft())
+                        .child(name),
                 )
             })
             .on_mouse_down(

@@ -1,10 +1,10 @@
-//! The settings menu: graphics overrides, client build, launch options.
+//! Clean, card-free, separated technical inspector views for Graphics, Client build, and Launch.
 
 use std::time::{Instant, SystemTime};
 
 use charon_webclient::graphics::{GRAPHICS_OVERRIDES, GraphicsOverride};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement as _, ScrollEvent,
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::*, px,
 };
 
@@ -13,249 +13,256 @@ use crate::settings::{Channel, MEMORY_CHOICES};
 use crate::theme;
 use crate::versions::{self, Build};
 use crate::widgets::{
-    chrome_button, display, kbd, meta, radio, scrollbar, setting_row, switch, text_link,
+    copy_icon, display, icon_monitor_pulse, icon_native_res, icon_quality_bars,
+    icon_webgl_triangle, meta, radio, secondary_button, switch,
 };
 
 impl Manager {
-    pub(super) fn settings_view(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
-        let done = chrome_button("close-settings")
-            .child("Done")
-            .child(kbd("Esc"))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.close_settings(window, cx);
-            }));
-        let sections: [AnyElement; 3] = [
-            self.graphics_section(window, cx).into_any_element(),
-            self.client_section(cx).into_any_element(),
-            self.launch_section(window, cx).into_any_element(),
-        ];
-        let bar = self.settings_scroll.scrollbar_metrics();
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(Self::top_bar(Some("Settings"), done))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.section_index(cx))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .id("settings-scroll")
-                                    .track_scroll(self.settings_scroll.handle())
-                                    .on_scroll(cx.listener(
-                                        |this, event: &ScrollEvent, window, cx| {
-                                            this.settings_scroll
-                                                .wheel(event.delta, window.line_height());
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .px(px(44.))
-                                    .children(sections),
-                            )
-                            .when_some(bar, |d, (top, height)| d.child(scrollbar(top, height))),
-                    ),
-            )
-    }
-
-    fn section_index(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
-        let on_count = GRAPHICS_OVERRIDES
-            .iter()
-            .filter(|o| self.settings.graphics_on(o.id))
-            .count();
-        let summary = |section: Section| -> SharedString {
-            match section {
-                Section::Graphics => {
-                    format!("{on_count}/{} active", GRAPHICS_OVERRIDES.len()).into()
-                }
-                Section::Client => match self.settings.channel {
-                    Channel::Latest => "Latest".into(),
-                    Channel::Previous => "Previous".into(),
-                },
-                Section::Launch => format!("{} GiB", self.settings.memory_mb / 1024).into(),
-            }
-        };
-
-        let workdir_label = self
-            .settings
-            .workdir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map_or_else(
-                || self.settings.workdir.display().to_string(),
-                ToOwned::to_owned,
-            );
-
-        let nav = div().flex().flex_col().gap_1().children(
-            Section::ALL
-                .into_iter()
-                .map(|section| self.section_index_item(section, summary(section), cx)),
-        );
-
-        div()
-            .flex_none()
-            .w(px(220.))
-            .py_6()
-            .px_3()
-            .border_r_1()
-            .border_color(theme::line())
-            .bg(theme::well())
-            .flex()
-            .flex_col()
-            .justify_between()
-            .child(nav)
-            .child(
-                div()
-                    .px_3()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(theme::line())
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(meta(format!("workdir: {workdir_label}")).truncate())
-                    .child(div().flex().child(
-                        text_link("refresh-cache", "Refresh build cache").on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.refresh_cache(cx)),
-                        ),
-                    )),
-            )
-    }
-
-    fn section_index_item(
-        &self,
-        section: Section,
-        summary: SharedString,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
-        let current = section == self.section;
-        div()
-            .id(("section", section.index()))
-            .px_3()
-            .py_2()
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .gap_3()
-            .cursor_pointer()
-            .when(current, |d| d.bg(theme::surface()).text_color(theme::ink()))
-            .when(!current, |d| {
-                d.text_color(theme::ink_soft())
-                    .hover(|s| s.bg(theme::surface()).text_color(theme::ink()))
-                    .active(|s| s.bg(theme::canvas()))
-            })
-            .child(
-                // Selection mark in the mechanism accent.
-                div()
-                    .w(px(2.))
-                    .h(px(20.))
-                    .rounded_full()
-                    .when(current, |d| d.bg(theme::violet())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .when(current, |d| d.font_weight(FontWeight::MEDIUM))
-                            .child(section.title()),
-                    )
-                    .child(meta(summary)),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_settings(section, window, cx);
-            }))
-    }
-
-    fn graphics_section(
+    pub(super) fn settings_content(
         &self,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement + use<> {
-        let rows: Vec<_> = GRAPHICS_OVERRIDES
+        let body: AnyElement = match self.section {
+            Section::Graphics => self.graphics_tab(window, cx).into_any_element(),
+            Section::Client => self.client_tab(cx).into_any_element(),
+            Section::Launch => self.launch_tab(window, cx).into_any_element(),
+        };
+
+        div()
+            .px(px(32.))
+            .py(px(28.))
+            .w_full()
+            .max_w(px(880.))
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(body)
+    }
+
+    // --- Graphics Tab (matches Stitch "Settings: Graphics") ---------------------------------
+
+    fn graphics_tab(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
+        let on_count = GRAPHICS_OVERRIDES
             .iter()
-            .enumerate()
-            .map(|(ix, o)| self.override_row(ix > 0, o, window, cx))
-            .collect();
-        let any_off = !self.settings.graphics_off.is_empty();
-        section(
-            Section::Graphics,
-            "The web client ships tuned for phones. Each override makes it render more like the desktop app. Frame-rate caps are never changed.",
-        )
-        .child(group_box().children(rows))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pt_3()
-                .px_1()
-                .child(meta("All overrides are on by default."))
-                .when(any_off, |d| {
-                    d.child(text_link("restore", "Turn all on").on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| this.turn_all_overrides_on(cx),
-                    )))
-                }),
-        )
+            .filter(|o| self.settings.graphics_on(o.id))
+            .count();
+        let all_on = on_count == GRAPHICS_OVERRIDES.len();
+
+        let turn_all_btn = div()
+            .id("turn-all-on")
+            .flex_none()
+            .h(px(30.))
+            .px(px(14.))
+            .rounded(px(8.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::line())
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme::ink())
+            .when(all_on, |d| d.opacity(0.4))
+            .when(!all_on, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme::surface_high()).border_color(theme::outline()))
+                    .active(|s| s.bg(theme::well()))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.turn_all_overrides_on(cx);
+                    }))
+            })
+            .child("Turn all on");
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(display("Graphics", 36.))
+                    .child(turn_all_btn),
+            )
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(theme::ink_soft())
+                    .child(
+                        "The web client is tuned for phones. Each override below makes it render \
+                         like the desktop app. Frame-rate caps are not changed.",
+                    ),
+            );
+
+        let rows = div()
+            .flex()
+            .flex_col()
+            .border_y_1()
+            .border_color(theme::line())
+            .children(
+                GRAPHICS_OVERRIDES
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, o)| self.override_row(ix, o, window, cx)),
+            );
+
+        let cmd_summary: SharedString = if all_on {
+            "All overrides on, no extra flags".into()
+        } else {
+            format!("{on_count} of {} overrides on", GRAPHICS_OVERRIDES.len()).into()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(header)
+            .child(rows)
+            .child(self.launch_command_section(cmd_summary, cx))
     }
 
     fn override_row(
         &self,
-        divider: bool,
+        index: usize,
         o: &'static GraphicsOverride,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement + use<> {
         let on = self.settings.graphics_on(o.id);
-        let flags = o
-            .flags
-            .iter()
-            .map(|(k, v)| SharedString::from(format!("{k} = {v}")));
+        let knob_x = self.knob(o.id, on, window);
+        let icon_color = theme::mix(theme::outline(), theme::violet_light(), knob_x);
+        let icon: AnyElement = match index {
+            0 => icon_monitor_pulse(icon_color).into_any_element(),
+            1 => icon_quality_bars(icon_color).into_any_element(),
+            2 => icon_native_res(icon_color).into_any_element(),
+            _ => icon_webgl_triangle(icon_color).into_any_element(),
+        };
+
+        let flag_pills =
+            div()
+                .pt(px(4.))
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(o.flags.iter().map(|(k, v)| {
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::line())
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(if on {
+                            theme::ink_soft()
+                        } else {
+                            theme::outline()
+                        })
+                        .when(!on, gpui::Styled::line_through)
+                        .child(format!("{k}={v}"))
+                }));
+
         div()
             .id(o.id)
-            .when(divider, |d| d.border_t_1().border_color(theme::line()))
+            .when(index > 0, |d| d.border_t_1().border_color(theme::line()))
+            .py(px(18.))
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(24.))
             .cursor_pointer()
-            .hover(|s| s.bg(theme::surface_hover()))
-            .active(|s| s.bg(theme::well()))
-            .child(setting_row(
-                o.label,
-                o.description,
-                flags,
-                switch(self.knob(o.id, on, window)),
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .child(div().mt(px(2.)).child(icon))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .line_height(px(22.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::ink())
+                                    .child(o.label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(20.))
+                                    .text_color(theme::ink_soft())
+                                    .child(o.description),
+                            )
+                            .child(flag_pills),
+                    ),
+            )
+            .child(div().mt(px(2.)).child(switch(knob_x)))
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_override(o.id, cx)),
             )
     }
 
-    fn client_section(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
+    // --- Client Build Tab -------------------------------------------------------------------
+
+    fn client_tab(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
         let versions = &self.settings.versions;
         let now = versions::unix_secs(SystemTime::now());
-        let latest = build_choice(
-            "latest",
+
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(display("Client build", 36.))
+                    .child(
+                        secondary_button("refresh-cache")
+                            .child("Refresh build cache")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.refresh_cache(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(theme::ink_soft())
+                    .child(
+                        "Charon keeps the current build and the one before it. Anything older is \
+                         cleaned up automatically.",
+                    ),
+            );
+
+        let latest = build_choice_row(
+            "channel-latest",
             false,
             "Latest",
-            "Follows production. charon moves to each new build when you launch.",
+            "Follows production. Charon moves to each new build when you launch.",
             versions.current.as_ref(),
             now,
             self.settings.channel == Channel::Latest,
@@ -264,9 +271,10 @@ impl Manager {
             this.settings.channel = Channel::Latest;
             this.changed(cx);
         }));
-        let previous = match &versions.previous {
-            Some(b) => build_choice(
-                "previous",
+
+        let previous: AnyElement = match &versions.previous {
+            Some(b) => build_choice_row(
+                "channel-previous",
                 true,
                 "Previous",
                 "The build you were on before the last update. Switch to it if the new one breaks.",
@@ -282,27 +290,46 @@ impl Manager {
             None => div()
                 .border_t_1()
                 .border_color(theme::line())
-                .child(choice_body(
+                .py(px(24.))
+                .child(choice_row_body(
                     false,
                     true,
                     "Previous",
                     "Nothing here yet. After the next update, the build you're on now is kept here so you can switch back.",
-                    meta("no previous build"),
+                    meta("no previous build").text_color(theme::outline()),
                 ))
                 .into_any_element(),
         };
-        section(
-            Section::Client,
-            "charon keeps the current build and the one before it. Anything older is deleted.",
+
+        div().flex().flex_col().gap(px(32.)).child(header).child(
+            div()
+                .flex()
+                .flex_col()
+                .border_y_1()
+                .border_color(theme::line())
+                .child(latest)
+                .child(previous),
         )
-        .child(group_box().child(latest).child(previous))
     }
 
-    fn launch_section(
-        &self,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
+    // --- Launch Tab -------------------------------------------------------------------------
+
+    #[expect(clippy::too_many_lines, reason = "declarative GPUI element tree")]
+    fn launch_tab(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(display("Launch", 36.))
+            .child(
+                div()
+                    .max_w(px(560.))
+                    .text_size(px(14.))
+                    .line_height(px(22.))
+                    .text_color(theme::ink_soft())
+                    .child("How Charon runs the experience. Changes are saved automatically."),
+            );
+
         let place_control = div()
             .flex()
             .flex_col()
@@ -313,18 +340,18 @@ impl Manager {
                 d.child(meta(err).text_color(theme::fault()))
             });
 
+        let stats_knob = self.knob("stats-overlay", self.settings.show_debug, window);
         let stats_row = div()
             .id("stats-overlay-row")
             .border_t_1()
             .border_color(theme::line())
+            .py(px(24.))
             .cursor_pointer()
-            .hover(|s| s.bg(theme::surface_hover()))
-            .active(|s| s.bg(theme::well()))
-            .child(setting_row(
+            .child(inspector_row(
                 "Stats overlay",
-                "Frame rate, frame time and memory drawn over the game.",
-                [SharedString::from("--show-debug")],
-                switch(self.knob("stats-overlay", self.settings.show_debug, window)),
+                "Frame rate, frame time, and memory drawn over the game.",
+                Some("--show-debug"),
+                switch(stats_knob),
             ))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.flip("stats-overlay", this.settings.show_debug);
@@ -332,32 +359,80 @@ impl Manager {
                 this.changed(cx);
             }));
 
-        section(
-            Section::Launch,
-            "How charon runs the experience. Changes are saved as you make them.",
-        )
-        .child(
-            group_box()
-                .child(setting_row(
-                    "Experience",
-                    "Type a place ID, or paste the experience's link with Ctrl+V.",
-                    [],
-                    place_control,
-                ))
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(theme::line())
-                        .child(setting_row(
-                            "Memory",
-                            "How much memory the client may use. Large worlds need 4 GiB.",
-                            [SharedString::from("--memory-mb")],
-                            self.memory_picker(cx),
-                        )),
-                )
-                .child(stats_row),
-        )
-        .child(self.command_block(cx))
+        let protocol_btn = secondary_button("register-protocol")
+            .child(if self.protocol_registered {
+                "Re-register"
+            } else {
+                "Register"
+            })
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                Self::register_protocol(cx);
+            }));
+
+        let protocol_hint = if self.protocol_registered {
+            "Registered for roblox-player: links. Clicking Play on roblox.com launches Charon."
+        } else {
+            "Register Charon as the roblox-player: handler so Play buttons in your browser open here."
+        };
+
+        let workdir_display = self.settings.workdir.display().to_string();
+
+        let rows = div()
+            .flex()
+            .flex_col()
+            .border_y_1()
+            .border_color(theme::line())
+            .child(div().py(px(24.)).child(inspector_row(
+                "Experience",
+                "Type a place ID, or paste the experience's link with Ctrl+V.",
+                None,
+                place_control,
+            )))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .py(px(24.))
+                    .child(inspector_row(
+                        "Memory",
+                        "How much linear memory the client may use. Large worlds need 4 GiB.",
+                        Some("--memory-mb"),
+                        self.memory_picker(cx),
+                    )),
+            )
+            .child(stats_row)
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .py(px(24.))
+                    .child(inspector_row(
+                        "Browser launcher",
+                        protocol_hint,
+                        Some("x-scheme-handler/roblox-player"),
+                        protocol_btn,
+                    )),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .py(px(24.))
+                    .child(inspector_row(
+                        "Workspace",
+                        "Directory holding the .cache/ and .secrets/ folders.",
+                        None,
+                        meta(workdir_display).text_color(theme::ink_soft()),
+                    )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(32.))
+            .child(header)
+            .child(rows)
+            .child(self.launch_command_section("Exact command run on launch".into(), cx))
     }
 
     fn memory_picker(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
@@ -366,7 +441,7 @@ impl Manager {
             .flex_none()
             .p(px(3.))
             .gap(px(3.))
-            .rounded(px(9.))
+            .rounded(px(8.))
             .bg(theme::well())
             .border_1()
             .border_color(theme::line())
@@ -374,21 +449,21 @@ impl Manager {
                 let selected = self.settings.memory_mb == mb;
                 div()
                     .id(("memory", mb))
-                    .h(px(26.))
-                    .px_3()
+                    .h(px(28.))
+                    .px(px(12.))
                     .flex()
                     .items_center()
                     .rounded(px(6.))
                     .font_family(theme::MONO)
-                    .text_xs()
+                    .text_size(px(12.))
                     .cursor_pointer()
                     .when(selected, |d| {
                         d.bg(theme::violet())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::on_accent())
+                            .text_color(theme::on_primary())
                     })
                     .when(!selected, |d| {
-                        d.text_color(theme::ink_muted())
+                        d.text_color(theme::ink_soft())
                             .hover(|s| s.text_color(theme::ink()).bg(theme::surface()))
                             .active(|s| s.bg(theme::canvas()))
                     })
@@ -400,105 +475,181 @@ impl Manager {
             }))
     }
 
-    /// The exact command Play runs, with a copy control.
-    fn command_block(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
+    /// Launch command block matching Stitch's `Launch command` section.
+    fn launch_command_section(
+        &self,
+        summary: SharedString,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
         let copied = self
             .copied_at
             .is_some_and(|t: Instant| t.elapsed() < COPIED_TTL);
+
         div()
-            .mt_5()
-            .p_5()
-            .rounded(px(12.))
-            .bg(theme::surface())
-            .border_1()
-            .border_color(theme::line())
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_baseline()
                     .justify_between()
-                    .gap_6()
+                    .gap_4()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().font_weight(FontWeight::MEDIUM).child("Command"))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(theme::ink_soft())
-                                    .child("What Play runs, ready for a terminal or script."),
-                            ),
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::ink())
+                            .child("Launch command"),
                     )
                     .child(
-                        chrome_button("copy")
-                            .when(copied, |d| {
-                                d.border_color(theme::gold().alpha(0.6))
-                                    .text_color(theme::gold())
-                            })
-                            .child(if copied { "Copied" } else { "Copy" })
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.copy_command(cx)),
-                            ),
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme::ink_soft())
+                            .child(summary),
                     ),
             )
             .child(
                 div()
-                    .p_4()
-                    .rounded(px(8.))
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(16.))
+                    .p(px(16.))
+                    .rounded(px(12.))
                     .bg(theme::well())
                     .border_1()
                     .border_color(theme::line())
-                    .font_family(theme::MONO)
-                    .text_xs()
-                    .line_height(px(19.))
-                    .text_color(theme::ink_soft())
-                    .child(self.command_line()),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(theme::MONO)
+                            .text_size(px(12.))
+                            .line_height(px(22.))
+                            .text_color(theme::ink_soft())
+                            .child(self.formatted_command_lines()),
+                    )
+                    .child(
+                        div()
+                            .id("copy-cmd")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if copied {
+                                theme::gold()
+                            } else {
+                                theme::ink_soft()
+                            })
+                            .hover(|s| s.bg(theme::surface()).text_color(theme::ink()))
+                            .child(copy_icon(if copied {
+                                theme::gold()
+                            } else {
+                                theme::ink_soft()
+                            }))
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.copy_command(cx);
+                            })),
+                    ),
             )
+    }
+
+    /// Multiline display version of the launch command (matching Stitch's `\` wrapped preview).
+    fn formatted_command_lines(&self) -> SharedString {
+        let args = self.settings.run_args();
+        let mut lines: Vec<String> = Vec::new();
+        let mut head = String::from("charon");
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if a == "--no-desktop-graphics" || a == "--show-debug" {
+                lines.push(format!("  {a}"));
+                i += 1;
+            } else if a == "--fflag" || a == "--client-version" {
+                if let Some(val) = args.get(i + 1) {
+                    lines.push(format!("  {a} {val}"));
+                    i += 2;
+                } else {
+                    lines.push(format!("  {a}"));
+                    i += 1;
+                }
+            } else {
+                head.push(' ');
+                head.push_str(a);
+                i += 1;
+            }
+        }
+        let mut all = Vec::with_capacity(lines.len() + 1);
+        all.push(head);
+        all.extend(lines);
+        all.join(" \\\n").into()
     }
 }
 
-/// Grouped surface container for settings rows.
-fn group_box() -> Div {
+fn inspector_row(
+    title: &'static str,
+    description: &'static str,
+    flag_pill: Option<&'static str>,
+    control: impl IntoElement,
+) -> Div {
     div()
-        .rounded(px(12.))
-        .bg(theme::surface())
-        .border_1()
-        .border_color(theme::line())
-        .overflow_hidden()
         .flex()
-        .flex_col()
-}
-
-/// A settings section: serif title, one plain sentence, then grouped rows.
-fn section(which: Section, lede: &'static str) -> Div {
-    div()
-        .max_w(px(680.))
-        .pt(px(28.))
-        .pb(px(32.))
-        .flex()
-        .flex_col()
-        .child(display(which.title(), 28.))
+        .items_start()
+        .justify_between()
+        .gap(px(24.))
         .child(
             div()
-                .pt_2()
-                .pb_4()
-                .max_w(px(560.))
-                .text_size(px(13.5))
-                .text_color(theme::ink_soft())
-                .line_height(px(20.))
-                .child(lede),
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::ink())
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(theme::ink_soft())
+                        .child(description),
+                )
+                .when_some(flag_pill, |d, pill| {
+                    d.child(
+                        div().pt(px(4.)).flex().child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(theme::surface())
+                                .border_1()
+                                .border_color(theme::line())
+                                .font_family(theme::MONO)
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(theme::ink_soft())
+                                .child(pill),
+                        ),
+                    )
+                }),
         )
+        .child(div().mt(px(2.)).child(control))
 }
 
-/// One build to choose from.
-fn build_choice(
+fn build_choice_row(
     id: &'static str,
     divider: bool,
     title: &'static str,
@@ -508,14 +659,14 @@ fn build_choice(
     selected: bool,
 ) -> gpui::Stateful<Div> {
     let detail = build.map_or_else(
-        || meta("not downloaded yet"),
+        || meta("not downloaded yet").text_color(theme::outline()),
         |b| {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(div().size(px(6.)).rounded_full().bg(theme::gold()))
-                .child(meta(b.upload.clone()).text_color(theme::ink_soft()))
+                .child(meta(b.upload.clone()).text_color(theme::ink()))
                 .child(meta(format!(
                     "first seen {}",
                     versions::age(b.seen_at, now)
@@ -525,15 +676,12 @@ fn build_choice(
     div()
         .id(id)
         .when(divider, |d| d.border_t_1().border_color(theme::line()))
+        .py(px(24.))
         .cursor_pointer()
-        .when(!selected, |d| {
-            d.hover(|s| s.bg(theme::surface_hover()))
-                .active(|s| s.bg(theme::well()))
-        })
-        .child(choice_body(selected, false, title, hint, detail))
+        .child(choice_row_body(selected, false, title, hint, detail))
 }
 
-fn choice_body(
+fn choice_row_body(
     selected: bool,
     disabled: bool,
     title: &'static str,
@@ -542,9 +690,8 @@ fn choice_body(
 ) -> Div {
     div()
         .flex()
-        .gap_4()
-        .px_5()
-        .py_4()
+        .items_start()
+        .gap(px(16.))
         .child(radio(selected, disabled))
         .child(
             div()
@@ -552,12 +699,14 @@ fn choice_body(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(3.))
+                .gap(px(4.))
                 .child(
                     div()
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(15.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if disabled {
-                            theme::ink_muted()
+                            theme::outline()
                         } else {
                             theme::ink()
                         })
@@ -566,9 +715,9 @@ fn choice_body(
                 .child(
                     div()
                         .text_size(px(13.))
-                        .line_height(px(19.))
+                        .line_height(px(20.))
                         .text_color(if disabled {
-                            theme::ink_muted().alpha(0.75)
+                            theme::outline()
                         } else {
                             theme::ink_soft()
                         })

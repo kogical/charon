@@ -48,8 +48,16 @@ wgpu = "31.0.1"
 wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "quinn"] }
 wasmparser = { version = "0.264.0", default-features = false, features = ["std", "simd"] }
 winit = "0.30.13"
-tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
+tokio = { version = "1.54", features = [
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "fs",
+    "macros",
+    "process",
+] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
+turso = { version = "0.8.4", default-features = false }
 wasmtime = { version = "51.0.1", default-features = false, features = [
     "addr2line",
     "anyhow",
