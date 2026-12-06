@@ -40,6 +40,10 @@ enum Command {
         /// Place id to join.
         #[arg(long)]
         place: Option<u64>,
+        /// `launchData` for the join (`Player:GetJoinData().LaunchData` in game), e.g. the
+        /// Styx benchmark place's `{"mode":"auto","scenes":["town"]}`. Needs `--place`.
+        #[arg(long, requires = "place")]
+        launch_data: Option<String>,
         /// Stop after this many seconds (default: run until the engine exits).
         #[arg(long)]
         seconds: Option<f64>,
@@ -185,6 +189,7 @@ fn main() -> anyhow::Result<()> {
         Command::Fsindex { path } => fsindex(&path),
         Command::Run {
             place,
+            launch_data,
             seconds,
             client_version,
             cache,
@@ -224,6 +229,7 @@ fn main() -> anyhow::Result<()> {
             }
             let opts = charon_host::LaunchOptions {
                 place_id: place,
+                launch_data,
                 cache_dir: cache,
                 version: client_version,
                 run_for: seconds.map(Duration::from_secs_f64),

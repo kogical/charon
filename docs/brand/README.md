@@ -28,6 +28,10 @@ Raster PNGs and the Wayland `.desktop` entry are generated into `.cache/icons/` 
 | Violet light | `#a996ff` |
 | Violet dark | `#3e3185` |
 
+## Styx
+
+Brand assets for the Styx benchmark suite live in [`styx/`](styx/README.md).
+
 ## Third-party marks in the banner
 
 The banner shows the Chromium, Rust, Roblox, WebAssembly and WebGPU logos to describe what Charon interoperates with. They belong to their respective owners (Google, the Rust Foundation, Roblox Corporation, and the W3C WebAssembly and GPU for the Web groups). Charon is not affiliated with or endorsed by any of them.

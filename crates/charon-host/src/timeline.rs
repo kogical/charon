@@ -136,12 +136,21 @@ pub(crate) fn engine_log(line: &str) {
     if !enabled() {
         return;
     }
-    if let Some(at) = line.find("STYX ") {
-        let payload = &line[at + 5..];
-        let data = serde_json::from_str::<Value>(payload.trim())
-            .unwrap_or_else(|_| Value::String(payload.to_owned()));
+    if let Some(data) = styx_payload(line) {
         mark("styx", json!({ "data": data }));
     }
+}
+
+/// The payload of a `STYX {json}` line. Luau `print()` reaches the log with the engine's FLog
+/// prefix (`… [FLog::CreatorOutput] STYX {…}`), so the marker may be anywhere in the line.
+/// Unparseable payloads are kept as a string.
+fn styx_payload(line: &str) -> Option<Value> {
+    let at = line.find("STYX ")?;
+    let payload = &line[at + 5..];
+    Some(
+        serde_json::from_str::<Value>(payload.trim())
+            .unwrap_or_else(|_| Value::String(payload.to_owned())),
+    )
 }
 
 /// Record a presented frame.
@@ -280,5 +289,18 @@ mod tests {
         assert!((p99 - 100.0).abs() < 1e-3);
         assert!((max - 100.0).abs() < 1e-3);
         assert_eq!(summarize(&mut []).0, 0);
+    }
+
+    #[test]
+    fn styx_payload_from_print_output() {
+        // Format of a game script's print() as the web client logs it.
+        let line = r#"[6] 2026-12-06T19:19:24.549Z,5.549686,1dcfe28,6,Info [FLog::CreatorOutput] STYX {"event":"done","t":1.5}"#;
+        let v = styx_payload(line).unwrap();
+        assert_eq!(v["event"], "done");
+        assert_eq!(styx_payload("[FLog::CreatorOutput] hello"), None);
+        assert_eq!(
+            styx_payload("STYX not json"),
+            Some(Value::String("not json".into()))
+        );
     }
 }

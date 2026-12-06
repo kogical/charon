@@ -6,6 +6,7 @@
 - [just](https://github.com/casey/just) runs every task. Root `justfile` only imports `scripts/just/*.just`.
 - [taplo](https://taplo.tamasfe.dev) formats TOML.
 - Node.js runs the small analysis scripts in `scripts/js/`.
+- [Rokit](https://github.com/rojo-rbx/rokit) installs the Luau tools for the Styx place in `bench/`, pinned in `rokit.toml`: rojo, stylua, selene and luau-lsp. Run `rokit install` once. `just lint` downloads the Roblox type definitions matching the pinned luau-lsp into `.cache/luau/`.
 
 ### First-time setup (Linux)
 
@@ -18,8 +19,10 @@ Run `just` to list them. Main ones:
 | Recipe | Does |
 |---|---|
 | `just setup [--install]` | Check (or install) the system libraries and tools above |
-| `just fmt` | rustfmt + taplo, writes changes |
-| `just lint` | `fmt --check`, taplo check, clippy with `-D warnings` |
+| `just fmt` | rustfmt + taplo + stylua (`bench/`), writes changes |
+| `just lint` | `fmt --check`, taplo check, clippy with `-D warnings`, and `luau-lint` |
+| `just luau-fmt` / `just luau-lint` | stylua for `bench/`; or stylua `--check`, selene, `luau-lsp analyze` (`--!strict`, new type solver, Roblox definitions) and a `rojo build` |
+| `just bench-place` | Build the Styx place to `.cache/styx/styx.rbxl` (see [benchmarking.md](benchmarking.md)) |
 | `just test` | `cargo test --workspace` |
 | `just ci` | lint + test (what CI should run) |
 | `just build` / `just build-release` | Build the core app (`charon`) and player (`charon-player`) (debug / release) |
@@ -61,10 +64,13 @@ Prefer this to OS-level injection (uinput, ydotool), which would drive the user'
 
 Workspace-wide lint levels are in `[workspace.lints]` in the root `Cargo.toml`; each crate opts in with `[lints] workspace = true`. `unsafe_code` is denied by default. Crates that must use it (the host, for raw wasm memory) allow it in their own `lib.rs` with a comment saying why.
 
+Luau in `bench/` is `--!strict` and checked with the new type solver. Style is in `bench/stylua.toml`, lint levels in `bench/selene.toml`; the agent skills `modern-roblox-luau`, `rojo-studio-workflow` and `rblxui-guidelines` in `.agents/skills/` describe the conventions.
+
 ## Layout
 
 ```
 crates/<name>/      one directory per crate, package name = directory name
+bench/              Styx benchmark place (Rojo project, Luau)
 docs/               all technical docs
 scripts/bash|js|just
 .cache/             downloads and scratch output (gitignored)

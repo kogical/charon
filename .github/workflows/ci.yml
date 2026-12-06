@@ -98,6 +98,11 @@ jobs:
         with:
           cache-key: ci
 
+      - name: Install Luau tools from rokit.toml (benchmark place checks)
+        uses: CompeyDev/setup-rokit@v0.2.1
+        with:
+          cache: "true"
+
       - name: Run just ci
         run: just ci
 
