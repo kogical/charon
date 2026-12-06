@@ -577,6 +577,7 @@ dependencies = [
  "charon-host",
  "charon-webclient",
  "clap",
+ "png",
  "tokio",
  "tracing",
  "tracing-subscriber",
