@@ -1,0 +1,23 @@
+[package]
+name = "charon-player"
+description = "Programmatic web client runner invoked by charon, just recipes, and CI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+charon-host.workspace = true
+charon-webclient.workspace = true
+clap.workspace = true
+png.workspace = true
+tokio.workspace = true
+winit.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

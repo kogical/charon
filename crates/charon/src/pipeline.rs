@@ -1,9 +1,9 @@
 //! Background execution for the Install / Update / Warmup pipeline:
-//! - Queries `cargo metadata --format-version 1` for the exact `charon` dependency unit count.
-//! - Runs `cargo build -p charon --message-format=json-render-diagnostics` and parses
+//! - Queries `cargo metadata --format-version 1` for the exact `charon-player` dependency unit count.
+//! - Runs `cargo build -p charon-player --message-format=json-render-diagnostics` and parses
 //!   `compiler-artifact` messages into live wafer events.
-//! - Runs `charon run --compile-only --status-json` (or `--window --status-json` for Play) and
-//!   parses structured JSON lines from stderr into download, Cranelift AOT, and WebGPU shader
+//! - Runs `charon-player run --compile-only --status-json --cache <dir>` (or `--window` for Play)
+//!   and parses structured JSON lines from stderr into download, Cranelift AOT, and WebGPU shader
 //!   events.
 //! - Tracks the active child process PID so Cancel or window close kills it cleanly.
 
@@ -165,11 +165,11 @@ struct MetaNode {
 }
 
 /// Queries `cargo metadata --format-version 1` and counts the exact compile units reachable from
-/// the `charon` package (libs + build scripts + the `charon` binary).
-pub(crate) fn query_cargo_unit_count(workdir: &Path) -> usize {
+/// the `charon-player` package (libs + build scripts + the `charon-player` binary).
+pub(crate) fn query_cargo_unit_count(workspace_dir: &Path) -> usize {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version", "1"])
-        .current_dir(workdir)
+        .current_dir(workspace_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output();
@@ -190,7 +190,7 @@ fn parse_cargo_unit_count(json: &[u8]) -> Option<usize> {
     let node_map: HashMap<&str, &MetaNode> =
         resolve.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
-    let root = meta.packages.iter().find(|p| p.name == "charon")?;
+    let root = meta.packages.iter().find(|p| p.name == "charon-player")?;
     let mut visited: HashSet<&str> = HashSet::new();
     let mut queue: VecDeque<&str> = VecDeque::new();
     visited.insert(root.id.as_str());
@@ -246,14 +246,14 @@ struct CargoDiagnostic {
     message: String,
 }
 
-/// Runs `cargo build -p charon --message-format=json-render-diagnostics` synchronously on a
+/// Runs `cargo build -p charon-player --message-format=json-render-diagnostics` synchronously on a
 /// background thread, pushing [`PipelineEvent`]s into `send`.
 pub(crate) fn run_cargo_build(
-    workdir: &Path,
+    workspace_dir: &Path,
     cancel: &CancelHandle,
     mut send: impl FnMut(PipelineEvent),
 ) -> Result<(), String> {
-    let unit_count = query_cargo_unit_count(workdir);
+    let unit_count = query_cargo_unit_count(workspace_dir);
     if cancel.is_cancelled() {
         return Err("cancelled".into());
     }
@@ -263,13 +263,13 @@ pub(crate) fn run_cargo_build(
     cmd.args([
         "build",
         "-p",
-        "charon",
+        "charon-player",
         "--message-format=json-render-diagnostics",
     ]);
     if is_release_profile() {
         cmd.arg("--release");
     }
-    cmd.current_dir(workdir)
+    cmd.current_dir(workspace_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -309,7 +309,7 @@ pub(crate) fn run_cargo_build(
             "compiler-artifact" => {
                 if let Some(target) = msg.target {
                     let is_final_bin =
-                        target.name == "charon" && target.kind.iter().any(|k| k == "bin");
+                        target.name == "charon-player" && target.kind.iter().any(|k| k == "bin");
                     send(PipelineEvent::RustArtifact {
                         crate_name: target.name,
                         fresh: msg.fresh,
@@ -350,33 +350,34 @@ pub(crate) fn run_cargo_build(
     }
 }
 
-/// Runs `charon run --compile-only --status-json` (for client install/update) and streams
-/// [`CharonStatusEvent`]s from stderr.
+/// Runs `charon-player run --compile-only --status-json --cache <cache_dir>` (for client
+/// install/update) and streams [`CharonStatusEvent`]s from stderr.
 pub(crate) fn run_client_compile(
-    charon_bin: &Path,
-    workdir: &Path,
+    player_bin: &Path,
+    cache_dir: &Path,
     client_version: Option<&str>,
     cancel: &CancelHandle,
     mut send: impl FnMut(PipelineEvent),
 ) -> Result<(), String> {
-    std::fs::create_dir_all(workdir)
-        .map_err(|e| format!("Failed to create workdir {}: {e}", workdir.display()))?;
-    let mut cmd = Command::new(charon_bin);
-    cmd.args(["run", "--compile-only", "--status-json"]);
+    std::fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("Failed to create cache dir {}: {e}", cache_dir.display()))?;
+    let mut cmd = Command::new(player_bin);
+    cmd.args(["run", "--compile-only", "--status-json", "--cache"])
+        .arg(cache_dir);
     if let Some(v) = client_version {
         cmd.args(["--client-version", v]);
     }
-    cmd.current_dir(workdir)
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start charon: {e}"))?;
+        .map_err(|e| format!("Failed to start charon-player: {e}"))?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Failed to capture charon stderr".to_owned())?;
+        .ok_or_else(|| "Failed to capture charon-player stderr".to_owned())?;
     cancel.set_child(child);
 
     let mut error_line: Option<String> = None;

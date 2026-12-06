@@ -1,6 +1,6 @@
 //! Structured JSON-lines status events emitted on stderr when `--status-json` is enabled.
 //!
-//! Used by `charon-manager` to drive the live compilation and shader-warmup visualizers without
+//! Used by `charon` to drive the live compilation and shader-warmup visualizers without
 //! scraping human-readable logs. When disabled (the default), [`emit`] is a single relaxed atomic
 //! load.
 

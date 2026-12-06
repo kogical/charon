@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package prebuilt `charon` and `charon-manager` binaries into a single-file `.flatpak` bundle.
+# Package prebuilt `charon` and `charon-player` binaries into a single-file `.flatpak` bundle.
 #
 # Usage: scripts/bash/package-flatpak.sh
 # Env overrides:
@@ -46,14 +46,14 @@ BIN_DIR="${CHARON_BIN_DIR:-target/release}"
 ICONS_DIR="${CHARON_ICONS_DIR:-.cache/icons}"
 DIST_DIR="${CHARON_DIST_DIR:-dist}"
 
-for bin in charon charon-manager; do
+for bin in charon charon-player; do
     if [[ ! -x "${BIN_DIR}/${bin}" ]]; then
         echo "error: missing executable ${BIN_DIR}/${bin}" >&2
         exit 1
     fi
 done
 
-if [[ ! -f "${ICONS_DIR}/applications/com.kogical.charon.manager.desktop" ]]; then
+if [[ ! -f "${ICONS_DIR}/applications/com.kogical.charon.player.desktop" ]]; then
     scripts/bash/icons.sh build
 fi
 
@@ -69,13 +69,13 @@ mkdir -p \
     "$STAGE/share/icons/hicolor/scalable/apps"
 
 install -Dm755 "${BIN_DIR}/charon" "$STAGE/bin/charon"
-install -Dm755 "${BIN_DIR}/charon-manager" "$STAGE/bin/charon-manager"
+install -Dm755 "${BIN_DIR}/charon-player" "$STAGE/bin/charon-player"
 install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.desktop" \
     "$STAGE/share/applications/com.kogical.charon.desktop"
-install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.manager.desktop" \
-    "$STAGE/share/applications/com.kogical.charon.manager.desktop"
-install -Dm644 "packaging/com.kogical.charon.manager.metainfo.xml" \
-    "$STAGE/share/metainfo/com.kogical.charon.manager.metainfo.xml"
+install -Dm644 "${ICONS_DIR}/applications/com.kogical.charon.player.desktop" \
+    "$STAGE/share/applications/com.kogical.charon.player.desktop"
+install -Dm644 "packaging/com.kogical.charon.metainfo.xml" \
+    "$STAGE/share/metainfo/com.kogical.charon.metainfo.xml"
 install -Dm644 "${ICONS_DIR}/hicolor/scalable/apps/com.kogical.charon.svg" \
     "$STAGE/share/icons/hicolor/scalable/apps/com.kogical.charon.svg"
 for sz in 16 24 32 48 64 96 128 256 512; do

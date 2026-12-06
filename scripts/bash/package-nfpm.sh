@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package prebuilt `charon` and `charon-manager` binaries into .deb or .rpm using nfpm.
+# Package prebuilt `charon` and `charon-player` binaries into .deb or .rpm using nfpm.
 #
 # Usage: scripts/bash/package-nfpm.sh <deb|rpm>
 # Env overrides:
@@ -50,14 +50,14 @@ export CHARON_BIN_DIR="${CHARON_BIN_DIR:-target/release}"
 export CHARON_ICONS_DIR="${CHARON_ICONS_DIR:-.cache/icons}"
 DIST_DIR="${CHARON_DIST_DIR:-dist}"
 
-for bin in charon charon-manager; do
+for bin in charon charon-player; do
     if [[ ! -x "${CHARON_BIN_DIR}/${bin}" ]]; then
-        echo "error: missing executable ${CHARON_BIN_DIR}/${bin} (build with 'cargo build --release -p charon -p charon-manager')" >&2
+        echo "error: missing executable ${CHARON_BIN_DIR}/${bin} (build with 'cargo build --release -p charon -p charon-player')" >&2
         exit 1
     fi
 done
 
-if [[ ! -f "${CHARON_ICONS_DIR}/applications/com.kogical.charon.manager.desktop" ]]; then
+if [[ ! -f "${CHARON_ICONS_DIR}/applications/com.kogical.charon.player.desktop" ]]; then
     scripts/bash/icons.sh build
 fi
 

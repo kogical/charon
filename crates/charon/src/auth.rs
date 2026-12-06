@@ -113,37 +113,54 @@ impl fmt::Debug for SecretString {
     }
 }
 
-/// Path to the runtime cookie file read by `charon run`.
-pub(crate) fn cookie_path(workdir: &Path) -> PathBuf {
-    workdir.join(".secrets").join("roblosecurity")
+/// Path to the per-account cookie file (`<secrets_dir>/<user_id>`).
+pub(crate) fn account_cookie_path(secrets_dir: &Path, user_id: u64) -> PathBuf {
+    secrets_dir.join(user_id.to_string())
 }
 
 /// Synchronous presence check (used during fast startup readiness probing).
-pub(crate) fn has_cookie_file(workdir: &Path) -> bool {
-    std::fs::metadata(cookie_path(workdir)).is_ok_and(|m| m.is_file() && m.len() > 0)
+pub(crate) fn has_account_cookie(secrets_dir: &Path, user_id: u64) -> bool {
+    std::fs::metadata(account_cookie_path(secrets_dir, user_id))
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
-async fn read_cookie(workdir: &Path) -> Option<SecretString> {
-    let text = tokio::fs::read_to_string(cookie_path(workdir)).await.ok()?;
+/// Reads the stored `.ROBLOSECURITY` cookie for `user_id` synchronously (used to pipe to
+/// `charon-player --cookie-stdin`).
+pub(crate) fn read_account_cookie_blocking(
+    secrets_dir: &Path,
+    user_id: u64,
+) -> Option<SecretString> {
+    let text = std::fs::read_to_string(account_cookie_path(secrets_dir, user_id)).ok()?;
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| SecretString::new(trimmed))
 }
 
-/// Atomically writes `.secrets/roblosecurity` with mode `0600` inside a `0700` directory.
-pub(crate) async fn write_cookie(workdir: &Path, cookie: &SecretString) -> anyhow::Result<()> {
-    let dir = workdir.join(".secrets");
-    tokio::fs::create_dir_all(&dir)
+async fn read_account_cookie(secrets_dir: &Path, user_id: u64) -> Option<SecretString> {
+    let text = tokio::fs::read_to_string(account_cookie_path(secrets_dir, user_id))
         .await
-        .with_context(|| format!("creating {}", dir.display()))?;
+        .ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| SecretString::new(trimmed))
+}
+
+/// Atomically writes `<secrets_dir>/<user_id>` with mode `0600` inside a `0700` directory.
+pub(crate) async fn write_account_cookie(
+    secrets_dir: &Path,
+    user_id: u64,
+    cookie: &SecretString,
+) -> anyhow::Result<()> {
+    tokio::fs::create_dir_all(secrets_dir)
+        .await
+        .with_context(|| format!("creating {}", secrets_dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+        tokio::fs::set_permissions(secrets_dir, std::fs::Permissions::from_mode(0o700))
             .await
-            .with_context(|| format!("setting permissions on {}", dir.display()))?;
+            .with_context(|| format!("setting permissions on {}", secrets_dir.display()))?;
     }
 
-    let tmp = dir.join(format!(".roblosecurity.tmp.{}", std::process::id()));
+    let tmp = secrets_dir.join(format!(".{user_id}.tmp.{}", std::process::id()));
     let mut opts = tokio::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -152,7 +169,7 @@ pub(crate) async fn write_cookie(workdir: &Path, cookie: &SecretString) -> anyho
     let mut file = opts
         .open(&tmp)
         .await
-        .with_context(|| format!("creating temp cookie file in {}", dir.display()))?;
+        .with_context(|| format!("creating temp cookie file in {}", secrets_dir.display()))?;
     file.write_all(cookie.expose().as_bytes()).await?;
     file.flush().await?;
     drop(file);
@@ -163,16 +180,16 @@ pub(crate) async fn write_cookie(workdir: &Path, cookie: &SecretString) -> anyho
         tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
     }
 
-    let final_path = cookie_path(workdir);
+    let final_path = account_cookie_path(secrets_dir, user_id);
     tokio::fs::rename(&tmp, &final_path)
         .await
         .with_context(|| format!("replacing {}", final_path.display()))?;
     Ok(())
 }
 
-/// Deletes `.secrets/roblosecurity` if it exists.
-pub(crate) async fn delete_cookie(workdir: &Path) -> anyhow::Result<()> {
-    let path = cookie_path(workdir);
+/// Deletes `<secrets_dir>/<user_id>` if it exists.
+pub(crate) async fn delete_account_cookie(secrets_dir: &Path, user_id: u64) -> anyhow::Result<()> {
+    let path = account_cookie_path(secrets_dir, user_id);
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -219,18 +236,18 @@ pub(crate) async fn validate_cookie(cookie: &SecretString) -> AuthCheck {
     }
 }
 
-/// Reads and validates `<workdir>/.secrets/roblosecurity`.
-pub(crate) async fn validate_stored_cookie(workdir: &Path) -> AuthCheck {
-    let Some(cookie) = read_cookie(workdir).await else {
+/// Reads and validates `<secrets_dir>/<user_id>`.
+pub(crate) async fn validate_account_cookie(secrets_dir: &Path, user_id: u64) -> AuthCheck {
+    let Some(cookie) = read_account_cookie(secrets_dir, user_id).await else {
         return AuthCheck::Missing;
     };
     validate_cookie(&cookie).await
 }
 
 /// Redeems a single-use `roblox-player:` `gameinfo` authentication ticket for a
-/// `.ROBLOSECURITY` cookie, validates it, and saves it to `.secrets/roblosecurity`.
+/// `.ROBLOSECURITY` cookie, validates it, and saves it to `<secrets_dir>/<user_id>`.
 pub(crate) async fn redeem_auth_ticket(
-    workdir: &Path,
+    secrets_dir: &Path,
     ticket: &SecretString,
 ) -> anyhow::Result<AuthenticatedUser> {
     let client = http_client()?;
@@ -267,7 +284,7 @@ pub(crate) async fn redeem_auth_ticket(
         }
     };
 
-    write_cookie(workdir, &cookie).await?;
+    write_account_cookie(secrets_dir, user.id, &cookie).await?;
     Ok(user)
 }
 
@@ -393,9 +410,9 @@ pub(crate) async fn poll_quick_login_status(
 }
 
 /// Exchanges a validated Quick Login `(code, privateKey)` for `.ROBLOSECURITY`, validates it,
-/// and saves it to `<workdir>/.secrets/roblosecurity`.
+/// and saves it to `<secrets_dir>/<user_id>`.
 pub(crate) async fn redeem_quick_login(
-    workdir: &Path,
+    secrets_dir: &Path,
     code: &str,
     private_key: &SecretString,
 ) -> anyhow::Result<AuthenticatedUser> {
@@ -425,7 +442,7 @@ pub(crate) async fn redeem_quick_login(
         }
     };
 
-    write_cookie(workdir, &cookie).await?;
+    write_account_cookie(secrets_dir, user.id, &cookie).await?;
     Ok(user)
 }
 
@@ -502,7 +519,7 @@ impl Drop for TempProfileDir {
 /// Opens a dedicated Chromium app window at `roblox.com/login`, watches for `.ROBLOSECURITY`
 /// via CDP (`Storage.getCookies`), validates and saves it, then closes the window and cleans up.
 pub(crate) async fn run_browser_login(
-    workdir: &Path,
+    secrets_dir: &Path,
     cancel: Arc<AtomicBool>,
 ) -> anyhow::Result<BrowserLoginOutcome> {
     let browser = find_chromium_browser().context(
@@ -577,7 +594,7 @@ pub(crate) async fn run_browser_login(
         if let Some(cookie) = cookie
             && let AuthCheck::Valid(user) = validate_cookie(&cookie).await
         {
-            write_cookie(workdir, &cookie).await?;
+            write_account_cookie(secrets_dir, user.id, &cookie).await?;
             break BrowserLoginOutcome::SignedIn(user);
         }
 
