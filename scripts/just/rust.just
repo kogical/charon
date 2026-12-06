@@ -1,12 +1,12 @@
-# Format Rust and TOML
+# Format Rust, TOML and the benchmark place's Luau
 [group('rust')]
-fmt:
+fmt: luau-fmt
     cargo fmt --all
     taplo fmt
 
-# Check formatting and run clippy (warnings are errors)
+# Check formatting, run clippy (warnings are errors) and lint/type-check the benchmark place
 [group('rust')]
-lint:
+lint: luau-lint
     cargo fmt --all --check
     taplo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings

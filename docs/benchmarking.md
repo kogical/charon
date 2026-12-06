@@ -1,6 +1,6 @@
 # Benchmarking and profiling
 
-Styx is charon's benchmark suite. This page covers the host side: the `charon-player` flags and `just bench-*` recipes used to find where frame time goes. The benchmark place (`bench/`) and the cross-client harness are added separately.
+Styx is charon's benchmark suite. It has two parts so far: the host side (the `charon-player` flags and `just bench-*` recipes used to find where frame time goes) and the Styx place in `bench/`, which any client can join. The cross-client harness is added separately.
 
 ## Recipes
 
@@ -29,6 +29,7 @@ All build the `profiling` cargo profile (release + line tables) and write to `${
 | `--import-timing` | Time every implemented import (implies `--stats`). Prints calls, total, average, p50, p99 and max at exit. Times are inclusive wall time: an import that blocks (futex waits, fiber handoffs, synchronous VFS reads) or calls back into wasm is charged for all of it. Percentiles come from a log-linear histogram (±19 %) |
 | `--timeline PATH` | JSON-lines timeline, see below |
 | `--wasm-profiler perfmap\|jitdump` | Register JIT code with a wasmtime profiling agent. `perfmap` writes `/tmp/perf-<pid>.map`, which perf and samply read. `jitdump` needs a build with `--features jitdump` |
+| `--launch-data JSON` | Pass `launchData` with the join (needs `--place`); the place reads it with `Player:GetJoinData().LaunchData`. Charon sends `{"placeId", "launchData"}` to `set_launch_params`, as the page does for `?launchData=` |
 | `--mute` | Output silence. The engine's audio is still produced and consumed, so audio-thread timing is unchanged. All `bench-*` recipes pass it |
 | `--tracy` | Add a `tracing-tracy` layer and enable `charon::prof` spans. Needs a build with `--features tracy` |
 
@@ -59,3 +60,89 @@ Ticks are flushed as they are written, so a killed run keeps everything except `
 ## Tracy spans
 
 With `--tracy`, spans on target `charon::prof` cover `main_loop_iteration`, `event_task` (each queued task on an engine thread), `queue_submit`, `present`, `vfs_read` and `sync_fetch`, and every present adds a Tracy frame mark. Without a subscriber that enables the target they cost one cached callsite check. The Tracy GUI must speak the protocol of `tracy-client` 0.19 (Tracy 0.12).
+
+## The Styx place (`bench/`)
+
+A Rojo project (`bench/default.project.json`, sources in `bench/src/{server,client,shared}`). Everything in it is built by code from a fixed seed: no meshes, images or other uploaded assets, so anyone can read exactly what each scene renders. Looks don't matter; load does.
+
+### Scenes
+
+Each render scene builds its content on the client (nothing is replicated), then plays a time-based scripted camera path (`CameraType.Scriptable`, Catmull-Rom through key points, parameterised by wall time so every client sees the same view at the same second): 5 s warm-up (not counted) + 30 s measured. The character is anchored and hidden, and core UI (chat, player list) is turned off while measuring.
+
+| Scene | Content |
+|---|---|
+| `town` | 8×8 city blocks: ~260 buildings with window strips, ~9k parts, 144 shadow-casting street lights (a third are SpotLights), trees, 96 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 48 cars driven with `BulkMoveTo`. Future lighting, `ClockTime` 16. Meant to load a client like a busy roleplay server (Brookhaven runs at ~70 FPS in charon) |
+| `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 2 % `EditableMesh` MeshParts (falling back to SpecialMesh spheres where `EditableMesh` is unavailable; `info.mesh_kind` says which), 2 % clones of server-built CSG unions, 48 half-transparent panes the camera flies through (overdraw), and a terrain heightfield. Default lighting |
+| `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). Future lighting at night |
+| `luau` | Microbenchmarks, no rendering load. `alloc`: small tables, arrays, closures, string concat/format/builder, buffer read/write. `sched`: coroutine create/resume, yield/resume, wrap, `task.spawn`, `task.defer`, `task.delay(0)`, `task.wait` churn. `bridge`: property get/set, `Instance.new`/`Destroy`, `BindableEvent` fire, CFrame and Vector3 math. `compute`: numeric loop, metatable OOP, recursive calls, `table.sort` |
+
+Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 1 s measured) with a `task.wait()` between batches, and report ops/s. `task.delay(0)` and `task.wait` churn use a fixed 2000 threads per batch because they are frame-bound. Scripts run without `--!native`, so the default script mode is what's measured.
+
+`Lighting.Technology` can't be written at runtime on every client. The place asks for Future in the shadow scenes and each result records the technology actually in effect.
+
+### Metrics
+
+Frame times are `os.clock()` deltas between `RenderStepped` callbacks during the measured window.
+
+| Field | Meaning |
+|---|---|
+| `fps_avg` | Frames ÷ measured seconds |
+| `low1_fps` | 1000 ÷ the mean frame time of the slowest 1 % of frames |
+| `p50_ms`, `p99_ms`, `max_ms` | Frame-time percentiles |
+| `stats` | `Stats` values sampled at the end of the window, where the client exposes them: `memory_mb`, `instances`, `primitives`, `draw_calls`, `triangles`, `shadow_draw_calls`, `ui_draw_calls`, `render_cpu_ms`, `render_gpu_ms`, `heartbeat_ms`, `physics_step_ms` |
+| `info` | What the scene built (part, light, NPC counts and so on) |
+
+Per-scene numbers lead. The overall score is the geometric mean of per-scene FPS over the render scenes that ran, where `geometry`'s FPS is the geometric mean of its three variants. The `luau` scene is reported separately (ops/s per benchmark, and a geometric mean per group on screen).
+
+### Output
+
+The client prints one line per event, `STYX ` followed by JSON (`HttpService:JSONEncode` works with HTTP requests disabled). In the web client a script's `print()` is logged as `… [FLog::CreatorOutput] STYX {…}` (checked in charon), and charon copies these into `--timeline` as `styx` events. Other clients write them to their own log files, with their own line prefix. Every event has `event`, `t` (client `os.clock()`), `suite`, `suite_version`, `run` and `client`:
+
+| `event` | Fields |
+|---|---|
+| `hello` | `mode`, `scenes`, `from_launch_data`, `client_version`, `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `technology`, `signal_behavior`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
+| `run_start` | Same as `hello`, when the scenes start |
+| `scene_build`, `scene_start` | `scene`, `variant`; `scene_start` adds `build_ms` |
+| `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `technology`, `info`, `stats` |
+| `luau_result` | `group`, `name`, `ops_per_s`, `ops`, `seconds` |
+| `fps_series` | `fps`: frames in each whole second since the first `RenderStepped` the script saw (the cold-start ramp) |
+| `summary` | `scene_fps` (per scene), `score` |
+| `done` | |
+
+An on-screen results panel shows the same numbers at the end.
+
+### launchData
+
+The server reads `Player:GetJoinData().LaunchData` and hands the raw string to the client in the `StyxLaunch` player attribute. It's JSON:
+
+```json
+{"mode": "auto", "run": "20261206-1", "client": "charon", "scenes": ["town", "geometry", "effects", "luau"]}
+```
+
+| Field | Meaning |
+|---|---|
+| `mode` | `auto`: run the scenes straight away. `manual`: show the Start/Roam menu |
+| `run`, `client` | Labels copied into every event |
+| `scenes` | Which scenes to run, in order (default: all) |
+
+Without launchData the menu shows a 10 s countdown and then runs every scene; Roam cancels it. Roam builds `town` and lets you walk around it with the normal camera; its Menu button tears it down again. Invalid fields fall back to the defaults.
+
+With charon:
+
+```
+just player run --window --cache .cache --cookie-file .secrets/roblosecurity --place <id> \
+    --mute --launch-data '{"mode":"auto","client":"charon","scenes":["luau"]}'
+```
+
+### Building and publishing
+
+`just bench-place` builds `.cache/styx/styx.rbxl`. Open it in Studio and publish it to its own experience. Rojo sets `Workspace.StreamingEnabled = false` and `HttpService.HttpEnabled = false` and leaves `Lighting` at its defaults; check the rest by hand before every publish:
+
+- [ ] Game Settings → Places/Basic Info: **max players 1**
+- [ ] Workspace → **StreamingEnabled off**
+- [ ] Game Settings → Security: **Allow HTTP Requests off**
+- [ ] Lighting: **default** properties (Future is set at runtime only in `town` and `effects`)
+- [ ] Avatar settings left at defaults (the character is hidden during runs)
+- [ ] Bump `SUITE_VERSION` in `bench/src/shared/Config.luau` whenever a scene changes in a way that makes results incomparable
+
+The `just bench-*` recipes default to Brookhaven until the place is published; then they switch to the Styx place. The charon app's own default place stays Brookhaven.
