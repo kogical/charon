@@ -6,7 +6,7 @@
 
 [gpui](https://gpui.rs), Zed's GPU UI framework. The standalone `zed-industries/gpui` repo is still a placeholder, so the workspace pulls `gpui` and `gpui_platform` from the zed monorepo at a pinned `rev` (root `Cargo.toml`). Bump both together. The first build compiles a lot (wgpu, font stack, Wayland/X11); later builds are incremental.
 
-Agent skills for gpui and UI design are vendored in `.claude/skills/` (installed with `npx skills add`, pinned in `skills-lock.json`; `npx skills update -p` refreshes them).
+Agent skills for gpui and UI design are vendored in `.agents/skills/` (`.claude/skills` symlinks to it) (installed with `npx skills add`, pinned in `skills-lock.json`; `npx skills update -p` refreshes them).
 
 ## Views
 
