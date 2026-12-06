@@ -166,7 +166,7 @@ impl Manager {
                     .w(px(2.))
                     .h(px(20.))
                     .rounded_full()
-                    .when(current, |d| d.bg(theme::cobalt())),
+                    .when(current, |d| d.bg(theme::violet())),
             )
             .child(
                 div()
@@ -383,9 +383,9 @@ impl Manager {
                     .text_xs()
                     .cursor_pointer()
                     .when(selected, |d| {
-                        d.bg(theme::cobalt())
+                        d.bg(theme::violet())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::canvas())
+                            .text_color(theme::on_accent())
                     })
                     .when(!selected, |d| {
                         d.text_color(theme::ink_muted())
@@ -439,8 +439,8 @@ impl Manager {
                     .child(
                         chrome_button("copy")
                             .when(copied, |d| {
-                                d.border_color(theme::detent().alpha(0.6))
-                                    .text_color(theme::detent())
+                                d.border_color(theme::gold().alpha(0.6))
+                                    .text_color(theme::gold())
                             })
                             .child(if copied { "Copied" } else { "Copy" })
                             .on_click(
@@ -514,7 +514,7 @@ fn build_choice(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().size(px(6.)).rounded_full().bg(theme::detent()))
+                .child(div().size(px(6.)).rounded_full().bg(theme::gold()))
                 .child(meta(b.upload.clone()).text_color(theme::ink_soft()))
                 .child(meta(format!(
                     "first seen {}",

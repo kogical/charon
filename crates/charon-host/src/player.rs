@@ -115,6 +115,18 @@ async fn download(net: &Net, url: &str, path: &Path) -> wasmtime::Result<()> {
     Ok(())
 }
 
+async fn download_with_status(net: &Net, url: &str, path: &Path) -> wasmtime::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    tracing::info!("downloading {url}");
+    net.get_cached_with_progress(url, Some(path.to_path_buf()), |bytes, total_bytes| {
+        crate::status::emit(&crate::status::StatusEvent::Downloading { bytes, total_bytes });
+    })
+    .await?;
+    Ok(())
+}
+
 /// Resolve the client version and fetch flags, fsindex, locales and the signed-in user.
 pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostConfig> {
     let version = if let Some(v) = &opts.version {
@@ -126,12 +138,15 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
             .context("clientVersionUpload missing")?
             .to_owned()
     };
+    crate::status::emit(&crate::status::StatusEvent::ClientVersion {
+        version: version.clone(),
+    });
     let base = charon_webclient::engine_base_url(&version);
     tracing::info!("web client {version}, engine base {base}");
     let dir = opts.cache_dir.join("webclient").join(&version);
     let wasm_path = dir.join("WebClient.wasm");
     let fsindex_path = dir.join("WebClient.fsindex.txt");
-    download(net, &format!("{base}/WebClient.wasm"), &wasm_path).await?;
+    download_with_status(net, &format!("{base}/WebClient.wasm"), &wasm_path).await?;
     download(net, &format!("{base}/WebClient.fsindex.txt"), &fsindex_path).await?;
     let fsindex = tokio::fs::read(&fsindex_path).await?;
     let js_path = dir.join("WebClient.js");

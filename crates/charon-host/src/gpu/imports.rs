@@ -582,6 +582,7 @@ fn create_shader_module(c: &mut C<'_>, _dev: u32, desc: u32, out: u32) -> R<()> 
             source: wgpu::ShaderSource::Wgsl(code.into()),
         });
     insert(c, out, Obj::Shader(m));
+    crate::status::record_shader_compiled();
     Ok(())
 }
 
@@ -804,6 +805,7 @@ fn create_compute_pipeline(c: &mut C<'_>, _dev: u32, desc: u32) -> R<u32> {
         });
     let id = new_id(c, "ComputePipeline")?;
     insert(c, id, Obj::ComputePipeline(p));
+    crate::status::record_pipeline_compiled("compute");
     Ok(id)
 }
 
@@ -996,6 +998,7 @@ fn create_render_pipeline(c: &mut C<'_>, _dev: u32, desc: u32) -> R<u32> {
         });
     let id = new_id(c, "RenderPipeline")?;
     insert(c, id, Obj::RenderPipeline(pipeline));
+    crate::status::record_pipeline_compiled("render");
     Ok(id)
 }
 
@@ -1695,6 +1698,7 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
             size.width,
             size.height
         );
+        crate::status::record_first_frame(size.width, size.height);
     } else if (n + 1).is_power_of_two() && n >= 63 {
         tracing::info!("[WebGPU] {} frames presented", n + 1);
     }

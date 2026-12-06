@@ -156,6 +156,25 @@ fn write_leb(out: &mut Vec<u8>, mut v: u32) {
     }
 }
 
+/// Compatibility hash combining wasmtime's precompile hash with [`GLOBAL_EXPORT_PREFIX`].
+#[must_use]
+pub fn compatibility_hash(engine: &Engine) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut h = DefaultHasher::new();
+    engine.precompile_compatibility_hash().hash(&mut h);
+    GLOBAL_EXPORT_PREFIX.hash(&mut h);
+    h.finish()
+}
+
+/// Path to the cached `.cwasm` artifact for `version` under `cache_dir`.
+#[must_use]
+pub fn cwasm_path(engine: &Engine, version: &str, cache_dir: &Path) -> PathBuf {
+    cache_dir.join(format!(
+        "{version}-{:016x}.cwasm",
+        compatibility_hash(engine)
+    ))
+}
+
 /// Load the compiled module from `cache_dir`, or compile `wasm_path` and store it there.
 ///
 /// The cache key combines `version` (the client version) with wasmtime's compatibility hash,
@@ -166,11 +185,7 @@ pub fn load_or_compile(
     version: &str,
     cache_dir: &Path,
 ) -> wasmtime::Result<Module> {
-    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-    let mut h = DefaultHasher::new();
-    engine.precompile_compatibility_hash().hash(&mut h);
-    GLOBAL_EXPORT_PREFIX.hash(&mut h);
-    let path: PathBuf = cache_dir.join(format!("{version}-{:016x}.cwasm", h.finish()));
+    let path = cwasm_path(engine, version, cache_dir);
 
     if path.exists() {
         let t = Instant::now();
@@ -181,20 +196,27 @@ pub fn load_or_compile(
         let module = unsafe { Module::deserialize_file(engine, &path) };
         match module {
             Ok(m) => {
-                tracing::info!(
-                    "loaded compiled module {} in {:?}",
-                    path.display(),
-                    t.elapsed()
-                );
+                let elapsed = t.elapsed();
+                tracing::info!("loaded compiled module {} in {elapsed:?}", path.display());
+                crate::status::emit(&crate::status::StatusEvent::WasmReady {
+                    elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    cached: true,
+                });
                 return Ok(m);
             }
             Err(e) => tracing::warn!("ignoring stale compiled module {}: {e:#}", path.display()),
         }
     }
 
+    crate::status::emit(&crate::status::StatusEvent::PatchingWasm);
     let wasm =
         std::fs::read(wasm_path).with_context(|| format!("reading {}", wasm_path.display()))?;
     let wasm = patch_global_exports(&wasm)?;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    crate::status::emit(&crate::status::StatusEvent::CompilingWasm {
+        wasm_bytes: wasm.len() as u64,
+        threads,
+    });
     tracing::info!(
         "compiling {} ({} MB); this takes a while the first time",
         wasm_path.display(),
@@ -202,11 +224,16 @@ pub fn load_or_compile(
     );
     let t = Instant::now();
     let module = Module::new(engine, &wasm).context("compiling WebClient.wasm")?;
-    tracing::info!("compiled in {:?}", t.elapsed());
+    let elapsed = t.elapsed();
+    tracing::info!("compiled in {elapsed:?}");
     std::fs::create_dir_all(cache_dir)?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, module.serialize()?)?;
     std::fs::rename(&tmp, &path)?;
+    crate::status::emit(&crate::status::StatusEvent::WasmReady {
+        elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        cached: false,
+    });
     Ok(module)
 }
 

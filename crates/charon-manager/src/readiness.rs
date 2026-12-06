@@ -1,0 +1,430 @@
+//! Startup and post-build readiness checks for `charon-manager`.
+//!
+//! Checks:
+//! 1. `git` and `cargo` on `PATH`
+//! 2. Whether the `charon` engine binary is built and matches the current workspace
+//! 3. Whether the active channel's `WebClient.wasm` is downloaded and has a matching compiled
+//!    `.cwasm` in `.cache/compiled/` (using `charon compat-hash`, the exact compatibility hash from
+//!    `charon_host::module::load_or_compile`).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+use crate::settings::{Channel, Settings};
+
+/// Status of the `charon` native engine binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EngineStatus {
+    /// Binary exists and is at least as new as the workspace sources (or not in a workspace).
+    Ready(PathBuf),
+    /// Binary exists, but workspace sources are newer than it.
+    Outdated(PathBuf),
+    /// No `charon` binary found.
+    Missing,
+}
+
+impl EngineStatus {
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Ready(p) | Self::Outdated(p) => Some(p.as_path()),
+            Self::Missing => None,
+        }
+    }
+}
+
+/// Status of the active channel's `WebClient.wasm` + compiled `.cwasm`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClientStatus {
+    /// Downloaded and compiled `.cwasm` matches the current engine's compatibility hash.
+    Ready { version: String },
+    /// Current build is compiled, but production has a newer `clientVersionUpload`.
+    UpdateAvailable { current: String, latest: String },
+    /// Either `WebClient.wasm` or its matching `.cwasm` is missing.
+    NeedsCompile,
+}
+
+/// What the Home launch console should offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LaunchAction {
+    /// `git` or `cargo` is missing from `PATH`.
+    MissingTools { missing: Vec<&'static str> },
+    /// First-time install or missing engine/client artifact.
+    Install {
+        build_engine: bool,
+        compile_client: bool,
+    },
+    /// Workspace sources changed or a newer production client build is available.
+    Update {
+        build_engine: bool,
+        compile_client: bool,
+        reason: String,
+    },
+    /// Everything is built and compiled; ready to launch immediately.
+    Play,
+}
+
+/// Snapshot of everything needed to launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Readiness {
+    pub(crate) has_git: bool,
+    pub(crate) has_cargo: bool,
+    pub(crate) engine: EngineStatus,
+    pub(crate) client: ClientStatus,
+    pub(crate) compat_hash: Option<String>,
+    pub(crate) remote_latest: Option<String>,
+}
+
+impl Default for Readiness {
+    fn default() -> Self {
+        Self {
+            has_git: true,
+            has_cargo: true,
+            engine: EngineStatus::Missing,
+            client: ClientStatus::NeedsCompile,
+            compat_hash: None,
+            remote_latest: None,
+        }
+    }
+}
+
+impl Readiness {
+    /// Runs local synchronous readiness checks (no network I/O).
+    pub(crate) fn probe(settings: &Settings, remote_latest: Option<String>) -> Self {
+        let has_git = tool_on_path("git");
+        let has_cargo = tool_on_path("cargo");
+        let engine = probe_engine(&settings.workdir);
+        let compat_hash = engine.path().and_then(query_compat_hash);
+        let client = probe_client(settings, compat_hash.as_deref(), remote_latest.as_deref());
+        Self {
+            has_git,
+            has_cargo,
+            engine,
+            client,
+            compat_hash,
+            remote_latest,
+        }
+    }
+
+    /// Re-evaluates `client` once an asynchronous remote version check returns.
+    pub(crate) fn with_remote_latest(
+        mut self,
+        settings: &Settings,
+        remote_latest: Option<String>,
+    ) -> Self {
+        self.remote_latest = remote_latest;
+        self.client = probe_client(
+            settings,
+            self.compat_hash.as_deref(),
+            self.remote_latest.as_deref(),
+        );
+        self
+    }
+
+    /// Derives the primary Home action from the current readiness state.
+    pub(crate) fn action(&self) -> LaunchAction {
+        let mut missing = Vec::new();
+        if !self.has_git {
+            missing.push("git");
+        }
+        if !self.has_cargo {
+            missing.push("cargo");
+        }
+        if !missing.is_empty() {
+            return LaunchAction::MissingTools { missing };
+        }
+
+        let build_engine = !matches!(self.engine, EngineStatus::Ready(_));
+        let compile_client = !matches!(self.client, ClientStatus::Ready { .. });
+
+        if !build_engine && !compile_client {
+            return LaunchAction::Play;
+        }
+
+        // Distinguish Install (first-time / missing artifacts) from Update (already have a working
+        // build, but engine sources or production client moved forward).
+        match (&self.engine, &self.client) {
+            (EngineStatus::Missing, _) | (_, ClientStatus::NeedsCompile) => LaunchAction::Install {
+                build_engine,
+                compile_client,
+            },
+            (EngineStatus::Outdated(_), ClientStatus::UpdateAvailable { latest, .. }) => {
+                LaunchAction::Update {
+                    build_engine: true,
+                    compile_client: true,
+                    reason: format!("Engine sources changed and {latest} is available"),
+                }
+            }
+            (EngineStatus::Outdated(_), _) => LaunchAction::Update {
+                build_engine: true,
+                compile_client,
+                reason: "Engine sources changed since last build".to_owned(),
+            },
+            (_, ClientStatus::UpdateAvailable { latest, .. }) => LaunchAction::Update {
+                build_engine,
+                compile_client: true,
+                reason: format!("Newer client build {latest} available"),
+            },
+            (EngineStatus::Ready(_), ClientStatus::Ready { .. }) => LaunchAction::Play,
+        }
+    }
+
+    /// Best path to invoke `charon`.
+    pub(crate) fn charon_bin(&self) -> PathBuf {
+        self.engine
+            .path()
+            .map_or_else(default_charon_bin, Path::to_path_buf)
+    }
+}
+
+/// Checks whether an executable named `tool` exists on `PATH`.
+pub(crate) fn tool_on_path(tool: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let name = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&path_var).any(|dir| dir.join(&name).is_file())
+}
+
+/// Whether `charon-manager` itself was built in release mode.
+pub(crate) fn is_release_profile() -> bool {
+    !cfg!(debug_assertions)
+}
+
+/// Locates `charon` next to this executable, in the workspace `target/`, or on `PATH`.
+pub(crate) fn default_charon_bin() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            let sibling = exe.with_file_name(format!("charon{}", std::env::consts::EXE_SUFFIX));
+            sibling.is_file().then_some(sibling)
+        })
+        .unwrap_or_else(|| PathBuf::from("charon"))
+}
+
+fn find_charon_bin(workdir: &Path) -> Option<PathBuf> {
+    let bin_name = format!("charon{}", std::env::consts::EXE_SUFFIX);
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name(&bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    let profile = if is_release_profile() {
+        "release"
+    } else {
+        "debug"
+    };
+    let workspace_bin = workdir.join("target").join(profile).join(&bin_name);
+    if workspace_bin.is_file() {
+        return Some(workspace_bin);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn probe_engine(workdir: &Path) -> EngineStatus {
+    let Some(bin) = find_charon_bin(workdir) else {
+        return EngineStatus::Missing;
+    };
+    if !workdir.join("Cargo.toml").is_file() {
+        return EngineStatus::Ready(bin);
+    }
+    let Ok(bin_mtime) = std::fs::metadata(&bin).and_then(|m| m.modified()) else {
+        return EngineStatus::Ready(bin);
+    };
+    if let Some(src_mtime) = newest_engine_source_mtime(workdir)
+        && src_mtime > bin_mtime
+    {
+        return EngineStatus::Outdated(bin);
+    }
+    EngineStatus::Ready(bin)
+}
+
+/// Newest modification time among `Cargo.toml`, `Cargo.lock`, and the `charon` engine crates.
+fn newest_engine_source_mtime(workdir: &Path) -> Option<SystemTime> {
+    let mut newest: Option<SystemTime> = None;
+    let mut consider = |path: &Path| {
+        if let Ok(mtime) = std::fs::metadata(path).and_then(|m| m.modified()) {
+            newest = Some(newest.map_or(mtime, |cur| cur.max(mtime)));
+        }
+    };
+    consider(&workdir.join("Cargo.toml"));
+    consider(&workdir.join("Cargo.lock"));
+    for crate_name in ["charon", "charon-host", "charon-webclient"] {
+        let dir = workdir.join("crates").join(crate_name);
+        consider(&dir.join("Cargo.toml"));
+        visit_rs_files(&dir.join("src"), &mut consider);
+    }
+    newest
+}
+
+fn visit_rs_files(dir: &Path, f: &mut impl FnMut(&Path)) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            visit_rs_files(&path, f);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            f(&path);
+        }
+    }
+}
+
+/// Calls `<charon> compat-hash` to get the exact 16-hex-char `.cwasm` compatibility hash.
+fn query_compat_hash(charon_bin: &Path) -> Option<String> {
+    let output = Command::new(charon_bin).arg("compat-hash").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit())).then_some(hash)
+}
+
+/// Calls `<charon> latest-version` to check whether a newer production build exists.
+pub(crate) fn query_remote_latest(charon_bin: &Path) -> Option<String> {
+    let output = Command::new(charon_bin)
+        .arg("latest-version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    version.starts_with("version-").then_some(version)
+}
+
+fn probe_client(
+    settings: &Settings,
+    compat_hash: Option<&str>,
+    remote_latest: Option<&str>,
+) -> ClientStatus {
+    let build = match settings.channel {
+        Channel::Latest => settings.versions.current.as_ref(),
+        Channel::Previous => settings.versions.previous.as_ref(),
+    };
+    let Some(build) = build else {
+        return ClientStatus::NeedsCompile;
+    };
+
+    let cache = settings.cache_dir();
+    let wasm = cache
+        .join("webclient")
+        .join(&build.upload)
+        .join("WebClient.wasm");
+    if !wasm.is_file() {
+        return ClientStatus::NeedsCompile;
+    }
+
+    let compiled_dir = cache.join("compiled");
+    let has_cwasm = match compat_hash {
+        Some(hash) => compiled_dir
+            .join(format!("{}-{hash}.cwasm", build.upload))
+            .is_file(),
+        None => has_any_cwasm_for(&compiled_dir, &build.upload),
+    };
+    if !has_cwasm {
+        return ClientStatus::NeedsCompile;
+    }
+
+    if settings.channel == Channel::Latest
+        && let Some(latest) = remote_latest
+        && latest != build.upload
+    {
+        return ClientStatus::UpdateAvailable {
+            current: build.upload.clone(),
+            latest: latest.to_owned(),
+        };
+    }
+
+    ClientStatus::Ready {
+        version: build.upload.clone(),
+    }
+}
+
+fn has_any_cwasm_for(compiled_dir: &Path, version: &str) -> bool {
+    let prefix = format!("{version}-");
+    let Ok(entries) = std::fs::read_dir(compiled_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        name.starts_with(&prefix)
+            && Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cwasm"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_tools_takes_precedence() {
+        let r = Readiness {
+            has_git: false,
+            has_cargo: true,
+            engine: EngineStatus::Missing,
+            client: ClientStatus::NeedsCompile,
+            compat_hash: None,
+            remote_latest: None,
+        };
+        assert_eq!(
+            r.action(),
+            LaunchAction::MissingTools {
+                missing: vec!["git"]
+            }
+        );
+    }
+
+    #[test]
+    fn ready_engine_and_client_gives_play() {
+        let r = Readiness {
+            has_git: true,
+            has_cargo: true,
+            engine: EngineStatus::Ready(PathBuf::from("charon")),
+            client: ClientStatus::Ready {
+                version: "version-abc".into(),
+            },
+            compat_hash: Some("0123456789abcdef".into()),
+            remote_latest: Some("version-abc".into()),
+        };
+        assert_eq!(r.action(), LaunchAction::Play);
+    }
+
+    #[test]
+    fn newer_remote_build_gives_update() {
+        let r = Readiness {
+            has_git: true,
+            has_cargo: true,
+            engine: EngineStatus::Ready(PathBuf::from("charon")),
+            client: ClientStatus::UpdateAvailable {
+                current: "version-old".into(),
+                latest: "version-new".into(),
+            },
+            compat_hash: Some("0123456789abcdef".into()),
+            remote_latest: Some("version-new".into()),
+        };
+        assert!(matches!(
+            r.action(),
+            LaunchAction::Update {
+                build_engine: false,
+                compile_client: true,
+                ..
+            }
+        ));
+    }
+}

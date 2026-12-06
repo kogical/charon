@@ -1,12 +1,11 @@
 //! Small stateless pieces the views are built from.
 
-use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Div, FontWeight, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Rgba,
-    SharedString, Stateful, Styled as _, Window, canvas, div, ease_out_quint, fill, point,
-    prelude::*, px, relative, size,
+    Bounds, Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement as _, PathBuilder,
+    Pixels, Point, Resource, Rgba, SharedString, Stateful, Styled as _, Window, canvas, div,
+    ease_out_quint, fill, img, point, prelude::*, px, relative, size,
 };
 
 use crate::theme;
@@ -47,7 +46,7 @@ impl Glide {
 // --- Controls ----------------------------------------------------------------------------
 
 /// A switch drawn at knob position `x` (0 = off, 1 = on). Colours follow the knob, so the
-/// track fills with cobalt as it slides rather than snapping.
+/// track fills with Violet as it slides rather than snapping.
 pub(crate) fn switch(x: f32) -> impl IntoElement {
     const TRACK_W: f32 = 40.;
     const KNOB: f32 = 16.;
@@ -59,9 +58,9 @@ pub(crate) fn switch(x: f32) -> impl IntoElement {
         .w(px(TRACK_W))
         .h(px(KNOB + INSET * 2.))
         .rounded_full()
-        .bg(theme::mix(theme::well(), theme::cobalt(), x))
+        .bg(theme::mix(theme::well(), theme::violet(), x))
         .border_1()
-        .border_color(theme::mix(theme::line_strong(), theme::cobalt(), x))
+        .border_color(theme::mix(theme::line_strong(), theme::violet(), x))
         .child(
             div()
                 .absolute()
@@ -69,14 +68,14 @@ pub(crate) fn switch(x: f32) -> impl IntoElement {
                 .left(px(INSET - 1. + TRAVEL * x))
                 .size(px(KNOB))
                 .rounded_full()
-                .bg(theme::mix(theme::ink_muted(), theme::ink(), x)),
+                .bg(theme::mix(theme::ink_muted(), theme::on_accent(), x)),
         )
 }
 
 /// A selection mark for one-of-many choices.
 pub(crate) fn radio(selected: bool, disabled: bool) -> impl IntoElement {
     let border = if selected {
-        theme::cobalt()
+        theme::violet()
     } else if disabled {
         theme::line()
     } else {
@@ -90,7 +89,7 @@ pub(crate) fn radio(selected: bool, disabled: bool) -> impl IntoElement {
         .border_1()
         .border_color(border)
         .bg(if selected {
-            theme::cobalt().alpha(0.12)
+            theme::violet().alpha(0.16)
         } else {
             theme::well()
         })
@@ -98,7 +97,7 @@ pub(crate) fn radio(selected: bool, disabled: bool) -> impl IntoElement {
         .items_center()
         .justify_center()
         .when(selected, |d| {
-            d.child(div().size(px(6.)).rounded_full().bg(theme::cobalt()))
+            d.child(div().size(px(6.)).rounded_full().bg(theme::violet_light()))
         })
 }
 
@@ -248,41 +247,65 @@ pub(crate) fn scrollbar(top_ratio: f32, height_ratio: f32) -> impl IntoElement {
 
 // --- Drawing -----------------------------------------------------------------------------
 
-/// Placeholder geometric emblem for charon: a broken coin ring with a teal detent pip.
-pub(crate) fn emblem() -> impl IntoElement {
+/// Charon's stepped hull + checkpoint flag mark (`docs/brand/charon-mark.svg`), rendered in full
+/// colour from the bundled brand assets.
+pub(crate) fn brand_mark(height_px: f32) -> impl IntoElement {
+    // viewBox="8 8 112 100" → aspect 1.12
+    img(ImageSource::Resource(Resource::Embedded(
+        theme::BRAND_MARK_PATH.into(),
+    )))
+    .flex_none()
+    .w(px(height_px * 1.12))
+    .h(px(height_px))
+    .object_fit(ObjectFit::Contain)
+}
+
+/// Charon's dark-background logotype (`docs/brand/charon-logotype-on-dark.svg`), rendered in full
+/// colour from the bundled brand assets.
+pub(crate) fn brand_logotype(height_px: f32) -> impl IntoElement {
+    // viewBox="-17.50 -122.50 537.50 141.85" → aspect ~3.789
+    img(ImageSource::Resource(Resource::Embedded(
+        theme::BRAND_LOGOTYPE_PATH.into(),
+    )))
+    .flex_none()
+    .w(px(height_px * 3.789))
+    .h(px(height_px))
+    .object_fit(ObjectFit::Contain)
+}
+
+/// Downward arrow glyph for Install / Update actions.
+pub(crate) fn install_glyph(color: Rgba) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| {},
-        |bounds: Bounds<Pixels>, (), window: &mut Window, _| {
+        move |bounds: Bounds<Pixels>, (), window: &mut Window, _| {
             let c = bounds.center();
-            let r = f32::from(bounds.size.width.min(bounds.size.height)) * 0.42;
-            // Open arc (a ferry coin split by a crossing).
-            let segments = 24;
-            let start = -PI * 0.72;
-            let sweep = TAU * 0.78;
-            let mut path = PathBuilder::stroke(px(1.6));
-            #[expect(clippy::cast_precision_loss, reason = "segment count is tiny")]
-            for i in 0..=segments {
-                let a = start + sweep * (i as f32 / segments as f32);
-                let p = polar(c, r, a);
-                if i == 0 {
-                    path.move_to(p);
-                } else {
-                    path.line_to(p);
-                }
+            let h = f32::from(bounds.size.height);
+            let w = f32::from(bounds.size.width);
+            let half_h = h * 0.36;
+            let arrow_w = w * 0.30;
+            stroke_line(
+                window,
+                point(c.x, c.y - px(half_h)),
+                point(c.x, c.y + px(half_h * 0.55)),
+                1.6,
+                color,
+            );
+            let mut head = PathBuilder::stroke(px(1.6));
+            head.move_to(point(c.x - px(arrow_w), c.y + px(half_h * 0.05)));
+            head.line_to(point(c.x, c.y + px(half_h * 0.65)));
+            head.line_to(point(c.x + px(arrow_w), c.y + px(half_h * 0.05)));
+            if let Ok(path) = head.build() {
+                window.paint_path(path, color);
             }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, theme::ink());
-            }
-            // Teal detent pip at the top-right opening.
-            let pip = polar(c, r * 0.78, PI * 0.25);
-            window.paint_quad(fill(
-                Bounds::new(point(pip.x - px(2.), pip.y - px(2.)), size(px(4.), px(4.))),
-                theme::detent(),
-            ));
+            stroke_line(
+                window,
+                point(c.x - px(arrow_w * 1.15), c.y + px(half_h)),
+                point(c.x + px(arrow_w * 1.15), c.y + px(half_h)),
+                1.6,
+                color,
+            );
         },
     )
-    .flex_none()
-    .size(px(22.))
 }
 
 /// Subtle architectural drafting field: fine 32px intersection crosshairs that fade smoothly
@@ -412,11 +435,6 @@ pub(crate) fn chevron_right(color: Rgba) -> impl IntoElement {
     )
     .flex_none()
     .size(px(14.))
-}
-
-/// Angle 0 points straight up; positive turns clockwise.
-fn polar(c: Point<Pixels>, r: f32, angle: f32) -> Point<Pixels> {
-    point(c.x + px(r * angle.sin()), c.y - px(r * angle.cos()))
 }
 
 fn stroke_line(window: &mut Window, a: Point<Pixels>, b: Point<Pixels>, width: f32, color: Rgba) {
