@@ -1,0 +1,28 @@
+--!strict
+const CameraPath = require("../CameraPath")
+
+-- A built render scene. The orchestrator plays `keys` with the camera, calls `update` every
+-- frame with seconds since the scene started, and `destroy`s it afterwards.
+export type Built = {
+	keys: { CameraPath.Key },
+	update: ((t: number) -> ())?,
+	destroy: () -> (),
+	-- Counts and build details reported with the result.
+	info: { [string]: unknown },
+	-- Shadow scenes ask for Future lighting.
+	shadows: boolean,
+	clockTime: number?,
+	-- Where Roam puts the character.
+	spawn: CFrame?,
+}
+
+-- Run parameters a scene is built for: the run seed (each scene derives its own generators
+-- from it) and the scene's total time, warm-up plus measured.
+export type Run = { read seed: number, read durationS: number }
+
+export type RenderScene = {
+	read variants: { string },
+	read buildAsync: (variant: string, run: Run) -> Built,
+}
+
+return {}

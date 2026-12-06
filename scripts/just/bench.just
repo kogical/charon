@@ -1,5 +1,6 @@
 # Styx benchmarking and profiling (see docs/benchmarking.md). Raw results go to
 # ${XDG_STATE_HOME:-~/.local/state}/charon/bench/.
+# Default place is Styx (88977160148247); note it requires a 16+ age-verified account.
 
 # Check samply / perf / tracy / gamescope and print install hints
 [group('bench')]
@@ -8,20 +9,20 @@ bench-tools:
 
 # Uncapped 1920x1080 run with a per-second timeline and per-import timing
 [group('bench')]
-bench-run place='4924922222' seconds='60' *args='':
+bench-run place='88977160148247' seconds='60' *args='':
     scripts/bash/bench.sh run {{place}} {{seconds}} {{args}}
 
 # Cold start (no cached assets) then warm start, one timeline each
 [group('bench')]
-bench-coldstart place='4924922222' seconds='60' *args='':
+bench-coldstart place='88977160148247' seconds='60' *args='':
     scripts/bash/bench.sh coldstart {{place}} {{seconds}} {{args}}
 
 # `bench-run` under samply, with wasm JIT symbols from wasmtime's perf map
 [group('bench')]
-bench-profile place='4924922222' seconds='60' *args='':
+bench-profile place='88977160148247' seconds='60' *args='':
     scripts/bash/bench.sh profile {{place}} {{seconds}} {{args}}
 
 # `bench-run` streaming host spans and frame marks to the Tracy profiler
 [group('bench')]
-bench-tracy place='4924922222' seconds='60' *args='':
+bench-tracy place='88977160148247' seconds='60' *args='':
     scripts/bash/bench.sh tracy {{place}} {{seconds}} {{args}}

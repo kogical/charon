@@ -7,6 +7,7 @@ import 'scripts/just/webclient.just'
 import 'scripts/just/secrets.just'
 import 'scripts/just/engine.just'
 import 'scripts/just/bench.just'
+import 'scripts/just/luau.just'
 import 'scripts/just/icons.just'
 import 'scripts/just/release.just'
 

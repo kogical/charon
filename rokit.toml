@@ -1,0 +1,8 @@
+# Luau tools for the Styx benchmark place in bench/ (see docs/development.md).
+# Rokit (https://github.com/rojo-rbx/rokit) installs them: `rokit install`.
+
+[tools]
+rojo = "rojo-rbx/rojo@7.7.1"
+stylua = "JohnnyMorganz/stylua@2.6.0"
+selene = "Kampfkarren/selene@0.32.0"
+luau-lsp = "JohnnyMorganz/luau-lsp@1.70.1"

@@ -21,6 +21,9 @@ use crate::runtime::{Ctx, handle_call, host_alloc_bytes, host_alloc_cstr, host_f
 pub struct LaunchOptions {
     /// Experience to join (`?placeId=`).
     pub place_id: Option<u64>,
+    /// `launchData` string passed with the join (`?launchData=`), readable in game through
+    /// `Player:GetJoinData().LaunchData`. Needs `place_id`.
+    pub launch_data: Option<String>,
     /// Root of the on-disk cache (`.cache`).
     pub cache_dir: PathBuf,
     /// Client version (`version-...`); current production if `None`.
@@ -55,6 +58,7 @@ impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
             place_id: None,
+            launch_data: None,
             cache_dir: PathBuf::from(".cache"),
             version: None,
             run_for: None,
@@ -117,6 +121,13 @@ impl HostConfig {
             .as_str()
             .is_some_and(|v| v.eq_ignore_ascii_case("true"))
     }
+}
+
+/// The `set_launch_params` JSON the page builds from its URL parameters, when there is
+/// `launchData` to pass. Without it the engine joins from `set_place_id` alone, as before.
+fn launch_json(place_id: Option<u64>, launch_data: Option<&str>) -> Option<String> {
+    let (place_id, data) = (place_id?, launch_data?);
+    Some(serde_json::json!({ "placeId": place_id, "launchData": data }).to_string())
 }
 
 /// Effective flags that can cap or pace the frame rate (`FRM*`, `*FrameRate*`, `*Fps*`), so a
@@ -281,7 +292,7 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         roblox_locale,
         game_locale,
         place_id: opts.place_id,
-        launch_json: None,
+        launch_json: launch_json(opts.place_id, opts.launch_data.as_deref()),
         authenticated_user_id: None,
         ixp_cache: Some(opts.cache_dir.join("ixp-settings.json")),
         run_for: opts.run_for,
@@ -411,4 +422,20 @@ pub fn call_main(store: &mut Store<Ctx>) -> wasmtime::Result<Option<i32>> {
     mem.set_u32(argv + 4, 0)?;
     let r = ex.main.call(&mut *store, (1, argv));
     handle_call(store, "main", r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_json;
+
+    #[test]
+    fn launch_json_needs_place_and_data() {
+        assert_eq!(launch_json(None, Some("x")), None);
+        assert_eq!(launch_json(Some(1), None), None);
+        let json: serde_json::Value =
+            serde_json::from_str(&launch_json(Some(42), Some(r#"{"mode":"auto"}"#)).unwrap())
+                .unwrap();
+        assert_eq!(json["placeId"], 42);
+        assert_eq!(json["launchData"], r#"{"mode":"auto"}"#);
+    }
 }
