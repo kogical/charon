@@ -189,7 +189,9 @@ const function buildAsync(variant: string): Types.Built
 			pace()
 		end
 	end
-	-- Overdraw: large half-transparent panes stacked along the camera's path at the centre.
+	-- Overdraw test: 48 big half-transparent panes, one stud apart, that the camera flies
+	-- straight through. Looking through the stack shades each pixel up to 48 times, which
+	-- measures fill rate and transparency sorting rather than part count.
 	for i = 1, OVERDRAW_PANES do
 		Build.part({
 			size = Vector3.new(0.2, 60, 60),

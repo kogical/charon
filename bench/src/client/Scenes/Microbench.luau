@@ -2,7 +2,7 @@
 -- "luau": microbenchmarks reported as ops/s. Each benchmark runs in timed batches: one untimed
 -- warm-up batch, then batches until MEASURE_S of measured time. Batches are sized to ~20 ms so
 -- the client keeps rendering between them. No --!native: the default script mode is measured.
-const Workspace = game:GetService("Workspace")
+const Statue = require("./Statue")
 
 export type Result =
 	{ group: string, name: string, ops_per_s: number, ops: number, seconds: number }
@@ -426,13 +426,27 @@ end
 const Microbench = {}
 
 -- Run every benchmark; `onResult` is called after each.
-function Microbench.runAsync(onResult: (Result) -> ())
-	const camera = Workspace.CurrentCamera
-	camera.CameraType = Enum.CameraType.Scriptable
-	camera.CFrame = CFrame.lookAt(Vector3.new(0, 20, 4040), Vector3.new(0, 0, 4000))
-	for _, bench in benches() do
-		onResult(measureAsync(bench))
+const function formatRate(opsPerS: number): string
+	if opsPerS >= 1e6 then
+		return string.format("%.1f M ops/s", opsPerS / 1e6)
+	elseif opsPerS >= 1e3 then
+		return string.format("%.1f k ops/s", opsPerS / 1e3)
 	end
+	return string.format("%.0f ops/s", opsPerS)
+end
+
+-- Run every benchmark in front of the Luau statue; `onResult` is called after each.
+function Microbench.runAsync(onResult: (Result) -> ())
+	const statue = Statue.build()
+	const list = benches()
+	local last: string? = nil
+	for i, bench in list do
+		statue.show(bench.group, bench.name, i, #list, last)
+		const result = measureAsync(bench)
+		last = `last: {bench.name} {formatRate(result.ops_per_s)}`
+		onResult(result)
+	end
+	statue.destroy()
 	_sink = nil
 end
 
