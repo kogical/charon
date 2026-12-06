@@ -2,6 +2,12 @@
   <img src="docs/brand/charon-banner.svg" alt="Charon: carrying the Roblox client from Chromium to native Rust" width="100%">
 </p>
 
+<br>
+
+---
+
+<br>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/charon-logotype-on-dark.svg">
