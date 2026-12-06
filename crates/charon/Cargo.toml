@@ -13,6 +13,7 @@ anyhow.workspace = true
 charon-host.workspace = true
 charon-webclient.workspace = true
 clap.workspace = true
+png.workspace = true
 tokio.workspace = true
 winit.workspace = true
 tracing.workspace = true

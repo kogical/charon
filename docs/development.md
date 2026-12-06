@@ -26,6 +26,9 @@ Run `just` to list them. Main ones:
 | `just play [place] [seconds] [--screenshot f.png]` | Same in a window, rendered with wgpu |
 | `just manager` | Open the `charon-manager` window (see [manager.md](manager.md)) |
 | `just engine-instantiate` | Compile/cache and instantiate the engine only |
+| `just icons` | Render hicolor PNG/SVG icons and `com.kogical.charon.desktop` into `.cache/icons/` |
+| `just icons-install` | Build and install icons + `.desktop` entry into `$XDG_DATA_HOME` so Wayland shows the app icon |
+| `just icons-uninstall` | Remove the installed icons and `.desktop` entry from `$XDG_DATA_HOME` |
 | `just webclient-fetch [version]` | Download the current web client into `.cache/webclient/<version>/` |
 | `just wasm-info <path>` | Print a wasm file's imports/exports |
 | `just chrome` / `just chrome-refresh` | Debug Chrome on CDP port 9222 using `.chrome-debug/profile` (a copy of `~/.config/google-chrome`; `refresh` re-copies) |
