@@ -7,18 +7,24 @@
 - [taplo](https://taplo.tamasfe.dev) formats TOML.
 - Node.js runs the small analysis scripts in `scripts/js/`.
 
+### First-time setup (Linux)
+
+Rust needs only [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version and rustup downloads it on the first `cargo` command. The C libraries can't come from rustup, so `scripts/bash/setup.sh` (`just setup` once `just` exists) checks for them, and `--install` installs anything missing with pacman, apt or dnf (it uses sudo), then `cargo install`s `just`/`taplo` where the distro lacks them. It covers clang/cmake/pkg-config for the `-sys` crates, ALSA and PipeWire (audio), xkbcommon/Wayland/X11 (windows and input), fontconfig/freetype (manager text), and the Vulkan loader (GPU).
+
 ## Recipes
 
 Run `just` to list them. Main ones:
 
 | Recipe | Does |
 |---|---|
+| `just setup [--install]` | Check (or install) the system libraries and tools above |
 | `just fmt` | rustfmt + taplo, writes changes |
 | `just lint` | `fmt --check`, taplo check, clippy with `-D warnings` |
 | `just test` | `cargo test --workspace` |
 | `just ci` | lint + test (what CI should run) |
 | `just engine [place] [seconds]` | Boot the engine natively for a place, headless, and print import hits (see [host.md](host.md)) |
 | `just play [place] [seconds] [--screenshot f.png]` | Same in a window, rendered with wgpu |
+| `just manager` | Open the `charon-manager` window (see [manager.md](manager.md)) |
 | `just engine-instantiate` | Compile/cache and instantiate the engine only |
 | `just icons` | Render hicolor PNG/SVG icons and `com.kogical.charon.desktop` into `.cache/icons/` |
 | `just icons-install` | Build and install icons + `.desktop` entry into `$XDG_DATA_HOME` so Wayland shows the app icon |

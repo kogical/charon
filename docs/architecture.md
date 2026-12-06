@@ -30,6 +30,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 | `crates/charon` | bin | CLI and app entry point |
 | `crates/charon-webclient` | lib | Find, download and cache the web client build; parse `WebClient.fsindex.txt` and the `EM_ASM` table |
 | `crates/charon-abi` | bin | ABI fingerprints for CI (see [version-drift.md](version-drift.md)); kept out of `charon` so CI builds fast |
+| `crates/charon-manager` | bin | Desktop settings/launcher window built on gpui; starts `charon run`. See [manager.md](manager.md) |
 | `crates/charon-host` | lib | wasmtime embedding, the Emscripten/browser imports, threads and fibers, HTTP (reqwest on tokio), WebTransport (wtransport on tokio). See [host.md](host.md) |
 
 Add a crate when a subsystem (renderer, net, audio) grows big enough to justify its own compile unit.

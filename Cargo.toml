@@ -14,6 +14,15 @@ publish = false
 charon-host = { path = "crates/charon-host" }
 charon-webclient = { path = "crates/charon-webclient" }
 
+# Zed's GPU UI framework. The standalone zed-industries/gpui repo is still a placeholder,
+# so this tracks the zed monorepo at a pinned revision.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "7c643f4538453dab53a963456a0eed06f12fc8c2" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "7c643f4538453dab53a963456a0eed06f12fc8c2", features = [
+    "font-kit",
+    "wayland",
+    "x11",
+] }
+
 anyhow = "1.0.105"
 base64 = "0.22.1"
 cpal = "0.18.2"
