@@ -8,38 +8,6 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
-    "animation-vocabulary": {
-      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-      "computedHash": "e1d19134dc63dfb09379f7b42557b63b6123becdd36d15bae991d0b6ca5b2110",
-      "installMode": "copy",
-      "skillPath": "skills/animation-vocabulary/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "apple-design": {
-      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-      "computedHash": "163ba8b42c7d9d5ccb08674266d4727c9ec610b9d876c906b1f29ce5e0d933da",
-      "installMode": "copy",
-      "skillPath": "skills/apple-design/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "break-ui": {
-      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-      "computedHash": "f089f3663e197fb4e106249df70e815a96e3236520a2e1c0919d1694816baca8",
-      "installMode": "copy",
-      "skillPath": "skills/break-ui/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "choreograph": {
-      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
-      "computedHash": "a33a7cf57eacff502f833778eed62244fb5a890bb25124dacde73bcf8716218c",
-      "installMode": "copy",
-      "skillPath": "skills/choreograph/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
     "copywriting": {
       "commit": "7f27586ad939437a79600c5643278073cdbc089d",
       "computedHash": "6b86be15d7e8397c27d339fbcbf72718854f96f096ca617889e45b5b8174c393",
@@ -80,14 +48,6 @@
       "source": "cnwzhu/gpui-skills",
       "sourceType": "github"
     },
-    "gpui-code-quality": {
-      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
-      "computedHash": "67d752f159ee19f1a5783a1504628958ed4412fa18be83cecd7353e79130a0d8",
-      "installMode": "copy",
-      "skillPath": "gpui-code-quality/SKILL.md",
-      "source": "cnwzhu/gpui-skills",
-      "sourceType": "github"
-    },
     "gpui-elements": {
       "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
       "computedHash": "4f492d33c4f47605df44aec2f74499cbbc8746fc870167a100620aebb654239d",
@@ -112,14 +72,6 @@
       "source": "cnwzhu/gpui-skills",
       "sourceType": "github"
     },
-    "gpui-init": {
-      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
-      "computedHash": "0115933c58039805fd5c7e0a1997a0faa117e988a0a2725664b1ade0189c162e",
-      "installMode": "copy",
-      "skillPath": "gpui-init/SKILL.md",
-      "source": "cnwzhu/gpui-skills",
-      "sourceType": "github"
-    },
     "gpui-patterns": {
       "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
       "computedHash": "72ead20b42a3cf7eae229870e9dab5e812ab909d8f98c358cc23f8e66649616b",
@@ -136,20 +88,18 @@
       "source": "cnwzhu/gpui-skills",
       "sourceType": "github"
     },
-    "gpui-testing": {
-      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
-      "computedHash": "b4d725ce4c7db7ef753e1d6e13afe591b1ee1ae7c7910ad4d7663f9dd4330fe9",
-      "installMode": "copy",
-      "skillPath": "gpui-testing/SKILL.md",
-      "source": "cnwzhu/gpui-skills",
+    "grill-me": {
+      "commit": "c31e1691f9d22911b0819d8bf8e4624fdf190a9f",
+      "computedHash": "ab1acb9fbd9eaee03da254abb8a8de228d1e7a07475fe959da4a5eefa34ea4b9",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "source": "mattpocock/skills",
       "sourceType": "github"
     },
-    "gpui-troubleshooting": {
-      "commit": "393a3da0a6e0d379d0e8aaeb7d856951641b47cf",
-      "computedHash": "ba25b4ac4b0088662d940bac8166ac0abfff206e54d7c28ecc697582ed2bf86b",
-      "installMode": "copy",
-      "skillPath": "gpui-troubleshooting/SKILL.md",
-      "source": "cnwzhu/gpui-skills",
+    "grilling": {
+      "commit": "c31e1691f9d22911b0819d8bf8e4624fdf190a9f",
+      "computedHash": "2ec305e94fd9cc7fb73af2d068c70ab9afe7f9a90d5a0dfb982b00a8f8f350a3",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "source": "mattpocock/skills",
       "sourceType": "github"
     },
     "review-animations": {
