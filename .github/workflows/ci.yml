@@ -1,0 +1,388 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_packages:
+        description: "Build release packages (.deb, .rpm, AppImage, Flatpak)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Stage 1: Fast formatting + SemVer tag verification (~20s).
+  check-fast:
+    name: Format & version check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_package: ${{ steps.meta.outputs.should_package }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install minimal Rust (rustfmt only)
+        run: rustup toolchain install --profile minimal --component rustfmt
+
+      - name: Install taplo
+        uses: taiki-e/install-action@v2
+        with:
+          tool: taplo
+
+      - name: Check formatting
+        run: |
+          cargo fmt --all --check
+          taplo fmt --check
+
+      - name: Resolve version and packaging gate
+        id: meta
+        run: |
+          cargo_ver="$(awk '
+            /^\[workspace\.package\]/ { in_sec = 1; next }
+            /^\[/ { in_sec = 0 }
+            in_sec && /^version[[:space:]]*=/ { gsub(/.*=[[:space:]]*"|".*/, ""); print; exit }
+          ' Cargo.toml)"
+          [[ -n "$cargo_ver" ]] || { echo "::error::missing [workspace.package].version"; exit 1; }
+
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            tag_ver="${tag#v}"
+            if [[ ! "$tag_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::tag '$tag' is not valid SemVer (expected vX.Y.Z or vX.Y.Z-pre)"
+              exit 1
+            fi
+            if [[ "$tag_ver" != "$cargo_ver" ]]; then
+              echo "::error::tag version '$tag_ver' does not match Cargo.toml version '$cargo_ver' (run 'just bump $tag_ver')"
+              exit 1
+            fi
+          fi
+
+          is_pre=false
+          [[ "$cargo_ver" == *-* ]] && is_pre=true
+
+          should_pkg=false
+          if [[ "${GITHUB_REF:-}" == "refs/heads/main" || "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            should_pkg=true
+          elif [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" && "${{ inputs.build_packages }}" == "true" ]]; then
+            should_pkg=true
+          fi
+
+          echo "version=$cargo_ver" >>"$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_pre" >>"$GITHUB_OUTPUT"
+          echo "should_package=$should_pkg" >>"$GITHUB_OUTPUT"
+
+  # Stage 2a: Full `just ci` (fmt, taplo, clippy -D warnings, cargo test --workspace).
+  ci:
+    name: just ci
+    needs: check-fast
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust-env
+        with:
+          cache-key: ci
+
+      - name: Run just ci
+        run: just ci
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  # Stage 2b: Compile release binaries once per architecture and hand off via compressed artifact.
+  build-release:
+    name: Build release (${{ matrix.arch }})
+    needs: check-fast
+    if: needs.check-fast.outputs.should_package == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            rust_arch: x86_64
+            runner: ubuntu-22.04
+          - arch: arm64
+            rust_arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-rust-env
+        with:
+          cache-key: release
+          extra-apt-packages: librsvg2-bin desktop-file-utils
+
+      - name: Build charon and charon-manager (release)
+        run: cargo build --release --locked -p charon -p charon-manager
+
+      - name: Strip binaries and build icons/desktop entries
+        run: |
+          strip target/release/charon target/release/charon-manager
+          scripts/bash/icons.sh build
+          mkdir -p bundle/bin
+          cp target/release/charon target/release/charon-manager bundle/bin/
+          cp -r .cache/icons bundle/icons
+          tar --zstd -cf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle .
+          ls -lh "release-bundle-${{ matrix.arch }}.tar.zst"
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
+      - name: Upload release binary bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.arch }}
+          path: release-bundle-${{ matrix.arch }}.tar.zst
+          retention-days: 1
+          compression-level: 0 # already zstd-compressed
+
+  # Stage 3a: .deb packages (reuses build-release artifact, no Rust compilation).
+  package-deb:
+    name: Package .deb (${{ matrix.arch }})
+    needs: [check-fast, build-release]
+    if: needs.check-fast.outputs.should_package == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.arch }}
+          path: .
+
+      - name: Install nfpm
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nfpm
+
+      - name: Build .deb
+        env:
+          CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
+          CHARON_ARCH: ${{ matrix.arch }}
+          CHARON_BIN_DIR: bundle/bin
+          CHARON_ICONS_DIR: bundle/icons
+        run: |
+          mkdir -p bundle
+          tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
+          scripts/bash/package-nfpm.sh deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-deb-${{ matrix.arch }}
+          path: dist/*.deb
+          retention-days: 14
+
+  # Stage 3b: .rpm packages (reuses build-release artifact, no Rust compilation).
+  package-rpm:
+    name: Package .rpm (${{ matrix.arch }})
+    needs: [check-fast, build-release]
+    if: needs.check-fast.outputs.should_package == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.arch }}
+          path: .
+
+      - name: Install nfpm
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nfpm
+
+      - name: Build .rpm
+        env:
+          CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
+          CHARON_ARCH: ${{ matrix.arch }}
+          CHARON_BIN_DIR: bundle/bin
+          CHARON_ICONS_DIR: bundle/icons
+        run: |
+          mkdir -p bundle
+          tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
+          scripts/bash/package-nfpm.sh rpm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-rpm-${{ matrix.arch }}
+          path: dist/*.rpm
+          retention-days: 14
+
+  # Stage 3c: AppImage (reuses build-release artifact, no Rust compilation).
+  package-appimage:
+    name: Package AppImage (${{ matrix.arch }})
+    needs: [check-fast, build-release]
+    if: needs.check-fast.outputs.should_package == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            rust_arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            rust_arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.arch }}
+          path: .
+
+      - name: Cache appimagetool
+        id: appimagetool-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/appimagetool
+          key: appimagetool-${{ matrix.rust_arch }}-v1
+
+      - name: Download appimagetool
+        if: steps.appimagetool-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/bin
+          curl -fsSL --retry 3 \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.rust_arch }}.AppImage" \
+            -o ~/.local/bin/appimagetool
+          chmod +x ~/.local/bin/appimagetool
+
+      - name: Build AppImage
+        env:
+          CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
+          CHARON_ARCH: ${{ matrix.rust_arch }}
+          CHARON_BIN_DIR: bundle/bin
+          CHARON_ICONS_DIR: bundle/icons
+        run: |
+          mkdir -p bundle
+          tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
+          APPIMAGETOOL="$HOME/.local/bin/appimagetool" scripts/bash/package-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-appimage-${{ matrix.arch }}
+          path: dist/*.AppImage
+          retention-days: 14
+
+  # Stage 3d: Flatpak bundle (reuses build-release artifact, caches Freedesktop 24.08 runtime).
+  package-flatpak:
+    name: Package Flatpak (${{ matrix.arch }})
+    needs: [check-fast, build-release]
+    if: needs.check-fast.outputs.should_package == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            rust_arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            rust_arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.arch }}
+          path: .
+
+      - name: Install flatpak and flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder zstd
+
+      - name: Cache Flatpak runtime & SDK (zstd)
+        id: flatpak-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/flatpak
+          key: flatpak-fdo-24.08-${{ matrix.rust_arch }}-v1
+
+      - name: Install Freedesktop 24.08 runtime & SDK
+        if: steps.flatpak-cache.outputs.cache-hit != 'true'
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            "org.freedesktop.Platform/${{ matrix.rust_arch }}/24.08" \
+            "org.freedesktop.Sdk/${{ matrix.rust_arch }}/24.08"
+
+      - name: Build Flatpak bundle
+        env:
+          CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
+          CHARON_ARCH: ${{ matrix.rust_arch }}
+          CHARON_BIN_DIR: bundle/bin
+          CHARON_ICONS_DIR: bundle/icons
+        run: |
+          mkdir -p bundle
+          tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
+          scripts/bash/package-flatpak.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-flatpak-${{ matrix.arch }}
+          path: dist/*.flatpak
+          retention-days: 14
+
+  # Stage 4: Publish GitHub Release on SemVer v* tags (gated on `ci` + all 4 package formats).
+  release:
+    name: Publish GitHub Release
+    needs: [check-fast, ci, package-deb, package-rpm, package-appimage, package-flatpak]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          prerelease: ${{ needs.check-fast.outputs.is_prerelease == 'true' }}

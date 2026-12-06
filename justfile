@@ -8,6 +8,7 @@ import 'scripts/just/secrets.just'
 import 'scripts/just/engine.just'
 import 'scripts/just/icons.just'
 import 'scripts/just/manager.just'
+import 'scripts/just/release.just'
 
 # List available recipes
 default:

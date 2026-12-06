@@ -359,6 +359,8 @@ pub(crate) fn run_client_compile(
     cancel: &CancelHandle,
     mut send: impl FnMut(PipelineEvent),
 ) -> Result<(), String> {
+    std::fs::create_dir_all(workdir)
+        .map_err(|e| format!("Failed to create workdir {}: {e}", workdir.display()))?;
     let mut cmd = Command::new(charon_bin);
     cmd.args(["run", "--compile-only", "--status-json"]);
     if let Some(v) = client_version {

@@ -1,0 +1,83 @@
+name: Setup Rust and native build environment
+description: Installs Linux build dependencies, pinned Rust toolchain, fast linker (mold), sccache, and shared compressed caches.
+
+inputs:
+  cache-key:
+    description: Profile-specific key for target/ cache (e.g. ci or release)
+    required: true
+  extra-apt-packages:
+    description: Optional extra apt packages to install
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install native build dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential \
+          clang \
+          cmake \
+          pkg-config \
+          zstd \
+          libasound2-dev \
+          libpipewire-0.3-dev \
+          libspa-0.2-dev \
+          libxkbcommon-dev \
+          libxkbcommon-x11-dev \
+          libwayland-dev \
+          libx11-dev \
+          libx11-xcb-dev \
+          libxcb1-dev \
+          libfontconfig-dev \
+          libfreetype-dev \
+          libvulkan1 \
+          ${{ inputs.extra-apt-packages }}
+
+    - name: Install Rust toolchain from rust-toolchain.toml
+      shell: bash
+      run: |
+        rustup toolchain install --profile minimal
+        rustc --version
+        cargo --version
+
+    - name: Install prebuilt CLI tools (just, taplo, mold)
+      uses: taiki-e/install-action@v2
+      with:
+        tool: just, taplo, mold
+
+    - name: Setup sccache (shared zstd-compressed compilation cache)
+      uses: mozilla-actions/sccache-action@v0.0.9
+
+    - name: Configure sccache and mold linker
+      shell: bash
+      run: |
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_GHA_ENABLED=true"
+          echo "CARGO_INCREMENTAL=0"
+          echo "RUSTFLAGS=-C linker=clang -C link-arg=-fuse-ld=mold"
+        } >>"$GITHUB_ENV"
+
+    - name: Restore shared Cargo registry and git cache (zstd)
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cargo/git/checkouts
+        key: cargo-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          cargo-deps-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Restore Rust target cache (zstd, pruned)
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: "${{ inputs.cache-key }}-${{ runner.arch }}"
+        cache-all-crates: true
+        cache-on-failure: true
+        save-if: "true"
