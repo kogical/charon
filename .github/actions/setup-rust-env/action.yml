@@ -62,4 +62,6 @@ runs:
       with:
         shared-key: "${{ inputs.cache-key }}-${{ runner.arch }}"
         cache-on-failure: true
-        save-if: "true"
+        # Only main saves: PR/tag caches are scoped to their own ref (other branches can't
+        # restore them) and each ~3 GB save pushes the repo past the 10 GB cap, evicting main's.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
