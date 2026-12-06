@@ -6,8 +6,6 @@
   </picture>
 </p>
 
----
-
 <p align="center">
   <img src="docs/brand/charon-banner.svg" alt="Charon: carrying the Roblox client from Chromium to native Rust" width="100%">
 </p>
