@@ -1,0 +1,50 @@
+name: Bug report
+description: Something crashed, rendered wrong, or didn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        charon is alpha software, so bug reports help a lot. Please don't paste your login cookie, `.secrets/` contents, or anything else that identifies your account.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: experience
+    attributes:
+      label: Experience
+      description: Place ID or link of the experience you were playing, if any.
+      placeholder: "2551991523"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. just play 2551991523
+        2. Walk to ...
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: charon version
+      description: Commit hash (`git rev-parse --short HEAD`) or release.
+    validations:
+      required: true
+  - type: textarea
+    id: system
+    attributes:
+      label: System
+      description: Distro, desktop/compositor (Wayland or X11), GPU and driver, audio server.
+      placeholder: "Arch Linux, KDE Plasma 6 (Wayland), AMD RX 7800 XT (Mesa 25.2), PipeWire"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Terminal output from the run. Check it for account details before posting.
+      render: text
