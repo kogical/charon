@@ -14,7 +14,7 @@ just play 2551991523 0 --show-debug              # draw the FPS / frame-time / m
 
 `charon-player` is the stateless player binary invoked by the core `charon` app, `just` recipes, or CI (not meant for manual end-user invocation). Every path and credential source is passed explicitly:
 
-`charon-player run --cache <PATH> --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cookie-stdin | --cookie-file PATH]`.
+`charon-player run --cache <PATH> --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cookie-stdin | --cookie-file PATH]`. Benchmarking flags (`--present-mode`, `--window-size`, `--import-timing`, `--timeline`, `--wasm-profiler`, `--tracy`) are in [benchmarking.md](benchmarking.md).
 Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
@@ -91,7 +91,7 @@ Release builds keep `EM_ASM` source only in `WebClient.js`'s `ASM_CONSTS` (`Gr={
 - `emscripten_webgpu_get_device` wraps the pre-made device with `emwgpuCreateQueue` and `emwgpuCreateDevice`, like `importJsDevice`.
 - Enum tables are in `gpu/enums.rs`. They are 1-based (0 = undefined), except the binding-type enums, which start at 2.
 - Render and compute passes are stored as `RenderPass<'static>` (`forget_lifetime`). Objects are cloned out of the table (wgpu handles are reference-counted) to avoid borrowing two entries at once.
-- `presentBrowserFrame(device, texture, commandBuffer)` submits the frame, copies `texture` into the surface's current texture and calls `Queue::present`. The engine configures the surface itself (`wgpuSurfaceConfigure`, preferred format bgra8unorm). We add `COPY_DST` to the usage.
+- `presentBrowserFrame(device, texture, commandBuffer)` submits the frame, copies `texture` into the surface's current texture and calls `Queue::present`. The engine configures the surface itself (`wgpuSurfaceConfigure`, preferred format bgra8unorm). We add `COPY_DST` to the usage and pick the present mode from `--present-mode` (vsync by default; see [benchmarking.md](benchmarking.md)).
 - `mapAsync` and `getCompilationInfo` complete through `emwgpuOn*Completed`, posted to the calling thread's queue. A `wgpu-poll` thread calls `Device::poll`.
 - WebGPU reports errors through the device, so a failing import logs (rate-limited) and returns 0 instead of trapping, and wgpu panics are caught. Uncaptured device errors are logged.
 - The EM_ASM blocks `rbxDeviceLost?1:0` / `.lost.then` must answer "not lost". If they answer "lost", the engine recreates its renderer every frame and never draws.

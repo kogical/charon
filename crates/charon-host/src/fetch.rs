@@ -193,6 +193,7 @@ fn complete(
             return callback(store, attrs.onerror, f, "fetch onerror");
         }
     };
+    crate::timeline::http_done(resp.body.len());
     if let Some(rec) = Runtime::lock(&rt.fetches.live).get_mut(&id) {
         rec.headers = resp.header_block();
     }
@@ -253,6 +254,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(r, "emscripten_start_fetch", |c, f: u32| {
         let rt = c.data().rt.clone();
         let (req, attrs) = read_request(&rt, f)?;
+        crate::timeline::http_started();
         let id = rt.fetches.alloc();
         rt.mem.set_u32(f, id)?;
         tracing::debug!(
@@ -262,7 +264,10 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             redact_url(&req.url)
         );
         if attrs.flags & SYNCHRONOUS != 0 {
-            let res = rt.net.fetch_blocking(req);
+            let res = {
+                let _span = tracing::trace_span!(target: "charon::prof", "sync_fetch").entered();
+                rt.net.fetch_blocking(req)
+            };
             return complete(&mut c, id, f, &attrs, res);
         }
         c.data().keepalive_add(1);
@@ -310,13 +315,25 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         let rt = c.data().rt.clone();
         let url = rt.mem.cstr(url)?;
         let path = cdn_cache_path(&rt, &url);
+        let timed = crate::timeline::enabled().then(|| {
+            let miss = !path.as_ref().is_some_and(|p| p.exists());
+            (miss, std::time::Instant::now())
+        });
         let net = rt.net.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let u = url.clone();
         net.handle().clone().spawn(async move {
             let _ = tx.send(net.get_cached(&u, path).await);
         });
-        match rx.blocking_recv()? {
+        let result = {
+            let _span = tracing::trace_span!(target: "charon::prof", "vfs_read").entered();
+            rx.blocking_recv()?
+        };
+        if let Some((miss, t)) = timed {
+            let bytes = result.as_ref().map_or(0, Vec::len);
+            crate::timeline::vfs_read(miss, bytes, t.elapsed());
+        }
+        match result {
             Ok(data) if data.len() == size as usize => {
                 rt.mem.write_bytes(dst, &data)?;
                 Ok(0)
