@@ -24,6 +24,7 @@ struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(clippy::large_enum_variant, reason = "parsed once at start-up")]
 enum Command {
     /// Print the wasmtime compatibility hash used for `.cwasm` cache filenames.
     CompatHash,
@@ -92,23 +93,85 @@ enum Command {
         /// With `--window`: draw an FPS / frame-time / memory stats HUD over the game.
         #[arg(long)]
         show_debug: bool,
+        /// With `--window`: how frames are presented. `vsync` caps at the refresh rate (frame
+        /// rates snap to refresh / n); `mailbox` and `immediate` are uncapped for benchmarks.
+        #[arg(long, default_value = "vsync")]
+        present_mode: charon_host::gpu::PresentMode,
+        /// With `--window`: fixed, non-resizable window size in physical pixels (`WIDTHxHEIGHT`).
+        #[arg(long, value_parser = parse_size)]
+        window_size: Option<(u32, u32)>,
+        /// Time every import call and print a table at exit (inclusive wall time, p50/p99/max).
+        #[arg(long)]
+        import_timing: bool,
+        /// Write a JSON-lines start-up and per-second performance timeline to this file.
+        #[arg(long)]
+        timeline: Option<PathBuf>,
+        /// Describe JIT-compiled wasm to external profilers: `perfmap` (`/tmp/perf-<pid>.map`
+        /// for perf/samply) or `jitdump` (`perf inject --jit`; needs the `jitdump` feature).
+        #[arg(long, default_value = "none")]
+        wasm_profiler: charon_host::prof::WasmProfiler,
+        /// Stream `tracing` spans to the Tracy profiler (needs the `tracy` feature).
+        #[arg(long)]
+        tracy: bool,
     },
 }
 
-fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stdout)
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("info,cranelift=warn,wasmtime=warn")
-            }),
-        )
-        .init();
+fn parse_size(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = s
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("expected WIDTHxHEIGHT, got {s:?}"))?;
+    let w: u32 = w.parse().map_err(|e| format!("width: {e}"))?;
+    let h: u32 = h.parse().map_err(|e| format!("height: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("window size must be non-zero".into());
+    }
+    Ok((w, h))
+}
 
-    match Cli::parse().command {
+fn init_tracing(tracy: bool) -> anyhow::Result<()> {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
+    let mut filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("info,cranelift=warn,wasmtime=warn")
+    });
+    if tracy {
+        filter = filter.add_directive(format!("{}=trace", charon_host::prof::TARGET).parse()?);
+    }
+    let fmt = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stdout)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    let registry = tracing_subscriber::registry().with(filter).with(fmt);
+    #[cfg(feature = "tracy")]
+    if tracy {
+        registry.with(tracing_tracy::TracyLayer::default()).init();
+        return Ok(());
+    }
+    #[cfg(not(feature = "tracy"))]
+    if tracy {
+        anyhow::bail!("--tracy needs a build with `--features tracy`");
+    }
+    registry.init();
+    Ok(())
+}
+
+fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let (tracy, timeline) = match &cli.command {
+        Command::Run {
+            tracy, timeline, ..
+        } => (*tracy, timeline.clone()),
+        _ => (false, None),
+    };
+    init_tracing(tracy)?;
+    if let Some(path) = timeline {
+        charon_host::timeline::start(&path)
+            .with_context(|| format!("creating timeline {}", path.display()))?;
+    }
+
+    match cli.command {
         Command::CompatHash => {
-            let engine = charon_host::module::engine()?;
+            let engine = charon_host::module::engine(charon_host::prof::WasmProfiler::None)?;
             #[expect(clippy::print_stdout, reason = "CLI command outputs hash to stdout")]
             {
                 println!("{:016x}", charon_host::module::compatibility_hash(&engine));
@@ -136,6 +199,12 @@ fn main() -> anyhow::Result<()> {
             stats,
             allow_abi_drift,
             show_debug,
+            present_mode,
+            window_size,
+            import_timing,
+            timeline: _,
+            wasm_profiler,
+            tracy: _,
         } => {
             if status_json {
                 charon_host::status::enable_json();
@@ -160,6 +229,9 @@ fn main() -> anyhow::Result<()> {
                 collect_stats: stats,
                 allow_abi_drift,
                 show_debug,
+                import_timing,
+                present_mode,
+                wasm_profiler,
             };
             let cookie = read_cookie(cookie_file.as_deref(), cookie_stdin)?;
             run(
@@ -169,6 +241,7 @@ fn main() -> anyhow::Result<()> {
                 instantiate_only,
                 screenshot,
                 input,
+                window_size,
             )
         }
     }
@@ -203,6 +276,7 @@ fn run(
     instantiate_only: bool,
     screenshot: Option<PathBuf>,
     input: Vec<script::Step>,
+    window_size: Option<(u32, u32)>,
 ) -> anyhow::Result<()> {
     // The main thread is reserved for the window event loop, so tokio is built by hand and the
     // engine's main thread is a dedicated OS thread.
@@ -213,7 +287,7 @@ fn run(
     if compile_only {
         let net = charon_host::net::Net::new(tokio.handle().clone(), cookie)?;
         let config = tokio.block_on(charon_host::prepare(&net, opts))?;
-        let engine = charon_host::module::engine()?;
+        let engine = charon_host::module::engine(opts.wasm_profiler)?;
         let _module = charon_host::module::load_or_compile(
             &engine,
             &config.wasm_path,
@@ -247,16 +321,17 @@ fn run(
         script::spawn(&rt, input)?;
     }
     let result = if opts.gpu {
-        window::run(session, tokio.handle())?
+        window::run(session, tokio.handle(), window_size)?
     } else {
         session
             .start(|_| {})?
             .join()
             .map_err(|_| anyhow::anyhow!("engine main thread panicked"))?
     };
-    if opts.collect_stats {
+    if opts.collect_stats || opts.import_timing {
         tracing::info!("{}", charon_host::import_report(&rt));
     }
+    charon_host::timeline::finish(&rt);
     match result {
         Ok(()) => {
             tracing::info!(

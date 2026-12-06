@@ -45,13 +45,15 @@ pub mod net;
 mod opfs;
 pub mod platform;
 pub mod player;
+pub mod prof;
 pub mod runtime;
 pub mod session;
-mod stats;
+pub mod stats;
 pub mod status;
 mod sys;
 pub mod text_input;
 mod threads;
+pub mod timeline;
 mod websocket;
 mod webtransport;
 
@@ -95,7 +97,7 @@ pub const REQUIRED_WASM_FEATURES: &[&str] = &[
 
 /// Compile (or load from cache) and link the engine. Rung 1 of the bring-up.
 pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<Arc<Runtime>> {
-    let engine = module::engine()?;
+    let engine = module::engine(config.wasm_profiler)?;
     let module = module::load_or_compile(
         &engine,
         &config.wasm_path,
@@ -137,9 +139,11 @@ pub fn run_main_thread(rt: &Arc<Runtime>) -> wasmtime::Result<()> {
         "main".into(),
     )?;
     tracing::info!("instantiated main thread in {:?}", t.elapsed());
+    timeline::mark("instantiated", serde_json::Value::Null);
     let ex = store.data().ex()?;
     let r = ex.call_ctors.call(&mut store, ());
     runtime::handle_call(&mut store, "__wasm_call_ctors", r)?;
+    timeline::mark("ctors_done", serde_json::Value::Null);
     tracing::info!(
         "constructors done (main pthread {:#x})",
         rt.main_ptr.load(Ordering::Relaxed)
@@ -153,6 +157,7 @@ pub fn run_main_thread(rt: &Arc<Runtime>) -> wasmtime::Result<()> {
         Some(code) => tracing::info!("main() returned {code}, runtime kept alive"),
         None => tracing::info!("main() unwound to the event loop"),
     }
+    timeline::mark("main_loop", serde_json::Value::Null);
     let deadline = rt.config.run_for.map(|d| Instant::now() + d);
     match runtime::event_loop(&mut store, deadline) {
         Err(e) if e.downcast_ref::<runtime::Unwind>() == Some(&runtime::Unwind::Exit(0)) => Ok(()),

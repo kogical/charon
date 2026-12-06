@@ -19,6 +19,57 @@ use wasmtime::error::Context as _;
 
 pub(crate) use imports::register;
 
+/// How frames reach the window (`--present-mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresentMode {
+    /// Wait for vertical blank (FIFO). Frame rates snap to refresh / n.
+    #[default]
+    Vsync,
+    /// Replace the queued frame at each vblank: uncapped rendering, no tearing.
+    Mailbox,
+    /// Present immediately: uncapped, may tear.
+    Immediate,
+}
+
+impl std::str::FromStr for PresentMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "vsync" => Ok(Self::Vsync),
+            "mailbox" => Ok(Self::Mailbox),
+            "immediate" => Ok(Self::Immediate),
+            _ => Err(format!(
+                "unknown present mode {s:?} (vsync, mailbox, immediate)"
+            )),
+        }
+    }
+}
+
+impl PresentMode {
+    /// Whether this mode lets the frame rate exceed the display refresh rate.
+    #[must_use]
+    pub fn uncapped(self) -> bool {
+        self != Self::Vsync
+    }
+
+    /// The wgpu mode to configure, falling back to `AutoNoVsync` when `supported` lacks the
+    /// exact uncapped mode.
+    #[must_use]
+    pub fn to_wgpu(self, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+        let want = match self {
+            Self::Vsync => return wgpu::PresentMode::AutoVsync,
+            Self::Mailbox => wgpu::PresentMode::Mailbox,
+            Self::Immediate => wgpu::PresentMode::Immediate,
+        };
+        if supported.contains(&want) {
+            want
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        }
+    }
+}
+
 /// Fast non-cryptographic hasher for `u32` WebGPU handle addresses (avoids SipHash on every draw).
 #[derive(Default)]
 pub(crate) struct U32Hasher(u64);

@@ -26,6 +26,13 @@ wasmtime.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 wtransport.workspace = true
+tracy-client = { workspace = true, optional = true }
+
+[features]
+# Tracy frame marks (spans come from `tracing`; see `prof.rs`).
+tracy = ["dep:tracy-client"]
+# wasmtime's jitdump profiling agent (`--wasm-profiler jitdump`).
+jitdump = ["wasmtime/profiling"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { workspace = true, features = ["pipewire"] }

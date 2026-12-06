@@ -45,6 +45,8 @@ struct App {
     window: Option<Arc<Window>>,
     engine: Option<SessionHandle>,
     error: Option<anyhow::Error>,
+    /// Physical window size from `--window-size` (default: 1280×720 logical).
+    size: Option<(u32, u32)>,
 }
 
 impl App {
@@ -53,17 +55,21 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) -> anyhow::Result<()> {
-        let mut attrs = with_platform_attributes(
-            Window::default_attributes()
-                .with_title("Charon")
-                .with_inner_size(LogicalSize::new(1280.0, 720.0)),
-        );
+        let attrs = Window::default_attributes().with_title("Charon");
+        let attrs = match self.size {
+            Some((w, h)) => attrs
+                .with_inner_size(PhysicalSize::new(w, h))
+                .with_resizable(false),
+            None => attrs.with_inner_size(LogicalSize::new(1280.0, 720.0)),
+        };
+        let mut attrs = with_platform_attributes(attrs);
         if let Some(icon) = load_window_icon() {
             attrs = attrs.with_window_icon(Some(icon));
         }
         let window = Arc::new(el.create_window(attrs).context("creating window")?);
         window.set_cursor_visible(false);
         log_backend(el);
+        pace_animation_frames(&window, self.rt().config.present_mode);
         let size = window.inner_size();
         charon_host::platform::set_canvas_size(size.width, size.height);
         let gpu = charon_host::gpu::Gpu::for_window(
@@ -309,7 +315,40 @@ fn log_backend(_el: &ActiveEventLoop) {}
 
 /// Open the window, start the engine and run the event loop until the window closes or the
 /// engine stops. Returns the engine's result (`Ok` if the window was closed first).
-pub(crate) fn run(session: Session, io: &tokio::runtime::Handle) -> anyhow::Result<EngineResult> {
+/// Fire `requestAnimationFrame` once per refresh of the window's monitor, or as often as the
+/// engine asks (1 ms floor) when presentation is uncapped.
+fn pace_animation_frames(window: &Window, mode: charon_host::gpu::PresentMode) {
+    let mhz = window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz());
+    let interval = if mode.uncapped() {
+        std::time::Duration::from_millis(1)
+    } else {
+        std::time::Duration::from_secs_f64(1000.0 / f64::from(mhz.unwrap_or(60_000)))
+    };
+    tracing::info!(
+        "[Window] monitor refresh {} Hz; requestAnimationFrame every {:.2} ms",
+        mhz.map_or_else(
+            || "unknown".into(),
+            |m| format!("{:.1}", f64::from(m) / 1000.0)
+        ),
+        interval.as_secs_f64() * 1000.0
+    );
+    charon_host::timeline::mark(
+        "display",
+        serde_json::json!({
+            "refresh_mhz": mhz,
+            "raf_interval_us": interval.as_micros(),
+        }),
+    );
+    charon_host::platform::set_raf_interval(interval);
+}
+
+pub(crate) fn run(
+    session: Session,
+    io: &tokio::runtime::Handle,
+    size: Option<(u32, u32)>,
+) -> anyhow::Result<EngineResult> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("creating event loop")?;
@@ -320,6 +359,7 @@ pub(crate) fn run(session: Session, io: &tokio::runtime::Handle) -> anyhow::Resu
         window: None,
         engine: None,
         error: None,
+        size,
     };
     event_loop.run_app(&mut app)?;
     // The surface (owned by the runtime) must not outlive its window, and the GPU driver must
