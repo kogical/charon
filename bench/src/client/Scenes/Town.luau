@@ -365,7 +365,7 @@ const function carCFrame(c: Car, t: number): CFrame
 		* CFrame.Angles(0, if c.dir > 0 then -math.pi / 2 else math.pi / 2, 0)
 end
 
-const function prop(rng: Random, p: MeshPart, at: Vector3, index: number, parent: Instance)
+const function prop(rng: Random, p: BasePart, at: Vector3, index: number, parent: Instance)
 	const h = rng:NextNumber(2, 4.5)
 	const w = rng:NextNumber(1.6, 3)
 	p.Anchored = true
@@ -439,9 +439,8 @@ const function buildAsync(_variant: string, run: Types.Run): Types.Built
 	local parts = 1
 	local lights = 0
 	local props = 0
-	-- Own generators, so the layout is the same whether or not EditableMesh is available.
-	const propMeshes =
-		Meshes.uniqueAsync(Random.new(run.seed + 21), BLOCKS * BLOCKS * #PROP_OFFSETS)
+	const propMeshes = Meshes.poolAsync(BLOCKS * BLOCKS * #PROP_OFFSETS)
+	-- Own generator, so the layout is the same however many unique meshes there are.
 	const propRng = Random.new(run.seed + 22)
 	const rings: { { Vector3 } } = {}
 	for bx = 1, BLOCKS do
@@ -477,7 +476,7 @@ const function buildAsync(_variant: string, run: Types.Run): Types.Built
 				const mesh = propMeshes[props + 1]
 				if mesh then
 					props += 1
-					prop(propRng, mesh, center + offset, props, root)
+					prop(propRng, mesh:Clone(), center + offset, props, root)
 				end
 			end
 		end

@@ -33,6 +33,11 @@ const Config = {
 	WARMUP_RANGE = { min = 0, max = 120 },
 	MEASURE_RANGE = { min = 1, max = 600 },
 	COUNTDOWN_S = 15,
+	-- Unique CSG unions the server builds for the scenes (ReplicatedStorage.<POOL_FOLDER>, with
+	-- the built count in the POOL_COUNT_ATTRIBUTE attribute). Always from SEED, not the run seed.
+	POOL_FOLDER = "StyxTemplates",
+	POOL_COUNT_ATTRIBUTE = "UniqueCount",
+	POOL_SIZE = 2400,
 	-- Player attribute the server sets to the raw launchData string ("" when absent).
 	LAUNCH_ATTRIBUTE = "StyxLaunch",
 	ALL_SCENES = ALL_SCENES,

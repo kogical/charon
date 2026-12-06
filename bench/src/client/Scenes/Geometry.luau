@@ -1,8 +1,7 @@
 --!strict
 -- "geometry": raw part throughput at 10k / 50k / 200k anchored parts (plain and material-
--- textured), with MeshParts cloned from 100 / 250 / 500 unique meshes, CSG unions, a stack of
--- transparent panes for overdraw, and terrain.
-const ReplicatedStorage = game:GetService("ReplicatedStorage")
+-- textured), 5 % of them clones of 200 / 700 / 2300 unique meshes, a stack of transparent panes
+-- for overdraw, and terrain.
 const Workspace = game:GetService("Workspace")
 
 const Build = require("../Build")
@@ -12,15 +11,14 @@ const Types = require("./Types")
 const TIERS: { [string]: number } = { ["10k"] = 10_000, ["50k"] = 50_000, ["200k"] = 200_000 }
 const PARTS_PER_COLUMN = 10
 const SPACING = 8
-const MESH_SHARE = 0.03
--- Distinct meshes the MeshParts are cloned from. Clones of one mesh batch together, so this,
--- not the MeshPart count, is what adds draw calls (see Meshes.luau).
+const MESH_SHARE = 0.05
+-- Distinct meshes the clones come from. Clones of one mesh batch together, so this, not the
+-- clone count, is what adds draw calls (see Meshes.luau).
 -- Sized for roughly 300 / 1000 / 3000 scene draw calls, about what busy real games reach.
 const UNIQUE_MESHES: { [string]: number } = { ["10k"] = 200, ["50k"] = 700, ["200k"] = 2300 }
-const UNION_SHARE = 0.02
 const TEXTURED_SHARE = 0.3
 const OVERDRAW_PANES = 48
--- Caption one in this many meshes and unions (all of them would be thousands of billboards).
+-- Caption one in this many unique-mesh clones (all of them would be thousands of billboards).
 const LABEL_EVERY = 40
 const TERRAIN_CELL = 16
 const MATERIALS = {
@@ -83,29 +81,12 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 	const root = Instance.new("Folder")
 	root.Name = "StyxGeometry"
 
-	const unionFolder = ReplicatedStorage:WaitForChild("StyxTemplates", 10)
-	const unions: { BasePart } = {}
-	if unionFolder then
-		for _, child in unionFolder:GetChildren() do
-			if child:IsA("BasePart") then
-				table.insert(unions, child)
-			end
-		end
-	end
-	-- Own generator, so the layout is the same whether or not EditableMesh is available.
-	const meshTemplates: { BasePart } = Meshes.uniqueAsync(
-		Random.new(run.seed + 20),
-		UNIQUE_MESHES[variant] or UNIQUE_MESHES["10k"]
-	) :: { any }
-	const meshKind = if #meshTemplates > 0 then "editable_mesh" else "special_mesh"
-	if #meshTemplates == 0 then
-		table.insert(meshTemplates, Meshes.sphere())
-	end
+	const meshTemplates = Meshes.poolAsync(UNIQUE_MESHES[variant] or UNIQUE_MESHES["10k"])
 
 	const columns = math.ceil(count / PARTS_PER_COLUMN)
 	const side = math.ceil(math.sqrt(columns))
 	const half = side * SPACING / 2
-	local plain, textured, meshes, unionCount = 0, 0, 0, 0
+	local plain, textured, meshes = 0, 0, 0
 	local placed = 0
 	for c = 0, columns - 1 do
 		const gx = c % side
@@ -125,23 +106,12 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 			y += size.Y
 			const roll = rng:NextNumber()
 			local p: BasePart
-			if roll < MESH_SHARE then
+			if roll < MESH_SHARE and #meshTemplates > 0 then
 				-- Round-robin, so every unique mesh is on screen somewhere.
 				p = meshTemplates[meshes % #meshTemplates + 1]:Clone()
 				meshes += 1
 				if meshes % LABEL_EVERY == 1 then
-					Build.label(
-						p,
-						if meshKind == "editable_mesh" then "mesh (EditableMesh)" else "mesh",
-						3,
-						80
-					)
-				end
-			elseif roll < MESH_SHARE + UNION_SHARE and #unions > 0 then
-				p = unions[rng:NextInteger(1, #unions)]:Clone()
-				unionCount += 1
-				if unionCount % LABEL_EVERY == 1 then
-					Build.label(p, "union (CSG)", 3, 80)
+					Build.label(p, "unique mesh (CSG union)", 3, 80)
 				end
 			else
 				p = Instance.new("Part")
@@ -188,9 +158,6 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 		parent = root,
 	})
 	Build.label(terrainMark, "terrain", 4, 400)
-	for _, m in meshTemplates do
-		m:Destroy()
-	end
 	return {
 		keys = keys(half),
 		destroy = function()
@@ -202,8 +169,7 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 			plain = plain,
 			textured = textured,
 			meshes = meshes,
-			mesh_kind = meshKind,
-			unions = unionCount,
+			unique_meshes = #meshTemplates,
 			overdraw_panes = OVERDRAW_PANES,
 			terrain = terrainOk,
 		},

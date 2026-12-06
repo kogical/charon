@@ -1,82 +1,97 @@
 --!strict
--- Styx server: hands launchData to the client and builds the CSG templates the geometry scene
--- clones. Everything else runs on the client, so no scene content is replicated.
+-- Styx server: hands launchData to the client and builds the pool of unique CSG unions the
+-- scenes clone. Everything else runs on the client, so no scene content is replicated.
 const Players = game:GetService("Players")
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const ServerStorage = game:GetService("ServerStorage")
 
 const Config = require("@game/ReplicatedStorage/Shared/Config")
 
-const TEMPLATE_FOLDER = "StyxTemplates"
+const SHAPES = { Enum.PartType.Block, Enum.PartType.Ball, Enum.PartType.Cylinder }
+-- Unions started per frame; each SubtractAsync/UnionAsync yields, so they run in parallel.
+const BATCH = 200
 
-const function part(shape: Enum.PartType, size: Vector3, offset: Vector3): BasePart
+const function part(rng: Random, parent: Instance, maxOffset: number): BasePart
 	const p = Instance.new("Part")
-	p.Shape = shape
-	p.Size = size
+	p.Shape = SHAPES[rng:NextInteger(1, #SHAPES)]
+	p.Size = Vector3.new(rng:NextNumber(2, 5), rng:NextNumber(2, 5), rng:NextNumber(2, 5))
 	p.Anchored = true
-	p.CFrame = CFrame.new(offset)
+	p.CFrame = CFrame.new(
+		rng:NextNumber(-maxOffset, maxOffset),
+		rng:NextNumber(-maxOffset, maxOffset),
+		rng:NextNumber(-maxOffset, maxOffset)
+	) * CFrame.Angles(rng:NextNumber(0, 6), rng:NextNumber(0, 6), 0)
+	p.Parent = parent
 	return p
 end
 
--- Union templates: CSG runs on the server (it is not available to every client), and the
--- resulting UnionOperations replicate with their geometry.
-const function buildUnionTemplates(): Folder
+-- A pool of unique unions, `Unique0001` … in ReplicatedStorage.StyxTemplates. Roblox batches
+-- parts that share a mesh, so the scenes use these (each a distinct mesh, one draw call each)
+-- to load a client with draw calls like a real game's imported meshes. CSG keeps the count the
+-- same on every client; EditableMesh is capped by a per-device memory budget.
+const function buildUniquePool(count: number): Folder
 	const folder = Instance.new("Folder")
-	folder.Name = TEMPLATE_FOLDER
+	folder.Name = Config.POOL_FOLDER
 	-- CSG needs its inputs in the DataModel.
 	const scratch = Instance.new("Folder")
 	scratch.Name = "StyxCsgScratch"
 	scratch.Parent = ServerStorage
-	const recipes: { { base: BasePart, others: { BasePart }, subtract: boolean } } = {
-		{
-			base = part(Enum.PartType.Block, Vector3.new(4, 4, 4), Vector3.zero),
-			others = { part(Enum.PartType.Ball, Vector3.new(5, 5, 5), Vector3.new(1, 1, 1)) },
-			subtract = true,
-		},
-		{
-			base = part(Enum.PartType.Cylinder, Vector3.new(6, 3, 3), Vector3.zero),
-			others = { part(Enum.PartType.Block, Vector3.new(2, 5, 2), Vector3.zero) },
-			subtract = false,
-		},
-		{
-			base = part(Enum.PartType.Block, Vector3.new(5, 3, 5), Vector3.zero),
-			others = {
-				part(Enum.PartType.Cylinder, Vector3.new(6, 2, 2), Vector3.zero),
-				part(Enum.PartType.Block, Vector3.new(1, 4, 6), Vector3.zero),
-			},
-			subtract = true,
-		},
-		{
-			base = part(Enum.PartType.Ball, Vector3.new(4, 4, 4), Vector3.zero),
-			others = { part(Enum.PartType.Wedge, Vector3.new(3, 3, 3), Vector3.new(0, 1.5, 0)) },
-			subtract = false,
-		},
-	}
-	for _, recipe in recipes do
-		recipe.base.Parent = scratch
-		for _, other in recipe.others do
-			other.Parent = scratch
+	const rng = Random.new(Config.SEED)
+	const results: { BasePart? } = {}
+	local pending = count
+	local failed = 0
+	const started = os.clock()
+	for i = 1, count do
+		const base = part(rng, scratch, 0)
+		const others = { part(rng, scratch, 2) }
+		if rng:NextNumber() < 0.5 then
+			table.insert(others, part(rng, scratch, 2))
+		end
+		const subtract = rng:NextNumber() < 0.6
+		task.spawn(function()
+			-- A subtraction that removes everything succeeds with no result.
+			const ok, result = pcall(function(): BasePart?
+				if subtract then
+					return base:SubtractAsync(others)
+				end
+				return base:UnionAsync(others)
+			end)
+			if ok and result then
+				result.Name = string.format("Unique%04d", i)
+				result.Anchored = true
+				results[i] = result
+			else
+				failed += 1
+			end
+			base:Destroy()
+			for _, other in others do
+				other:Destroy()
+			end
+			pending -= 1
+		end)
+		if i % BATCH == 0 then
+			task.wait()
 		end
 	end
-	for i, recipe in recipes do
-		const ok, result = pcall(function(): BasePart
-			if recipe.subtract then
-				return recipe.base:SubtractAsync(recipe.others)
-			end
-			return recipe.base:UnionAsync(recipe.others)
-		end)
-		if ok then
-			result.Name = `Union{i}`
-			result.Parent = folder
-		else
-			warn(`[Styx] CSG template {i} failed: {result}`)
-		end
-		recipe.base:Destroy()
-		for _, other in recipe.others do
-			other:Destroy()
-		end
+	while pending > 0 do
+		task.wait()
 	end
 	scratch:Destroy()
+	-- Parent in index order so a client can count them as they arrive.
+	local made = 0
+	for i = 1, count do
+		const r = results[i]
+		if r then
+			made += 1
+			r.Name = string.format("Unique%04d", made)
+			r.Parent = folder
+		end
+	end
+	if failed > 0 then
+		warn(`[Styx] {failed} of {count} unions failed`)
+	end
+	print(`[Styx] built {made} unique unions in {math.floor((os.clock() - started) * 1000)} ms`)
+	folder:SetAttribute(Config.POOL_COUNT_ATTRIBUTE, made)
 	return folder
 end
 
@@ -95,4 +110,4 @@ Players.PlayerAdded:Connect(onPlayerAdded)
 for _, player in Players:GetPlayers() do
 	onPlayerAdded(player)
 end
-buildUnionTemplates().Parent = ReplicatedStorage
+buildUniquePool(Config.POOL_SIZE).Parent = ReplicatedStorage

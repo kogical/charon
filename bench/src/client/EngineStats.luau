@@ -26,7 +26,7 @@ function EngineStats.sample(): { [string]: unknown }
 	try(out, "moving_primitives", function()
 		return Stats.MovingPrimitivesCount
 	end)
-	try(out, "draw_calls", function()
+	try(out, "scene_draw_calls", function()
 		return Stats.SceneDrawcallCount
 	end)
 	try(out, "triangles", function()
@@ -38,6 +38,16 @@ function EngineStats.sample(): { [string]: unknown }
 	try(out, "ui_draw_calls", function()
 		return Stats.UI2DDrawcallCount
 	end)
+	-- The total, like the engine's own render stats (Ctrl+Shift+F2): shadow passes often
+	-- outnumber the scene pass (one per shadow-casting light).
+	local total = 0
+	for _, key in { "scene_draw_calls", "shadow_draw_calls", "ui_draw_calls" } do
+		const v = out[key]
+		if typeof(v) == "number" then
+			total += v
+		end
+	end
+	out.draw_calls = total
 	try(out, "render_cpu_ms", function()
 		return Stats.RenderCPUFrameTime * 1000
 	end)
@@ -71,10 +81,10 @@ function EngineStats.hudText(fps: number): string
 	const s = EngineStats.sample()
 	return table.concat({
 		`{math.floor(fps + 0.5)} FPS`,
-		`draw calls {num(s, "draw_calls")} · shadow {num(s, "shadow_draw_calls")} · UI {num(
+		`draw calls {num(s, "draw_calls")}: scene {num(s, "scene_draw_calls")} · shadow {num(
 			s,
-			"ui_draw_calls"
-		)}`,
+			"shadow_draw_calls"
+		)} · UI {num(s, "ui_draw_calls")}`,
 		`triangles {num(s, "triangles")} · instances {num(s, "instances")} · {num(s, "memory_mb")} MB`,
 		`physics {num(s, "physics_step_ms")} ms · moving parts {num(s, "moving_primitives")}`,
 		"Ctrl+Shift+F2 for more stats",
