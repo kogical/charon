@@ -62,5 +62,14 @@ if [[ ! -f "${CHARON_ICONS_DIR}/applications/com.kogical.charon.manager.desktop"
 fi
 
 mkdir -p "$DIST_DIR"
-nfpm package --config packaging/nfpm.yaml --packager "$FORMAT" --target "$DIST_DIR"
+TMP_CFG="$(mktemp)"
+trap 'rm -f "$TMP_CFG"' EXIT
+sed \
+    -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
+    -e "s|\${CHARON_VERSION}|${CHARON_VERSION}|g" \
+    -e "s|\${CHARON_BIN_DIR}|${CHARON_BIN_DIR}|g" \
+    -e "s|\${CHARON_ICONS_DIR}|${CHARON_ICONS_DIR}|g" \
+    packaging/nfpm.yaml >"$TMP_CFG"
+
+nfpm package --config "$TMP_CFG" --packager "$FORMAT" --target "$DIST_DIR"
 ls -lh "$DIST_DIR"/*."$FORMAT"
