@@ -20,10 +20,32 @@ test:
 [group('rust')]
 ci: lint test
 
-# Run the charon binary
+# Build `charon` and `charon-player` (debug)
+[group('rust')]
+build:
+    cargo build -p charon -p charon-player
+
+# Build `charon` and `charon-player` (release)
+[group('rust')]
+build-release:
+    cargo build --release -p charon -p charon-player
+
+# Build `charon-player` and start the `charon` desktop app (debug)
 [group('rust')]
 run *args:
+    cargo build -p charon-player
     cargo run -p charon -- {{args}}
+
+# Build `charon-player` and start the `charon` desktop app (release)
+[group('rust')]
+run-release *args:
+    cargo build --release -p charon-player
+    cargo run --release -p charon -- {{args}}
+
+# Run the `charon-player` programmatic runner CLI directly
+[group('rust')]
+player *args:
+    cargo run -p charon-player -- {{args}}
 
 # Check the system libraries and tools charon needs (add --install to install them)
 [group('rust')]

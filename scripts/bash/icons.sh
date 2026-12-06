@@ -8,7 +8,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_ID="com.kogical.charon"
-MANAGER_APP_ID="com.kogical.charon.manager"
+PLAYER_APP_ID="com.kogical.charon.player"
+LEGACY_MANAGER_APP_ID="com.kogical.charon.manager"
 SRC_SVG="$ROOT/docs/brand/charon-app-icon-squircle.svg"
 OUT="$ROOT/.cache/icons"
 SIZES=(16 24 32 48 64 96 128 256 512)
@@ -65,32 +66,33 @@ do_build() {
 Type=Application
 Name=Charon
 Comment=Run Roblox's official web client natively
-Exec=${CHARON_EXEC:-charon}
+Exec=${CHARON_EXEC:-charon} %u
 Icon=${APP_ID}
 Terminal=false
 Categories=Game;
 StartupNotify=false
 StartupWMClass=${APP_ID}
+MimeType=x-scheme-handler/roblox-player;x-scheme-handler/roblox;
 EOF
 
-  local manager_desktop="$OUT/applications/${MANAGER_APP_ID}.desktop"
-  cat >"$manager_desktop" <<EOF
+  local player_desktop="$OUT/applications/${PLAYER_APP_ID}.desktop"
+  cat >"$player_desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Charon Manager
-Comment=Configure and launch Charon
-Exec=${CHARON_MANAGER_EXEC:-charon-manager} %u
+Name=Charon Player
+Comment=Charon game window
+Exec=${CHARON_PLAYER_EXEC:-charon-player}
 Icon=${APP_ID}
+NoDisplay=true
 Terminal=false
 Categories=Game;
 StartupNotify=false
-StartupWMClass=${MANAGER_APP_ID}
-MimeType=x-scheme-handler/roblox-player;x-scheme-handler/roblox;
+StartupWMClass=${PLAYER_APP_ID}
 EOF
 
   if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$desktop"
-    desktop-file-validate "$manager_desktop"
+    desktop-file-validate "$player_desktop"
   fi
 
   echo "Built icons and desktop entries in $OUT"
@@ -107,12 +109,13 @@ do_install() {
   done
   install -Dm644 "$OUT/applications/${APP_ID}.desktop" \
     "$DATA_DIR/applications/${APP_ID}.desktop"
-  install -Dm644 "$OUT/applications/${MANAGER_APP_ID}.desktop" \
-    "$DATA_DIR/applications/${MANAGER_APP_ID}.desktop"
+  install -Dm644 "$OUT/applications/${PLAYER_APP_ID}.desktop" \
+    "$DATA_DIR/applications/${PLAYER_APP_ID}.desktop"
+  rm -f "$DATA_DIR/applications/${LEGACY_MANAGER_APP_ID}.desktop"
 
   if command -v xdg-mime >/dev/null 2>&1; then
-    xdg-mime default "${MANAGER_APP_ID}.desktop" x-scheme-handler/roblox-player || true
-    xdg-mime default "${MANAGER_APP_ID}.desktop" x-scheme-handler/roblox || true
+    xdg-mime default "${APP_ID}.desktop" x-scheme-handler/roblox-player || true
+    xdg-mime default "${APP_ID}.desktop" x-scheme-handler/roblox || true
   fi
 
   refresh_caches
@@ -125,7 +128,8 @@ do_uninstall() {
     rm -f "$DATA_DIR/icons/hicolor/${sz}x${sz}/apps/${APP_ID}.png"
   done
   rm -f "$DATA_DIR/applications/${APP_ID}.desktop"
-  rm -f "$DATA_DIR/applications/${MANAGER_APP_ID}.desktop"
+  rm -f "$DATA_DIR/applications/${PLAYER_APP_ID}.desktop"
+  rm -f "$DATA_DIR/applications/${LEGACY_MANAGER_APP_ID}.desktop"
 
   refresh_caches
   echo "Removed ${APP_ID} icons and desktop entries from $DATA_DIR"

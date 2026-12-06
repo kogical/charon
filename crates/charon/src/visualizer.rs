@@ -219,7 +219,7 @@ pub(crate) struct BuildLogEntry {
     pub(crate) cached: bool,
 }
 
-/// Live state for Step 1: Rust compilation (`cargo build -p charon`).
+/// Live state for Step 1: Rust compilation (`cargo build -p charon-player`).
 #[derive(Debug, Clone)]
 pub(crate) struct RustBuildVisual {
     pub(crate) total: usize,
