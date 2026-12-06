@@ -16,7 +16,9 @@
 //! is resumed. A destroyed fiber is resumed with [`FiberKilled`], which unwinds it without running
 //! more wasm, like the trap in the browser.
 
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::Thread;
 
 use wasmtime::error::Context as _;
 use wasmtime::{AsContextMut, Mutability, Store, Val};
@@ -33,12 +35,19 @@ enum Resume {
     Die,
 }
 
-/// Reusable one-shot rendezvous slot per thread/fiber, avoiding a heap-allocated `mpsc::channel`
-/// on every fiber transfer (~5,000/s).
-#[derive(Default)]
+/// Encodings for [`Slot::state`]: `0` = empty, `1` = destroyed, `(1 << 32) | v` = resumed with `v`.
+const SLOT_EMPTY: u64 = 0;
+const SLOT_DIE: u64 = 1;
+const SLOT_VALUE_TAG: u64 = 1 << 32;
+
+/// Spin iterations before falling back to `thread::park` on a fiber handoff.
+const SPIN_LIMIT: u32 = 64;
+
+/// Reusable lock-free one-shot rendezvous slot per thread/fiber, avoiding a heap-allocated channel
+/// and mutex/condvar lock traffic on every fiber transfer (~5,000/s).
 struct Slot {
-    value: Mutex<Option<Resume>>,
-    cv: Condvar,
+    state: AtomicU64,
+    thread: Thread,
 }
 
 impl std::fmt::Debug for Slot {
@@ -48,32 +57,116 @@ impl std::fmt::Debug for Slot {
 }
 
 impl Slot {
+    fn new() -> Self {
+        Self {
+            state: AtomicU64::new(SLOT_EMPTY),
+            thread: std::thread::current(),
+        }
+    }
+
     fn send(&self, v: Resume) {
-        let mut g = Runtime::lock(&self.value);
-        *g = Some(v);
-        self.cv.notify_one();
+        let encoded = match v {
+            Resume::Value(v) => SLOT_VALUE_TAG | u64::from(v),
+            Resume::Die => SLOT_DIE,
+        };
+        self.state.store(encoded, Ordering::Release);
+        self.thread.unpark();
+    }
+
+    fn take(&self, s: u64) -> wasmtime::Result<i32> {
+        self.state.store(SLOT_EMPTY, Ordering::Relaxed);
+        if s == SLOT_DIE {
+            Err(FiberKilled.into())
+        } else {
+            Ok((s & 0xffff_ffff) as u32 as i32)
+        }
     }
 
     fn wait(&self) -> wasmtime::Result<i32> {
-        let mut g = Runtime::lock(&self.value);
-        while g.is_none() {
-            g = self
-                .cv
-                .wait(g)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for _ in 0..SPIN_LIMIT {
+            let s = self.state.load(Ordering::Acquire);
+            if s != SLOT_EMPTY {
+                return self.take(s);
+            }
+            std::hint::spin_loop();
         }
-        match g.take() {
-            Some(Resume::Value(v)) => Ok(v as i32),
-            Some(Resume::Die) | None => Err(FiberKilled.into()),
+        loop {
+            let s = self.state.load(Ordering::Acquire);
+            if s != SLOT_EMPTY {
+                return self.take(s);
+            }
+            std::thread::park();
         }
     }
 }
 
 fn thread_slot() -> Arc<Slot> {
     std::thread_local! {
-        static SLOT: Arc<Slot> = Arc::new(Slot::default());
+        static SLOT: Arc<Slot> = Arc::new(Slot::new());
     }
     SLOT.with(Arc::clone)
+}
+
+enum IdleState {
+    Empty,
+    Job(Job),
+    Closed,
+}
+
+/// Reusable rendezvous slot for an idle pooled worker, avoiding a fresh `mpsc::channel`
+/// allocation every time a fiber finishes.
+struct IdleSlot {
+    state: Mutex<IdleState>,
+    cv: Condvar,
+}
+
+impl std::fmt::Debug for IdleSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdleSlot").finish_non_exhaustive()
+    }
+}
+
+impl IdleSlot {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(IdleState::Empty),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn send(&self, job: Job) -> Result<(), Job> {
+        let mut g = Runtime::lock(&self.state);
+        if matches!(*g, IdleState::Closed) {
+            return Err(job);
+        }
+        *g = IdleState::Job(job);
+        self.cv.notify_one();
+        Ok(())
+    }
+
+    fn wait(&self) -> Option<Job> {
+        let mut g = Runtime::lock(&self.state);
+        while matches!(*g, IdleState::Empty) {
+            g = self
+                .cv
+                .wait(g)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        match std::mem::replace(&mut *g, IdleState::Empty) {
+            IdleState::Job(job) => Some(job),
+            IdleState::Closed => {
+                *g = IdleState::Closed;
+                None
+            }
+            IdleState::Empty => unreachable!(),
+        }
+    }
+
+    fn close(&self) {
+        let mut g = Runtime::lock(&self.state);
+        *g = IdleState::Closed;
+        self.cv.notify_one();
+    }
 }
 
 /// A fiber was destroyed (or abandoned) while parked; its OS thread unwinds and exits.
@@ -96,7 +189,21 @@ const MAX_IDLE_WORKERS: usize = 512;
 pub struct Fibers {
     parked: Mutex<FastMap<Arc<Slot>>>,
     /// Idle workers: OS threads with an instantiated store, waiting for their next fiber.
-    idle: Mutex<Vec<mpsc::Sender<Job>>>,
+    idle: Mutex<Vec<Arc<IdleSlot>>>,
+    /// Cached indices of mutable non-stack numeric globals inherited by fibers.
+    mutable_globals: OnceLock<Vec<usize>>,
+}
+
+impl Drop for Fibers {
+    fn drop(&mut self) {
+        let idle = self
+            .idle
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for slot in idle.drain(..) {
+            slot.close();
+        }
+    }
 }
 
 impl Fibers {
@@ -118,6 +225,23 @@ impl Fibers {
         slot.send(how);
         Ok(())
     }
+
+    /// Park the caller under `from` and resume `to` in a single lock acquisition.
+    fn park_and_resume(&self, from: u32, to: u32, how: Resume) -> wasmtime::Result<Arc<Slot>> {
+        let slot = thread_slot();
+        let target = {
+            let mut parked = Runtime::lock(&self.parked);
+            let target = parked
+                .remove(&to)
+                .with_context(|| format!("resuming fiber {to:#x}, which is not parked"))?;
+            if parked.insert(from, Arc::clone(&slot)).is_some() {
+                tracing::warn!("fiber {from:#x} parked twice; the older context is lost");
+            }
+            target
+        };
+        target.send(how);
+        Ok(slot)
+    }
 }
 
 /// Block the calling context until something resumes it.
@@ -129,19 +253,27 @@ fn wait(slot: &Slot) -> wasmtime::Result<i32> {
 fn thread_globals(mut store: impl AsContextMut<Data = Ctx>) -> wasmtime::Result<Vec<(usize, Val)>> {
     let mut store = store.as_context_mut();
     let ex = store.data().ex()?;
-    let mut out = Vec::new();
-    for (i, g) in ex.globals.iter().enumerate() {
-        if matches!(
-            i,
-            globals::STACK_POINTER | globals::STACK_END | globals::STACK_BASE
-        ) || g.ty(&store).mutability() != Mutability::Var
-        {
-            continue;
+    let rt = store.data().rt.clone();
+    let indices = rt.fibers.mutable_globals.get_or_init(|| {
+        let mut out = Vec::new();
+        for (i, g) in ex.globals.iter().enumerate() {
+            if matches!(
+                i,
+                globals::STACK_POINTER | globals::STACK_END | globals::STACK_BASE
+            ) || g.ty(&store).mutability() != Mutability::Var
+            {
+                continue;
+            }
+            let v = g.get(&mut store);
+            if matches!(v, Val::I32(_) | Val::I64(_) | Val::F32(_) | Val::F64(_)) {
+                out.push(i);
+            }
         }
-        let v = g.get(&mut store);
-        if matches!(v, Val::I32(_) | Val::I64(_) | Val::F32(_) | Val::F64(_)) {
-            out.push((i, v));
-        }
+        out
+    });
+    let mut out = Vec::with_capacity(indices.len());
+    for &i in indices {
+        out.push((i, ex.globals[i].get(&mut store)));
     }
     Ok(out)
 }
@@ -180,7 +312,7 @@ fn run_fiber(store: &mut Store<Ctx>, s: Spawn) -> wasmtime::Result<()> {
 /// A fiber worker: runs one fiber after another on the same OS thread and store. A fiber's
 /// complete state is its globals (copied in by every job) and its stack in linear memory, so a
 /// store whose fiber ended (returned, or unwound with [`FiberKilled`]) is as good as new. This
-/// replaces a thread spawn and an instantiation per fiber with a channel send.
+/// replaces a thread spawn and an instantiation per fiber with a reusable slot handoff.
 fn worker(rt: &Arc<Runtime>, mut job: Job) {
     let mut store = match instantiate(
         rt,
@@ -195,6 +327,7 @@ fn worker(rt: &Arc<Runtime>, mut job: Job) {
             return;
         }
     };
+    let idle_slot = Arc::new(IdleSlot::new());
     loop {
         let d = store.data_mut();
         d.queue = job.queue;
@@ -208,17 +341,16 @@ fn worker(rt: &Arc<Runtime>, mut job: Job) {
             }
             Err(e) => tracing::error!("[{}] fiber died: {e:?}", store.data().name),
         }
-        let (tx, rx) = mpsc::channel();
         {
             let mut idle = Runtime::lock(&rt.fibers.idle);
             if idle.len() >= MAX_IDLE_WORKERS {
                 return;
             }
-            idle.push(tx);
+            idle.push(Arc::clone(&idle_slot));
         }
-        match rx.recv() {
-            Ok(next) => job = next,
-            Err(_) => return,
+        match idle_slot.wait() {
+            Some(next) => job = next,
+            None => return,
         }
     }
 }
@@ -235,12 +367,12 @@ fn spawn_fiber(owner: &Ctx, spawn: Spawn) -> wasmtime::Result<()> {
     };
     // Reuse an idle worker if there is one.
     loop {
-        let Some(tx) = Runtime::lock(&d.rt.fibers.idle).pop() else {
+        let Some(slot) = Runtime::lock(&d.rt.fibers.idle).pop() else {
             break;
         };
-        match tx.send(job) {
+        match slot.send(job) {
             Ok(()) => return Ok(()),
-            Err(mpsc::SendError(j)) => job = j,
+            Err(j) => job = j,
         }
     }
     let rt = d.rt.clone();
@@ -287,16 +419,58 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             return Ok(0);
         }
         let rt = c.data().rt.clone();
-        let rx = (from != 0).then(|| rt.fibers.park(from));
-        rt.fibers.resume(to, Resume::Value(from))?;
-        match rx {
-            Some(rx) => wait(&rx),
+        if from != 0 {
+            let rx = rt.fibers.park_and_resume(from, to, Resume::Value(from))?;
+            wait(&rx)
+        } else {
+            rt.fibers.resume(to, Resume::Value(0))?;
             // Nothing can resume this context again; the glue just drops its stack.
-            None => Err(FiberKilled.into()),
+            Err(FiberKilled.into())
         }
     });
     imp!(r, "fiber_destroy_js", |c, id: u32| {
         c.data().rt.fibers.resume(id, Resume::Die)
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ping_pong_transfer_and_destroy() {
+        let fibers = Arc::new(Fibers::default());
+        let f2 = Arc::clone(&fibers);
+
+        // Thread A parks under id 1, Thread B resumes 1 and ping-pongs with it.
+        let slot_a = fibers.park(1);
+        let handle = std::thread::spawn(move || {
+            let mut last = 1u32;
+            for _ in 0..1_000 {
+                let rx = f2.park_and_resume(2, last, Resume::Value(2)).unwrap();
+                last = rx.wait().unwrap() as u32;
+                assert_eq!(last, 1);
+            }
+            // Kill thread A.
+            f2.resume(1, Resume::Die).unwrap();
+        });
+
+        for _ in 0..1_000 {
+            let from = slot_a.wait().unwrap() as u32;
+            assert_eq!(from, 2);
+            let rx = fibers.park_and_resume(1, 2, Resume::Value(1)).unwrap();
+            assert!(Arc::ptr_eq(&rx, &slot_a));
+        }
+        let err = slot_a.wait().unwrap_err();
+        assert!(err.root_cause().downcast_ref::<FiberKilled>().is_some());
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn park_and_resume_missing_target_does_not_leak_caller() {
+        let fibers = Fibers::default();
+        assert!(fibers.park_and_resume(10, 99, Resume::Value(10)).is_err());
+        assert!(!Runtime::lock(&fibers.parked).contains_key(&10));
+    }
 }
