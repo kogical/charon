@@ -14,7 +14,7 @@ The window opens on **Home**: a readiness pill showing the active client build, 
 
 | Section | What it sets | Becomes |
 |---|---|---|
-| Graphics | One switch per desktop-graphics override group, all on by default | Nothing when all are on; otherwise `--no-desktop-graphics` plus `--fflag K=V` for each group still on |
+| Graphics | One switch per desktop-graphics override group, all on by default; Max frame rate (Default, 60, 120, 144, 240) | Nothing when all are on; otherwise `--no-desktop-graphics` plus `--fflag K=V` for each group still on. `--max-fps N` unless Default |
 | Client build | Latest (follow production) or Previous | `--client-version <previous>` for Previous |
 | Launch | Experience, wasm memory, stats overlay; shows and copies the full command | `--place`, `--memory-mb`, `--show-debug` |
 

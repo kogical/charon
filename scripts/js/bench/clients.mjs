@@ -21,16 +21,20 @@ import { cacheDir, exists, parseStyx, recentFiles, sleep, startProcess, tailFile
 
 const COOKIE_REL = '.secrets/roblosecurity';
 
-// Lifts the engine's own frame cap. The TaskScheduler targets 60 FPS by default, and while the
-// second flag is on it clamps any target to 240. Applied by the clients the harness can hand
-// flags to; the others are checked and marked capped when their own flag files lack them.
-export const UNCAP_FLAGS = { DFIntTaskSchedulerTargetFps: '1000', FFlagTaskSchedulerLimitTargetFpsTo2402: 'False' };
+// Every client runs at the same engine frame-rate target. The task scheduler targets 60 FPS by
+// default; the web client (charon, Chromium, Weblox) stops at 240 whatever the target, so 240
+// is the ceiling for everyone. Applied by the clients the harness can hand flags to; the others
+// are checked and marked capped when their own flag files don't set it.
+export const FPS_TARGET = 240;
+export const UNCAP_FLAGS = { DFIntTaskSchedulerTargetFps: String(FPS_TARGET) };
 
-// Whether a flag object (values as strings, numbers or booleans) lifts the cap.
+// Whether a flag object (values as strings, numbers or booleans) sets the shared target. A
+// higher target counts too: the Android engine clamps it to 240 unless
+// FFlagTaskSchedulerLimitTargetFpsTo2402 is off, which would put it above everyone else.
 function liftsCap(flags) {
   const target = Number(flags?.DFIntTaskSchedulerTargetFps);
   const limit = String(flags?.FFlagTaskSchedulerLimitTargetFpsTo2402 ?? 'True').toLowerCase();
-  return target > 240 && limit === 'false';
+  return target === FPS_TARGET || (target > FPS_TARGET && limit !== 'false');
 }
 
 // JSON with `//` and `/* */` comments (Sober's config.json); string contents are left alone.
@@ -66,7 +70,7 @@ async function checkFlagFiles(files, how) {
     }
   }
   if (found.length && found.every(Boolean)) return { uncapped: true, how: 'own flag file' };
-  return { uncapped: false, note: `engine frame cap not lifted: ${how}` };
+  return { uncapped: false, note: `engine frame-rate target not ${FPS_TARGET}: ${how}` };
 }
 
 // The cookie file: this checkout's, else the main checkout's (`.secrets/` is gitignored, so a
@@ -122,7 +126,7 @@ const charon = {
   name: 'charon',
   launchData: true,
   async uncap() {
-    return { uncapped: true, how: '--fflag' };
+    return { uncapped: true, how: '--max-fps' };
   },
   bin: (root) => path.join(root, 'target/profiling/charon-player'),
   async check({ root }) {
@@ -155,7 +159,7 @@ const charon = {
       '--window-size', `${ctx.size.w}x${ctx.size.h}`,
       '--present-mode', ctx.vsync ? 'vsync' : 'immediate',
       '--mute', '--timeline', timeline,
-      ...Object.entries(UNCAP_FLAGS).flatMap(([k, v]) => ['--fflag', `${k}=${v}`]),
+      '--max-fps', String(FPS_TARGET),
     ];
     const [cmd, argv] = ctx.wrap(this.bin(ctx.root), args);
     const proc = startProcess(cmd, argv, { logPath: path.join(ctx.passDir, 'client.log'), cwd: ctx.root });

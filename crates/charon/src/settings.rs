@@ -40,6 +40,11 @@ pub(crate) enum Channel {
     Previous,
 }
 
+/// Frame-rate targets offered in the UI (`None` = the client's default, which the in-game
+/// Maximum Frame Rate setting still changes). The web client stops at 240.
+pub(crate) const MAX_FPS_CHOICES: &[Option<u32>] =
+    &[None, Some(60), Some(120), Some(144), Some(240)];
+
 /// Wasm memory choices offered in the UI, in MiB.
 pub(crate) const MEMORY_CHOICES: &[u32] = &[2048, 3072, 4096];
 
@@ -51,6 +56,8 @@ pub(crate) struct Settings {
     /// Graphics overrides switched off by the user (absent = on).
     pub(crate) graphics_off: BTreeMap<String, bool>,
     pub(crate) memory_mb: u32,
+    /// `--max-fps`; `None` leaves the frame-rate target to the client.
+    pub(crate) max_fps: Option<u32>,
     pub(crate) show_debug: bool,
     pub(crate) versions: VersionStore,
 }
@@ -62,6 +69,7 @@ impl Default for Settings {
             channel: Channel::Latest,
             graphics_off: BTreeMap::new(),
             memory_mb: 4096,
+            max_fps: None,
             show_debug: false,
             versions: VersionStore::default(),
         }
@@ -116,6 +124,9 @@ impl Settings {
                 }
             }
         }
+        if let Some(fps) = self.max_fps {
+            args.extend(["--max-fps".into(), fps.to_string()]);
+        }
         if self.show_debug {
             args.push("--show-debug".into());
         }
@@ -135,6 +146,20 @@ mod tests {
         assert!(args.iter().any(|a| a == "--cookie-stdin"));
         assert!(!args.iter().any(|a| a == "--no-desktop-graphics"));
         assert!(!args.iter().any(|a| a == "--client-version"));
+        assert!(!args.iter().any(|a| a == "--max-fps"));
+    }
+
+    #[test]
+    fn max_fps_choice_becomes_an_arg() {
+        let s = Settings {
+            max_fps: Some(240),
+            ..Settings::default()
+        };
+        assert!(
+            s.run_args(Path::new("/tmp/cache"), false)
+                .join(" ")
+                .contains("--max-fps 240")
+        );
     }
 
     #[test]
