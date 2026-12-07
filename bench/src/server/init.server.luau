@@ -1,11 +1,13 @@
 --!strict
--- Styx server: hands launchData to the client and builds the pool of unique CSG unions the
--- scenes clone. Everything else runs on the client, so no scene content is replicated.
+-- Styx server: hands launchData to the client, builds the pool of unique CSG unions the scenes
+-- clone, and drives the `replication` scene's traffic while the client asks for it. Every other
+-- scene runs on the client, so no other scene content is replicated.
 const Players = game:GetService("Players")
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const ServerStorage = game:GetService("ServerStorage")
 
 const Config = require("@game/ReplicatedStorage/Shared/Config")
+const Replication = require("@self/Replication")
 
 const SHAPES = { Enum.PartType.Block, Enum.PartType.Ball, Enum.PartType.Cylinder }
 -- Unions started per frame; each SubtractAsync/UnionAsync yields, so they run in parallel.
@@ -106,6 +108,7 @@ const function onPlayerAdded(player: Player)
 	player:SetAttribute(Config.LAUNCH_ATTRIBUTE, raw)
 end
 
+Replication.init()
 Players.PlayerAdded:Connect(onPlayerAdded)
 for _, player in Players:GetPlayers() do
 	onPlayerAdded(player)

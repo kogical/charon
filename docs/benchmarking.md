@@ -73,7 +73,7 @@ Roblox batches parts that share a mesh and material into few draw calls (instanc
 
 ### Scenes
 
-Each render scene builds its content on the client (nothing is replicated), then plays a time-based scripted camera path (`CameraType.Scriptable`, Catmull-Rom through key points, parameterised by wall time so every client sees the same view at the same second): 5 s warm-up (not counted) + 30 s measured by default (see launchData for overrides). The character is anchored and hidden, and core UI (chat, player list) is turned off while measuring.
+Each render scene except `replication` builds its content on the client (nothing is replicated), then plays a time-based scripted camera path (`CameraType.Scriptable`, Catmull-Rom through key points, parameterised by wall time so every client sees the same view at the same second): 5 s warm-up (not counted) + 30 s measured by default (see launchData for overrides). The character is anchored and hidden, and core UI (chat, player list) is turned off while measuring.
 
 | Scene | Content |
 |---|---|
@@ -81,11 +81,50 @@ Each render scene builds its content on the client (nothing is replicated), then
 | `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 5 % clones drawn round-robin from 200 / 700 / 2300 unique meshes in the server-built CSG union pool (clones of one mesh batch, so the unique count is what adds draw calls), an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
 | `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). night (`ClockTime` 0) |
 | `physics` | Two variants: 1k and 2k unanchored parts (blocks, balls, cylinders in three materials) dropped into a walled pit and thrown around by impulses: 10 kick events per second, each kicking 4 % of the parts with a random velocity change and spin. The whole kick schedule (time, part, impulse) is computed from the seed into a buffer before the scene starts, so nothing random happens while measuring and every run applies the same impulses in the same order. Kicks are applied by elapsed time, not by frame (each frame applies every kick due by then), so a slow client applies the same kicks, batched into fewer frames. The input is identical across runs; the simulation itself isn't bit-identical across clients. `ClockTime` 14, shadows on |
+| `replication` | Two variants, `light` (about a busy game's traffic, 40–50 KB/s) and `heavy` (the highest rate that still replicates cleanly; provisional until calibrated on a live server). **It measures the client-side cost of heavy replication, not ping or network latency**, which depend on the server region and the ISP: frame rate and frame-time spikes while the client deserializes packets, applies DataModel changes and dispatches signals and remote events. See below |
 | `luau` | Microbenchmarks. The camera slowly orbits a Luau-logo statue in the lobby, next to a board showing the running benchmark (a few parts and one SurfaceGui updated once per benchmark), so there is something to watch without adding meaningful load. `alloc`: small tables, arrays, closures, string concat/format/builder, buffer read/write. `sched`: coroutine create/resume, yield/resume, wrap, `task.spawn`, `task.defer`, `task.delay(0)`, `task.wait` churn. `bridge`: property get/set, `Instance.new`/`Destroy`, `BindableEvent` fire, CFrame and Vector3 math. `compute`: numeric loop, metatable OOP, recursive calls, `table.sort` |
 
 Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 1 s measured) with a `task.wait()` between batches, and report ops/s. `task.delay(0)` and `task.wait` churn use a fixed 2000 threads per batch because they are frame-bound. Scripts run without `--!native`, so the default script mode is what's measured.
 
 `Lighting.Technology` is `RobloxScriptSecurity` (game scripts can neither read nor write it), so the lighting technology is a property of the place, not of a scene: the place uses Future for every scene. Scenes only change `GlobalShadows` and `ClockTime`.
+
+### The `replication` scene
+
+This scene doesn't benchmark ping or raw network latency. Those depend on the server region and the connection, not the client. It measures what heavy server-to-client traffic costs the client: frame rate and frame-time spikes (1 % low, p99, max) while the client deserializes packets, applies DataModel changes, and dispatches signals and remote events. `Player:GetNetworkPing()` is recorded as context and is never scored.
+
+It is the only scene with server-built content (`bench/src/server/Replication.luau`, with the shared contract in `bench/src/shared/Replication.luau`). The server makes three remotes at start-up, in `ReplicatedStorage.StyxReplication`: `Control` (RemoteEvent), `Stream` (RemoteEvent) and `Fast` (UnreliableRemoteEvent). It sends nothing until the client fires `Control("start", variant, seed, durationS)`. It then builds `Workspace.StyxReplicationWorld`, replies `started`, and runs the workload until `Control("stop")`, when it destroys everything and replies `stopped` with what it sent. The client waits for that reply before the next scene, so no other scene sees any of this traffic. The server also stops on its own 30 s after the requested duration, and when the player leaves.
+
+The replicated world sits 5,000 studs behind the lobby camera, so it is never drawn. The camera orbits the Luau statue as in `luau`, and the board beside it shows live rates twice a second: data received, remote and unreliable events per second, unreliable loss, instance and attribute changes, and ping (labelled as context). GPU load stays near zero, so frame time reflects the replication work. The client listens the way a game would: `Changed` on every replicated part, `AttributeChanged` on the attribute holders, `CollectionService` added/removed signals for the tags, and handlers that decode every remote payload (walk the tables, read every buffer word).
+
+Every write comes from one `Random` seeded with the run seed, in a fixed order per tick. Ticks run at 20 Hz on the server's Heartbeat, catching up at most 3 ticks after a slow frame. That is about the rate Roblox replicates property changes at, so faster writes would only be coalesced. Per tick:
+
+| Path | `light` | `heavy` |
+|---|---|---|
+| Anchored pool parts | 200 | 600 |
+| `CFrame` / `Color` / `Size` / `Transparency` writes | 40 / 8 / 4 / 8 | 150 / 30 / 15 / 30 |
+| Parts created (each destroyed 20 ticks later) | 2 | 6 |
+| Attribute writes (number, string, boolean, Vector3, Color3) over N `Configuration` holders | 16 over 40 | 60 over 120 |
+| Tags added on pool parts (oldest removed at the same rate) | 4 | 12 |
+| Reliable `Stream` messages (small mixed table) | 1 | 3 |
+| Reliable burst every 20 ticks (32-record table, 1 KiB string or 1 KiB buffer, cycling) | 4 | 8 |
+| `Fast` unreliable buffers, one per server frame at most (u32 sequence, f64 server clock, seeded bytes) | 30 Hz × 512 B | 60 Hz × 800 B |
+| Server-owned unanchored balls in a walled box (`SetNetworkOwner(nil)`), impulses | 12, 1 | 36, 3 |
+
+Unreliable payloads stay under Roblox's 1,000-byte limit, and seeded bytes don't compress, so the size on the wire is close to the payload size. `light` targets roughly a busy game, about 40–50 KB/s received: Roblox's soft limit is about 50 KB/s per player, and going over it queues replication. `heavy` is meant to be the highest rate that still replicates cleanly, with no throttling, no unreliable drops and no growing send queue. Its numbers are provisional until they are calibrated on a live server: a Studio playtest runs the server locally, so it can't show throttling.
+
+The result's `metrics` object covers the measured window only:
+
+| Field | Meaning |
+|---|---|
+| `data_recv_kbps`, `data_send_kbps`, `physics_recv_kbps`, `physics_send_kbps` | Means of `Stats.DataReceiveKbps` etc., sampled twice a second (the engine reports kilobytes per second) |
+| `network_ping_ms` | Mean `GetNetworkPing()`, as context only. Not scored |
+| `reliable_events_per_s`, `reliable_bytes_per_s` | `Stream` events handled, and their approximate decoded payload size (exact for strings and buffers; estimated per field for tables) |
+| `unreliable_per_s`, `unreliable_bytes_per_s` | `Fast` packets received |
+| `unreliable_loss_pct`, `unreliable_out_of_order_pct` | From the sequence numbers: packets missing from the received range, and packets that arrived after a later one |
+| `instances_added_per_s`, `instances_removed_per_s` | Descendants added to and removed from the replicated world |
+| `property_changes_per_s`, `attribute_changes_per_s`, `tag_changes_per_s` | `Changed`, `AttributeChanged` and tag signals fired on the client |
+
+`info` has the tier, the pool sizes from the server, and `server`: what the server sent over the whole scene (`ticks`, `reliable_sent`, `unreliable_sent`, `property_writes`, `attribute_writes`, `tag_changes`, `spawned`). It has `error` when the server didn't start or didn't confirm the stop.
 
 ### Metrics
 
@@ -98,8 +137,9 @@ Frame times are `os.clock()` deltas between `RenderStepped` callbacks during the
 | `p50_ms`, `p99_ms`, `max_ms` | Frame-time percentiles |
 | `stats` | `Stats` values sampled at the end of the window, where the client exposes them: `memory_mb`, `instances`, `primitives`, `draw_calls` (total: scene + shadow + UI, what the engine's Ctrl+Shift+F2 stats count; shadow passes, one per shadow-casting light, often outnumber the scene pass), `scene_draw_calls`, `triangles`, `shadow_draw_calls`, `ui_draw_calls`, `render_cpu_ms`, `render_gpu_ms`, `heartbeat_ms`, `physics_step_ms` |
 | `info` | What the scene built (part, light, NPC counts and so on) |
+| `metrics` | `replication` only: the measured window's traffic, see below |
 
-Per-scene numbers lead. The overall score is the geometric mean of per-scene FPS over the render scenes that ran, where `geometry`'s FPS is the geometric mean of its three variants. The `luau` scene is reported separately (ops/s per benchmark, and a geometric mean per group on screen).
+Per-scene numbers lead. The overall score is the geometric mean of per-scene FPS over the render scenes that ran, where `geometry`'s FPS is the geometric mean of its three variants. `replication` is left out of the score and reported on its own (its frame rate also depends on how steadily the server sends), and so is `luau` (ops/s per benchmark, and a geometric mean per group on screen).
 
 ### Output
 
@@ -110,7 +150,7 @@ The client prints one line per event, `STYX ` followed by JSON (`HttpService:JSO
 | `hello` | `mode`, `scenes`, `seed`, `warmup_s`, `measure_s`, `standard` (default seed and timings), `from_launch_data`, `client_version` (`version()`), `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
 | `run_start` | Same as `hello`, when the scenes start |
 | `scene_build`, `scene_start` | `scene`, `variant`; `scene_start` adds `build_ms` |
-| `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `info`, `stats` |
+| `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `info`, `stats`, and `metrics` for `replication` |
 | `luau_result` | `group`, `name`, `ops_per_s`, `ops`, `seconds` |
 | `fps_series` | `fps`: frames in each whole second since the first `RenderStepped` the script saw (the cold-start ramp) |
 | `summary` | `scene_fps` (per scene), `score` |
@@ -123,7 +163,7 @@ An on-screen results panel shows the same numbers at the end.
 The server reads `Player:GetJoinData().LaunchData` and hands the raw string to the client in the `StyxLaunch` player attribute. It's JSON:
 
 ```json
-{"mode": "auto", "run": "20261206-1", "client": "charon", "scenes": ["town", "geometry", "effects", "physics", "luau"], "seed": 20261206, "warmup_s": 5, "measure_s": 30}
+{"mode": "auto", "run": "20261206-1", "client": "charon", "scenes": ["town", "geometry", "effects", "physics", "replication", "luau"], "seed": 20261206, "warmup_s": 5, "measure_s": 30}
 ```
 
 | Field | Meaning |
