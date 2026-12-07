@@ -73,8 +73,12 @@ const BURSTS: { [string]: Burst } = {
 	-- Provisional sizes: calibrated on a live server before the suite version is final.
 	parts = { parts = 3000, attributeEvery = 4, tagEvery = 8, events = 0, records = 0 },
 	-- Reliable events queue behind the per-player bandwidth: 500 × 4 records arrived in about
-	-- 0.13 s, so this should take about a quarter of a second, far inside BURST_TIMEOUT_S.
-	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 1000, records = 4 },
+	-- 0.13 s, so this (about 3× the bytes) should arrive in about half a second. Many events
+	-- load per-event dispatch, many records the decoding (tables, strings, Vector3s, GC); at
+	-- 500 × 4 a fast client's stall (~1 ms) sat inside the stall's own noise floor (positive
+	-- frame-time jitter summed over the arrival window). Arrival over ~0.8 s means the server
+	-- is throttling: then fewer, heavier events (500 × 12) instead of more bytes.
+	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 1000, records = 8 },
 }
 
 const Replication = {
