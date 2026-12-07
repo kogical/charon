@@ -1,6 +1,6 @@
 # Benchmarking and profiling
 
-Styx is charon's benchmark suite. It has two parts so far: the host side (the `charon-player` flags and `just bench-*` recipes used to find where frame time goes) and the Styx place in `bench/`, which any client can join. The cross-client harness is added separately.
+Styx is charon's benchmark suite. It has three parts: the host side (the `charon-player` flags and `just bench-*` recipes used to find where frame time goes), the Styx place in `bench/`, which any client can join, and the cross-client harness (`just bench-compare`), described with its methodology in [benchmark-methodology.md](benchmark-methodology.md).
 
 ## Recipes
 
@@ -11,8 +11,12 @@ Styx is charon's benchmark suite. It has two parts so far: the host side (the `c
 | `just bench-coldstart [place] [seconds]` | The same run twice on a fresh cache: first with no CDN assets or OPFS (cold), then again (warm) |
 | `just bench-profile [place] [seconds]` | `bench-run` under `samply record`, with `--wasm-profiler perfmap` |
 | `just bench-tracy [place] [seconds]` | `bench-run` built with `--features tracy`, streaming spans to the Tracy profiler |
+| `just bench-compare [options]` | Styx in several clients under gamescope, median of 3 passes; see [benchmark-methodology.md](benchmark-methodology.md) |
+| `just bench-report RUN_DIR` | Rebuild a `bench-compare` summary and offer to save it to `bench/results/` |
+| `just bench-env` | Print the machine metadata recorded with cross-client runs |
+| `just bench-weblox-fetch` | Download the latest published Weblox bundle for `bench-compare` |
 
-All build the `profiling` cargo profile (release + line tables) and write to `${XDG_STATE_HOME:-~/.local/state}/charon/bench/<timestamp>-<kind>/`: `timeline.jsonl`, `player.log` and, for `bench-profile`, `profile.json.gz` (`samply load` it). The default place is Styx (`88977160148247`). Because Styx is rated 16+ under Roblox's age-verification requirement, joins can fail on unverified accounts; pass another place ID (such as `4924922222` for Brookhaven) to override it.
+The `bench-run`, `bench-coldstart`, `bench-profile` and `bench-tracy` recipes build the `profiling` cargo profile (release + line tables) and write to `${XDG_STATE_HOME:-~/.local/state}/charon/bench/<timestamp>-<kind>/`: `timeline.jsonl`, `player.log` and, for `bench-profile`, `profile.json.gz` (`samply load` it). The default place is Styx (`88977160148247`). Because Styx is rated 16+ under Roblox's age-verification requirement, joins can fail on unverified accounts; pass another place ID (such as `4924922222` for Brookhaven) to override it.
 
 `node scripts/js/timeline-summary.mjs [--skip S] [--imports N] timeline.jsonl...` prints start-up milestones, the ramp from first frame to 90 % of steady FPS, steady-state frame statistics (ticks after first frame + S seconds, default 10) and the imports with the most total time.
 

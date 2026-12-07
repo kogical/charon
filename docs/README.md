@@ -9,6 +9,7 @@ All technical detail lives here. `AGENTS.md` at the repo root only holds what ne
 | [version-drift.md](version-drift.md) | How new client builds are detected and checked (ABI fingerprint, preflight, CI watcher) |
 | [app.md](app.md) | The core `charon` app: accounts, XDG storage, settings, builds, launching the player |
 | [benchmarking.md](benchmarking.md) | Styx benchmarking: present modes, per-import timing, timelines, samply/Tracy profiling |
+| [benchmark-methodology.md](benchmark-methodology.md) | Cross-client Styx runs: fairness rules, passes, start-up, output, reading the tables |
 | [development.md](development.md) | Toolchain, `just` recipes, lint/format setup, debug Chrome |
 | [brand/README.md](brand/README.md) | Vector brand assets (mark, logotypes, app icons, README banner) |
 | [webclient/boot-chain.md](webclient/boot-chain.md) | How `play.roblox.com` loads and starts the engine, step by step |
