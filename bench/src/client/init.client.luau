@@ -192,12 +192,18 @@ const function runVariantAsync(
 	return result
 end
 
--- The result row's last column: draw calls, or for `replication` the remote payload rate.
+-- The result row's last column: draw calls, or for `replication` the stall per burst (or the
+-- remote payload rate for `stream`).
 const function rowDetail(result: { [string]: unknown }): string
 	const metrics = result.metrics
 	if typeof(metrics) == "table" then
 		-- Type boundary: Built.measure.finish() output stored in the result.
-		const kbps = (metrics :: { [string]: unknown }).payload_kbps
+		const m = metrics :: { [string]: unknown }
+		const excess = m.excess_ms
+		if typeof(excess) == "number" then
+			return `{excess} ms stall per burst`
+		end
+		const kbps = m.payload_kbps
 		return if typeof(kbps) == "number"
 			then `{kbps} KB/s remote payload`
 			else "? KB/s remote payload"

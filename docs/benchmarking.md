@@ -81,7 +81,7 @@ Each render scene except `replication` builds its content on the client (nothing
 | `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 5 % clones drawn round-robin from 200 / 700 / 2300 unique meshes in the server-built CSG union pool (clones of one mesh batch, so the unique count is what adds draw calls), an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
 | `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). night (`ClockTime` 0) |
 | `physics` | Two variants: 1k and 2k unanchored parts (blocks, balls, cylinders in three materials) dropped into a walled pit and thrown around by impulses: 10 kick events per second, each kicking 4 % of the parts with a random velocity change and spin. The whole kick schedule (time, part, impulse) is computed from the seed into a buffer before the scene starts, so nothing random happens while measuring and every run applies the same impulses in the same order. Kicks are applied by elapsed time, not by frame (each frame applies every kick due by then), so a slow client applies the same kicks, batched into fewer frames. The input is identical across runs; the simulation itself isn't bit-identical across clients. `ClockTime` 14, shadows on |
-| `replication` | Two variants, `light` (about a busy game's traffic, 40–50 KB/s) and `heavy` (the highest rate that still replicates cleanly; provisional until calibrated on a live server). **It measures the client-side cost of heavy replication, not ping or network latency**, which depend on the server region and the ISP: frame rate and frame-time spikes while the client deserializes packets, applies DataModel changes and dispatches signals and remote events. See below |
+| `replication` | Three variants. `parts` and `events` are bursts: a few thousand parts parented in one step, or a volley of reliable events, a few times per run; each burst's stall (frame time above the client's quiet baseline) is the result. `stream` is a busy game's steady traffic (40–50 KB/s), as context. **It measures the client-side cost of replication, not ping or network latency**, which depend on the server region and the ISP. See below |
 | `luau` | Microbenchmarks. The camera slowly orbits a Luau-logo statue in the lobby, next to a board showing the running benchmark (a few parts and one SurfaceGui updated once per benchmark), so there is something to watch without adding meaningful load. `alloc`: small tables, arrays, closures, string concat/format/builder, buffer read/write. `sched`: coroutine create/resume, yield/resume, wrap, `task.spawn`, `task.defer`, `task.delay(0)`, `task.wait` churn. `bridge`: property get/set, `Instance.new`/`Destroy`, `BindableEvent` fire, CFrame and Vector3 math. `compute`: numeric loop, metatable OOP, recursive calls, `table.sort` |
 
 Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 1 s measured) with a `task.wait()` between batches, and report ops/s. `task.delay(0)` and `task.wait` churn use a fixed 2000 threads per batch because they are frame-bound. Scripts run without `--!native`, so the default script mode is what's measured.
@@ -90,29 +90,61 @@ Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 
 
 ### The `replication` scene
 
-This scene doesn't benchmark ping or raw network latency. Those depend on the server region and the connection, not the client. It measures what heavy server-to-client traffic costs the client: frame rate and frame-time spikes (1 % low, p99, max) while the client deserializes packets, applies DataModel changes, and dispatches signals and remote events. `Player:GetNetworkPing()` is recorded as context and is never scored.
+This scene doesn't benchmark ping or raw network latency. Those depend on the server region and the connection, not the client. It measures what replication costs the client: deserializing packets, building instances, applying DataModel changes, and dispatching signals and remote events.
 
-It is the only scene with server-built content (`bench/src/server/Replication.luau`, with the shared contract in `bench/src/shared/Replication.luau`). The server makes three remotes at start-up, in `ReplicatedStorage.StyxReplication`: `Control` (RemoteEvent), `Stream` (RemoteEvent) and `Fast` (UnreliableRemoteEvent). It sends nothing until the client fires `Control("start", variant, seed, durationS)`. It then builds `Workspace.StyxReplicationWorld`, replies `started`, and runs the workload until `Control("stop")`, when it destroys everything and replies `stopped` with what it sent. The client waits for that reply before the next scene, so no other scene sees any of this traffic. The server also stops on its own 30 s after the requested duration, and when the player leaves.
+A steady stream doesn't show that cost. The server keeps each player's stream to about 50 KB/s, which every client applies within a sliver of a frame, so a steady-traffic scene sat at the frame-rate ceiling on every client. The cost shows when a lot arrives at once, as when a map chunk loads or a round starts. So the scored-on-its-own variants are bursts, and the steady stream stays as context.
 
-The replicated world sits 5,000 studs behind the lobby camera, so it is never drawn. The camera orbits the Luau statue as in `luau`, and the board beside it shows live rates twice a second: the remote payload received (the scene's own count, with `Stats.DataReceiveKbps` beside it), remote and unreliable events per second, unreliable loss, instance and attribute changes, and ping (labelled as context). GPU load stays near zero, so frame time reflects the replication work. The client listens the way a game would: `Changed` on every replicated part, `AttributeChanged` on the attribute holders, `CollectionService` added/removed signals for the tags, and handlers that decode every remote payload (walk the tables, read every buffer word).
+It is the only scene with server-built content (`bench/src/server/Replication.luau`, with the shared contract in `bench/src/shared/Replication.luau`). The server makes three remotes at start-up, in `ReplicatedStorage.StyxReplication`: `Control` (RemoteEvent), `Stream` (RemoteEvent) and `Fast` (UnreliableRemoteEvent). It sends nothing until the client fires `Control("start", variant, seed, durationS)`, and stops on `Control("stop")`, destroying everything and replying `stopped`. The client waits for that reply before the next scene, so no other scene sees any of this traffic. The server also stops on its own 30 s after the requested duration, and when the player leaves.
 
-Every write comes from one `Random` seeded with the run seed, in a fixed order per tick. Ticks run at 20 Hz on the server's Heartbeat, catching up at most 3 ticks after a slow frame. That is about the rate Roblox replicates property changes at, so faster writes would only be coalesced. Per tick:
+Everything replicated sits 9,000 studs behind the lobby camera, so it is never drawn. The camera orbits the Luau statue as in `luau`, and the board beside it shows the live numbers. GPU load stays near zero, so frame time reflects the replication work.
 
-| Path | `light` | `heavy` |
-|---|---|---|
-| Anchored pool parts | 200 | 600 |
-| `CFrame` / `Color` / `Size` / `Transparency` writes | 40 / 8 / 4 / 8 | 150 / 30 / 15 / 30 |
-| Parts created (each destroyed 20 ticks later) | 2 | 6 |
-| Attribute writes (number, string, boolean, Vector3, Color3) over N `Configuration` holders | 16 over 40 | 60 over 120 |
-| Tags added on pool parts (oldest removed at the same rate) | 4 | 12 |
-| Reliable `Stream` messages (small mixed table) | 1 | 3 |
-| Reliable burst every 20 ticks (32-record table, 1 KiB string or 1 KiB buffer, cycling) | 4 | 8 |
-| `Fast` unreliable buffers, paced by elapsed time, at most two per server frame (u32 sequence, f64 server clock, seeded bytes) | 30 Hz × 512 B | 60 Hz × 800 B |
-| Server-owned unanchored balls in a walled box (`SetNetworkOwner(nil)`), impulses | 12, 1 | 36, 3 |
+#### Bursts: `parts` and `events`
 
-Unreliable payloads stay under Roblox's 1,000-byte limit, and seeded bytes don't compress, so the size on the wire is close to the payload size. `light` targets roughly a busy game, about 40–50 KB/s received: Roblox's soft limit is about 50 KB/s per player, and going over it queues replication. `heavy` is meant to be the highest rate that still replicates cleanly, with no throttling, no unreliable drops and no growing send queue. Its numbers are provisional until they are calibrated on a live server: a Studio playtest runs the server locally, so it can't show throttling.
+On `start`, the server builds the burst from the run seed. `Control("burst")` sends it at once:
 
-The result's `metrics` object covers the measured window only:
+| Variant | One burst |
+|---|---|
+| `parts` | A clone of a prebuilt model of 3,000 anchored parts (seeded sizes, colours, materials and rotations), parented into `Workspace.StyxReplicationWorld` in one step. Every 4th part carries three attributes (number, string, Vector3) and every 8th a tag. `Control("clear")` destroys it again |
+| `events` | 1,500 reliable `Stream` events fired in one server frame, each with its burst number, index, the burst's event count, and 8 table records |
+
+Both sizes are provisional until calibrated on a live server.
+
+Each cycle, the client:
+
+1. Records frame times for 1 s while nothing is arriving. Their median is the **baseline**, the client's own quiet frame time.
+2. Asks for a burst and records every frame until all of it has arrived (`DescendantAdded` count for `parts`, event count for `events`), plus 0.5 s. A burst that hasn't fully arrived after 10 s is counted as timed out.
+3. For `parts`, asks the server to clear the model and waits until it's gone, so its removal doesn't land in the next baseline.
+
+The handlers do what a game's would: read every part's attributes and tags as it arrives, decode every event's records. Bursts requested during warm-up aren't counted. The result's `metrics` has the medians over the measured bursts:
+
+| Field | Meaning |
+|---|---|
+| `excess_ms` | **Stall**: the sum, over the burst's frames, of frame time above the baseline. The main number; lower is better |
+| `hitch_ms` | The longest single frame during the burst |
+| `apply_ms` | First part or event to last. Also depends on bandwidth, so it is context |
+| `total_ms` | Request to last, including the round trip. Context |
+| `baseline_ms` | The quiet frame time the stall is measured against |
+| `bursts`, `timed_out` | Bursts measured, and how many didn't fully arrive in time |
+
+`info` has the burst sizes from the server, and `server.bursts`, the number of bursts it sent.
+
+#### Steady stream: `stream`
+
+About a busy game's traffic, roughly 40–50 KB/s received. Every write comes from one `Random` seeded with the run seed, in a fixed order per tick. Ticks run at 20 Hz on the server's Heartbeat, catching up at most 3 ticks after a slow frame. That is about the rate Roblox replicates property changes at, so faster writes would only be coalesced. Per tick:
+
+| Path | `stream` |
+|---|---|
+| Anchored pool parts | 200 |
+| `CFrame` / `Color` / `Size` / `Transparency` writes | 40 / 8 / 4 / 8 |
+| Parts created (each destroyed 20 ticks later) | 2 |
+| Attribute writes (number, string, boolean, Vector3, Color3) over 40 `Configuration` holders | 16 |
+| Tags added on pool parts (oldest removed at the same rate) | 4 |
+| Reliable `Stream` messages (small mixed table) | 1 |
+| Reliable burst every 20 ticks (32-record table, 1 KiB string or 1 KiB buffer, cycling) | 4 |
+| `Fast` unreliable buffers, paced by elapsed time, at most two per server frame (u32 sequence, f64 server clock, seeded bytes) | 30 Hz × 512 B |
+| Server-owned unanchored balls in a walled box (`SetNetworkOwner(nil)`), impulses | 12, 1 |
+
+Unreliable payloads stay under Roblox's 1,000-byte limit, and seeded bytes don't compress, so the size on the wire is close to the payload size. The client listens the way a game would: `Changed` on every replicated part, `AttributeChanged` on the holders, `CollectionService` added/removed signals for the tags, and handlers that decode every remote payload. Its `metrics` cover the measured window:
 
 | Field | Meaning |
 |---|---|
@@ -125,9 +157,9 @@ The result's `metrics` object covers the measured window only:
 | `instances_added_per_s`, `instances_removed_per_s` | Descendants added to and removed from the replicated world |
 | `property_changes_per_s`, `attribute_changes_per_s`, `tag_changes_per_s` | `Changed`, `AttributeChanged` and tag signals fired on the client |
 
-`info` has the tier, the pool sizes from the server, and `server`: what the server sent over the whole scene (`ticks`, `reliable_sent`, `unreliable_sent`, `property_writes`, `attribute_writes`, `tag_changes`, `spawned`). It has `error` when the server didn't start or didn't confirm the stop.
+`info` has the pool sizes from the server, and `server`: what the server sent over the whole scene (`ticks`, `reliable_sent`, `unreliable_sent`, `property_writes`, `attribute_writes`, `tag_changes`, `spawned`). It has `error` when the server didn't start or didn't confirm the stop.
 
-In a Studio playtest (server and client in one process), `Stats.DataReceiveKbps` and `PhysicsReceiveKbps` read 0 on both sides, and the client's `DataSendKbps` tracks the incoming traffic instead. charon on a live server also reads 0 for `DataReceiveKbps`, so `payload_kbps` is the rate to compare; the `Stats` fields are context. The scene's own counts (events, bytes, loss) are correct in Studio: on 2026-12-07 they matched the server's send counts, with 30 and 60 unreliable packets/s, 0 % loss, and about 20 KB/s (`light`) and 59 KB/s (`heavy`) of remote payload, before property replication.
+In a Studio playtest (server and client in one process), `Stats.DataReceiveKbps` and `PhysicsReceiveKbps` read 0 on both sides, and the client's `DataSendKbps` tracks the incoming traffic instead. charon on a live server also reads 0 for `DataReceiveKbps`, so `payload_kbps` is the rate to compare; the `Stats` fields are context. On 2026-12-07 the scene's own counts in Studio matched the server's send counts: 30 unreliable packets/s, 0 % loss, about 20 KB/s of remote payload before property replication.
 
 ### Metrics
 
@@ -140,7 +172,7 @@ Frame times are `os.clock()` deltas between `RenderStepped` callbacks during the
 | `p50_ms`, `p99_ms`, `max_ms` | Frame-time percentiles |
 | `stats` | `Stats` values sampled at the end of the window, where the client exposes them: `memory_mb`, `instances`, `primitives`, `draw_calls` (total: scene + shadow + UI, what the engine's Ctrl+Shift+F2 stats count; shadow passes, one per shadow-casting light, often outnumber the scene pass), `scene_draw_calls`, `triangles`, `shadow_draw_calls`, `ui_draw_calls`, `render_cpu_ms`, `render_gpu_ms`, `heartbeat_ms`, `physics_step_ms` |
 | `info` | What the scene built (part, light, NPC counts and so on) |
-| `metrics` | `replication` only: the measured window's traffic, see below |
+| `metrics` | `replication` only: burst stalls, or the steady stream's traffic; see above |
 
 Per-scene numbers lead. The overall score is the geometric mean of per-scene FPS over the render scenes that ran, where `geometry`'s FPS is the geometric mean of its three variants. `replication` is left out of the score and reported on its own (its frame rate also depends on how steadily the server sends), and so is `luau` (ops/s per benchmark, and a geometric mean per group on screen).
 

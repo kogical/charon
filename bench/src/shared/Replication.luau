@@ -1,6 +1,6 @@
 --!strict
--- The `replication` scene's contract between server and client: tiers, names and the control
--- protocol.
+-- The `replication` scene's contract between server and client: the steady-stream tier, the
+-- burst sizes, names and the control protocol.
 --
 -- The scene measures what heavy server-to-client replication costs the client (frame time,
 -- packet deserialization, DataModel changes, signal dispatch), not network latency. The
@@ -34,8 +34,9 @@ export type Tier = {
 }
 
 const TIERS: { [string]: Tier } = {
-	-- Roughly a busy game: about 40–50 KB/s received in total.
-	light = {
+	-- Roughly a busy game: about 40–50 KB/s received in total. Context for the bursts: a client
+	-- that can't keep up with this shows loss or uneven frame times.
+	stream = {
 		parts = 200,
 		cframesPerTick = 40,
 		colorsPerTick = 8,
@@ -52,25 +53,26 @@ const TIERS: { [string]: Tier } = {
 		physicsParts = 12,
 		impulsesPerTick = 1,
 	},
-	-- The highest rate that replicates cleanly (no throttling, unreliable drops or queue
-	-- growth). Provisional: calibrated on a live server before the suite version is final.
-	heavy = {
-		parts = 600,
-		cframesPerTick = 150,
-		colorsPerTick = 30,
-		sizesPerTick = 15,
-		transparenciesPerTick = 30,
-		spawnsPerTick = 6,
-		attributeHolders = 120,
-		attributesPerTick = 60,
-		tagsPerTick = 12,
-		reliablePerTick = 3,
-		burstSize = 8,
-		unreliableHz = 60,
-		unreliableBytes = 800,
-		physicsParts = 36,
-		impulsesPerTick = 3,
-	},
+}
+
+-- Burst variants: a lot arriving at once, like a map chunk loading or a round starting. A
+-- steady stream costs every client too little to measure (the server keeps each player's
+-- stream to about 50 KB/s), so these measure the hitch a burst causes instead.
+export type Burst = {
+	-- `parts`: parts in the model the server parents in one step; every `attributeEvery`-th
+	-- part carries three attributes and every `tagEvery`-th a tag.
+	read parts: number,
+	read attributeEvery: number,
+	read tagEvery: number,
+	-- `events`: reliable events fired in one server frame, each with `records` table records.
+	read events: number,
+	read records: number,
+}
+
+const BURSTS: { [string]: Burst } = {
+	-- Provisional sizes: calibrated on a live server before the suite version is final.
+	parts = { parts = 3000, attributeEvery = 4, tagEvery = 8, events = 0, records = 0 },
+	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 1500, records = 8 },
 }
 
 const Replication = {
@@ -95,8 +97,15 @@ const Replication = {
 	-- The server stops on its own this long after the client's requested duration.
 	SAFETY_MARGIN_S = 30,
 	MAX_DURATION_S = 900,
-	VARIANTS = { "light", "heavy" },
+	VARIANTS = { "stream", "parts", "events" },
 	TIERS = TIERS,
+	BURSTS = BURSTS,
+	-- Each burst cycle: frames sampled while quiet (the baseline), the burst, then frames until
+	-- it has fully arrived plus SETTLE_S; a burst that hasn't arrived after BURST_TIMEOUT_S is
+	-- counted as timed out.
+	BASELINE_S = 1,
+	SETTLE_S = 0.5,
+	BURST_TIMEOUT_S = 10,
 }
 
 return Replication

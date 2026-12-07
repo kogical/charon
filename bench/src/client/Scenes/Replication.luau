@@ -1,9 +1,14 @@
 --!strict
--- "replication": what heavy server-to-client replication costs the client. It is not a ping
--- or network-latency test (those depend on the server region and the ISP): it measures frame
--- rate and frame-time spikes while the client deserializes packets, applies DataModel changes
--- and dispatches signals and remote events under sustained traffic. Ping is recorded as
--- context only.
+-- "replication": what server-to-client replication costs the client. It is not a ping or
+-- network-latency test (those depend on the server region and the ISP).
+--
+-- `parts` and `events` measure bursts: the server parents a large model in one step, or fires
+-- a volley of reliable events, a few times per run. For each burst the scene records the
+-- frames from the request until it has fully arrived (plus a short settle), and reports the
+-- worst frame and the stall: frame time above the client's own quiet baseline, summed. That
+-- is the client deserializing, building instances and dispatching signals and handlers.
+-- `stream` is a steady, busy game's traffic, reported as context (loss, payload rate, frame
+-- times); the server caps each player's stream well below what costs a client measurable time.
 --
 -- The server drives the traffic (see server/Replication.luau and shared/Replication.luau) only
 -- between this scene's "start" and "stop", so other scenes see none of it. The replicated
@@ -14,6 +19,7 @@
 const CollectionService = game:GetService("CollectionService")
 const Players = game:GetService("Players")
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const RunService = game:GetService("RunService")
 const Stats = game:GetService("Stats")
 const Workspace = game:GetService("Workspace")
 
@@ -157,7 +163,304 @@ const function round1(v: number): number
 	return math.floor(v * 10 + 0.5) / 10
 end
 
-const function buildAsync(variant: string, run: Types.Run): Types.Built
+const function median(values: { number }): number?
+	if #values == 0 then
+		return nil
+	end
+	const sorted = table.clone(values)
+	table.sort(sorted)
+	const mid = #sorted // 2
+	return if #sorted % 2 == 1 then sorted[mid + 1] else (sorted[mid] + sorted[mid + 1]) / 2
+end
+
+const function round2(v: number?): number?
+	return if v then math.floor(v * 100 + 0.5) / 100 else nil
+end
+
+-- One measured burst.
+type BurstResult = {
+	applyMs: number?,
+	totalMs: number?,
+	hitchMs: number,
+	excessMs: number,
+	baselineMs: number,
+	timedOut: boolean,
+}
+
+const function decodeRecords(records: unknown)
+	if typeof(records) ~= "table" then
+		return
+	end
+	-- Type boundary: records written by server/Replication.luau sendBurst.
+	for _, r in records :: { { id: number, name: string, pos: Vector3, alive: boolean } } do
+		sink += r.id + #r.name + r.pos.Magnitude + (if r.alive then 1 else 0)
+	end
+end
+
+const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
+	const burst = Shared.BURSTS[variant]
+	const info: { [string]: unknown } = { variant = variant }
+	const statue = Statue.build("Replication")
+	statue.show(`{variant} burst`, "preparing the server…", "", nil)
+
+	const remotes = waitForChildAsync(ReplicatedStorage, Shared.REMOTES_FOLDER, START_TIMEOUT_S)
+	if not remotes then
+		info.error = "remotes missing"
+		return { destroy = statue.destroy, info = info, shadows = false }
+	end
+	const control = remotes:FindFirstChild(Shared.CONTROL) :: RemoteEvent
+	const stream = remotes:FindFirstChild(Shared.STREAM) :: RemoteEvent
+
+	const connections: { RBXScriptConnection } = {}
+	local started: { [string]: unknown }? = nil
+	local stopped: { [string]: unknown }? = nil
+	-- The burst in flight: its number, when its first part arrived and when all of it had.
+	local currentId = 0
+	local received = 0
+	local expected = math.huge
+	local firstAt: number? = nil
+	local doneAt: number? = nil
+	-- Frame times (ms) while `recording`.
+	const frames: { number } = {}
+	local recording = false
+
+	const function arrived(n: number)
+		const now = os.clock()
+		if firstAt == nil then
+			firstAt = now
+		end
+		received += n
+		if received >= expected and doneAt == nil then
+			doneAt = now
+		end
+	end
+
+	table.insert(
+		connections,
+		control.OnClientEvent:Connect(function(event: unknown, data: unknown)
+			if typeof(data) ~= "table" then
+				return
+			end
+			-- Type boundary: tables sent by server/Replication.luau.
+			if event == "started" then
+				started = data :: { [string]: unknown }
+			elseif event == "stopped" then
+				stopped = data :: { [string]: unknown }
+			end
+		end)
+	)
+	-- Handlers like a game's: decode every event, read the attributes and tags of every part.
+	table.insert(
+		connections,
+		stream.OnClientEvent:Connect(function(kind: unknown, id: unknown, payload: unknown)
+			if kind ~= "burst" or id ~= currentId or typeof(payload) ~= "table" then
+				return
+			end
+			-- Type boundary: shape written by server/Replication.luau sendBurst.
+			const m = payload :: { i: number, n: number, records: unknown }
+			decodeRecords(m.records)
+			expected = m.n
+			arrived(1)
+		end)
+	)
+	table.insert(
+		connections,
+		RunService.PreRender:Connect(function(dt)
+			if recording then
+				table.insert(frames, dt * 1000)
+			end
+		end)
+	)
+
+	control:FireServer("start", variant, run.seed, run.durationS)
+	const deadline = os.clock() + START_TIMEOUT_S
+	while started == nil and os.clock() < deadline do
+		task.wait()
+	end
+	const world =
+		waitForChildAsync(Workspace, Shared.WORLD_FOLDER, math.max(1, deadline - os.clock()))
+	if not (started and world) then
+		info.error = "server did not start the replication workload"
+	else
+		for k, v in started :: { [string]: unknown } do
+			info[k] = v
+		end
+		table.insert(
+			connections,
+			world.DescendantAdded:Connect(function(d)
+				if d.Parent == world then
+					if d:GetAttribute("burst") == currentId then
+						const n = d:GetAttribute("parts")
+						-- Its parts each fire DescendantAdded after it, and are counted there.
+						expected = if typeof(n) == "number" then n else math.huge
+					end
+				elseif
+					d:IsA("BasePart")
+					and d.Parent
+					and d.Parent:GetAttribute("burst") == currentId
+				then
+					const hp = d:GetAttribute("hp")
+					if typeof(hp) == "number" then
+						sink += hp
+					end
+					sink += #d:GetTags()
+					arrived(1)
+				end
+			end)
+		)
+	end
+
+	local active = true
+	local measuring = false
+	const results: { BurstResult } = {}
+
+	const function runBurst(): BurstResult
+		-- Quiet baseline first, so the stall is measured against this client's own frame time.
+		table.clear(frames)
+		recording = true
+		task.wait(Shared.BASELINE_S)
+		recording = false
+		const baseline = median(frames) or 0
+
+		currentId += 1
+		received = 0
+		expected = math.huge
+		firstAt = nil
+		doneAt = nil
+		table.clear(frames)
+		recording = true
+		const requestAt = os.clock()
+		control:FireServer("burst")
+		while active and doneAt == nil and os.clock() - requestAt < Shared.BURST_TIMEOUT_S do
+			task.wait()
+		end
+		task.wait(Shared.SETTLE_S)
+		recording = false
+
+		local hitch = 0
+		local excess = 0
+		for _, f in frames do
+			hitch = math.max(hitch, f)
+			excess += math.max(0, f - baseline)
+		end
+		const first = firstAt
+		const done = doneAt
+		return {
+			applyMs = if first and done then (done - first) * 1000 else nil,
+			-- Includes the round trip to the server: context only.
+			totalMs = if done then (done - requestAt) * 1000 else nil,
+			hitchMs = hitch,
+			excessMs = excess,
+			baselineMs = baseline,
+			timedOut = done == nil,
+		}
+	end
+
+	if started and world then
+		task.spawn(function()
+			while active do
+				const counted = measuring
+				const r = runBurst()
+				if not active then
+					break
+				end
+				if counted and measuring then
+					table.insert(results, r)
+				end
+				-- The large middle line fits about 16 characters; details go on the small lines.
+				statue.show(
+					`{variant} burst {currentId} · {if measuring then "measuring" else "warm-up"}`,
+					if r.timedOut then "timed out" else `stall {round1(r.excessMs)} ms`,
+					`worst frame {round1(r.hitchMs)} ms · arrived in {round1(r.applyMs or 0)} ms`,
+					`baseline {round2(r.baselineMs)} ms · {#results} measured`
+				)
+				if burst.parts > 0 then
+					-- Remove it before the next baseline, so removal doesn't land in it.
+					control:FireServer("clear")
+					const clearAt = os.clock()
+					while
+						active
+						and #world:GetChildren() > 0
+						and os.clock() - clearAt < STOP_TIMEOUT_S
+					do
+						task.wait()
+					end
+				end
+			end
+		end)
+	end
+
+	const function pick(field: (BurstResult) -> number?): { number }
+		const out = {}
+		for _, r in results do
+			const v = field(r)
+			if v then
+				table.insert(out, v)
+			end
+		end
+		return out
+	end
+
+	return {
+		info = info,
+		shadows = false,
+		measure = {
+			begin = function()
+				table.clear(results)
+				measuring = true
+			end,
+			finish = function(): { [string]: unknown }
+				measuring = false
+				local timedOut = 0
+				for _, r in results do
+					if r.timedOut then
+						timedOut += 1
+					end
+				end
+				return {
+					bursts = #results,
+					timed_out = timedOut,
+					-- Medians over the measured bursts.
+					excess_ms = round2(median(pick(function(r)
+						return r.excessMs
+					end))),
+					hitch_ms = round2(median(pick(function(r)
+						return r.hitchMs
+					end))),
+					apply_ms = round2(median(pick(function(r)
+						return r.applyMs
+					end))),
+					total_ms = round2(median(pick(function(r)
+						return r.totalMs
+					end))),
+					baseline_ms = round2(median(pick(function(r)
+						return r.baselineMs
+					end))),
+				}
+			end,
+		},
+		destroy = function()
+			active = false
+			control:FireServer("stop")
+			const stopDeadline = os.clock() + STOP_TIMEOUT_S
+			while started and stopped == nil and os.clock() < stopDeadline do
+				task.wait()
+			end
+			if stopped then
+				info.server = stopped
+			elseif started then
+				info.error = "server did not confirm stop"
+			end
+			for _, c in connections do
+				c:Disconnect()
+			end
+			statue.destroy()
+			sink = 0
+		end,
+	}
+end
+
+const function buildStreamAsync(variant: string, run: Types.Run): Types.Built
 	const tier = Shared.TIERS[variant]
 	const info: { [string]: unknown } = { tier = variant, tick_hz = Shared.TICK_HZ }
 	const statue = Statue.build("Replication")
@@ -414,6 +717,13 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 			sink = 0
 		end,
 	}
+end
+
+const function buildAsync(variant: string, run: Types.Run): Types.Built
+	if Shared.BURSTS[variant] then
+		return buildBurstAsync(variant, run)
+	end
+	return buildStreamAsync(variant, run)
 end
 
 const Replication: Types.RenderScene = {
