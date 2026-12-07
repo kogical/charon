@@ -4,7 +4,9 @@ How Styx results from different Roblox clients are produced and compared, so any
 
 ## Rules
 
-1. **Same place, same parameters.** Every client joins the published Styx place (`88977160148247`) with the default seed and timings (`standard: true`). A run with other parameters is marked non-standard and isn't mixed into standard tables.
+1. **Same place, same parameters.** Every client joins the published Styx place (`88977160148247`) with the default seed, timings and variants (`standard: true`). A run with other parameters is marked non-standard and isn't mixed into standard tables.
+
+   **Only the heaviest size of each scene is compared:** `geometry 200k`, `physics 2k`, and the `replication` bursts (`parts`, `events`). The lighter sizes (`geometry 10k` and `50k`, `physics 1.5k`, `replication stream`) stay in the place **for profiling charon** (how its frame time scales with load) and are never run against other clients: on fast clients they sit at or near the 240 FPS cap and can't tell clients apart. See [Variants](benchmarking.md#variants).
 2. **Same window size.** Every client runs on the desktop (KDE Plasma) with its window forced to the run's resolution (1920×1080 by default) by a temporary KWin window rule: borderless, at the top left, above other windows, matched by the client's window class (charon `com.kogical.charon.player`; Chromium gets its own class, `charon-bench-chromium`, so the user's browser windows are never touched; the Flatpak clients by app ID; Weblox by `weblox`). The harness writes the rule to `~/.config/kwinrulesrc` for each pass and restores the file exactly afterwards (or removes it if it didn't exist), also on Ctrl+C. Outside KDE Plasma window sizes aren't enforced and the run is marked non-standard. Nested compositors were tried and dropped: in gamescope, Sober aborts on its Xwayland and keeps an 800×600 window as a Wayland client, and it glitched.
 3. **Uncapped by default.** The main table is uncapped: charon with `--present-mode immediate`, Chromium with `--disable-frame-rate-limit --disable-gpu-vsync`, Weblox with `WEBLOX_PRESENT_MODE=immediate`. `--vsync` runs a separate vsync table; the two are never mixed.
 
@@ -23,15 +25,28 @@ How Styx results from different Roblox clients are produced and compared, so any
 
    **Desktop rendering.** The web client defaults to a mobile rendering profile: capped quality levels, dynamic resolution, the mobile frame-rate profile. charon turns these off with its desktop-graphics overrides (`crates/charon-webclient/src/graphics.rs`). The other web-client builds get the same overrides, read from that file: Chromium through its settings response, rewritten over CDP (logged per pass in `flags.log`), and Weblox through `WC_SETTINGS`. Sober, Mocktail and Cordial run the Android build, where those flags don't exist; Graphics Quality at the top level is their equivalent.
 5. **Muted.** Audio is produced but not played: charon `--mute`, Chromium `--mute-audio`, Weblox SDL's `dummy` audio driver (which still consumes audio in real time). Sober, Mocktail and Cordial play audio as configured; mute them in their own settings.
-6. **Same account.** Every client is signed in to the same 16+ age-verified account (Styx needs it). charon and Weblox read the cookie from `.secrets/roblosecurity`. Chromium gets it from that file over CDP, into a throwaway profile. Sober, Mocktail and Cordial use their own sign-in.
+6. **Same account.** Every client is signed in to the same 16+ age-verified account (Styx needs it). charon and Weblox read the cookie from `.secrets/roblosecurity`. Chromium gets it from that file over CDP for each pass, and it is cleared from the bench profile when the pass ends. Sober, Mocktail and Cordial use their own sign-in.
 
 ## Passes
 
 Each client gets one **warm-up launch** that is thrown away, then **3 measured launches** (`--passes N`). Every pass is a fresh launch and join. The reported number is the **median** of the passes.
 
 - **Why fresh launches, not 3 loops in one session:** a median is only meaningful over independent samples. In one session, later loops inherit the first one's heap growth, GC pressure, leaked instances and GPU memory, and the same server instance, and clients degrade at different rates. Separate joins also capture variance between joins (server instance, join timing, asset streaming) that users actually see.
-- **Why a warm-up launch:** it downloads Styx's assets and compiles most shaders for every client, so no client loses pass 1 to a cold cache the others didn't have.
+- **Why a warm-up launch:** it downloads Styx's assets and saves each client's settings, so no client loses pass 1 to a cold cache the others didn't have. It only joins: it stays in the place for 30 s after `hello` and quits (about a minute instead of a full pass). Shaders a scene still has to compile fall into that scene's own 5 s warm-up, which isn't measured.
 - **Interleaving:** the warm-up round runs every client first. The measured passes then run in rounds, one launch per client per round, and the starting client rotates each round. Slow drift (thermals, server load, time of day) is spread over every client instead of hitting whichever runs last.
+
+## Calibration and official runs
+
+Not every run is a result. A run is **official**, and the only kind saved to `bench/results/` as a comparison, when:
+
+- the scene sizes are final for the current `SUITE_VERSION` (bumped whenever a scene changes in a way that makes results incomparable);
+- every client in it is measured in one session, on the same place version, machine, drivers and window setup, with the default warm-up and 3 passes;
+- charon is a release build (no development build in a published comparison);
+- every client has its in-game settings set once (`just bench-setup <client>`) and none is marked †.
+
+Everything else is a **calibration run** (`--no-save`), kept only in the raw output. Calibration sizes the scenes against the fastest client: if the fastest client stays below 240 FPS on a scene, every slower one does too, so a full calibration run isn't needed per client. Each newly installed client gets a **quick check** instead, right after `just bench-setup`: one pass with no warm-up (`--clients <client> --passes 1 --no-warmup --no-save`, about 7 minutes). It confirms the client launches, joins, gets its window size and logs STYX lines, and shows whether any scene still reaches 240 on it; if one does, the scene is resized before the official run.
+
+A full run takes about 15 minutes per client (a 1-minute warm-up plus 3 passes of about 4.5 minutes), one client after another.
 
 ## Start-up
 
@@ -42,18 +57,18 @@ Steady-state frame rate and start-up are different measurements, so they are rep
 
 ## Replication scene
 
-`replication` measures the client-side cost of replication. **It does not measure ping or network latency**, which depend on the server region and the connection, not the client. A steady stream costs every client too little to tell them apart (the server keeps each player's stream to about 50 KB/s), so the variants that count are bursts: a few thousand parts parented at once (`parts`) and a volley of reliable events (`events`). Each burst's **stall** is the frame time above the client's own quiet baseline, summed over the burst. It is measured against the client's own baseline, so a client that is slower in general isn't charged for it twice. How long a burst takes to arrive also depends on bandwidth, so it is shown as context. `stream` (a busy game's steady traffic) is context too: payload rate, unreliable loss and frame times, so a throttled or lossy client can be spotted. Ping is recorded and never scored. The scene is reported in its own table and left out of the overall score.
+`replication` measures the client-side cost of replication. **It does not measure ping or network latency**, which depend on the server region and the connection, not the client. A steady stream costs every client too little to tell them apart (the server keeps each player's stream to about 50 KB/s), so comparisons run only the bursts: a few thousand parts parented at once (`parts`) and a volley of reliable events (`events`). Each burst's **stall** is the frame time above the client's own quiet baseline, summed over the burst. Only bursts that fully arrive within 10 s count towards it: a burst that times out trickles in, and its stall then measures how the server delivered it. Timed-out bursts are counted, with how much of them had arrived, so lost or late traffic shows. It is measured against the client's own baseline, so a client that is slower in general isn't charged for it twice. How long a burst takes to arrive also depends on bandwidth, so it is shown as context. Ping is recorded and never scored. The scene is reported in its own table and left out of the overall score.
 
 ## Clients
 
 | Client | Launch | launchData | Where STYX lines come from |
 |---|---|---|---|
 | charon | `charon-player run --window --launch-data … --timeline … --mute` (profiling build) | yes | `styx` events in its `--timeline` |
-| Chromium | a Chromium-based browser (`--chromium-bin`, else `chromium`/`google-chrome-stable` on `PATH`, else the `org.chromium.Chromium` Flatpak), throwaway profile, `--kiosk`, opened over CDP at `play.roblox.com/games/start?placeId=…&launchData=…` | yes | console messages of every target (page, iframes, workers) over CDP |
+| Chromium | a Chromium-based browser (`--chromium-bin`, else `chromium`/`google-chrome-stable` on `PATH`, else the `org.chromium.Chromium` Flatpak), as an app window (`--app`) with the bench profile in `~/.cache/charon/bench/chromium-profile` (a throwaway one per pass with `--cold`), navigated over CDP to `play.roblox.com/games/start?placeId=…&launchData=…` | yes | console messages of every target (page, iframes, workers) over CDP |
 | Sober, Mocktail, Cordial | `flatpak run <app> roblox://experiences/start?placeId=…&launchData=…` | yes | every log file the client writes after launch (Sober: `sober_logs/`; others: anything under `~/.var/app/<app>/`), plus the process output |
 | Weblox | `weblox --place-id …` with `WC_COOKIE_FILE`, `WC_WINDOW_SIZE`, `WEBLOX_PRESENT_MODE` | **no** (it never calls `set_launch_params`) | its stderr (`[log ] … STYX {…}`) |
 
-Without launchData, Styx waits out its 15 s menu countdown and then runs the full default suite. So Weblox always runs every scene, and its events carry no run or client label; the harness labels them from its own records. Lines scraped twice (from the process output and a log file) are deduplicated.
+Without launchData, Styx waits out its 15 s menu countdown and then runs the full default suite. So Weblox always runs every scene (with the comparison variants, the default), and its events carry no run or client label; the harness labels them from its own records. Lines scraped twice (from the process output and a log file) are deduplicated.
 
 A pass fails when no `hello` arrives within `--hello-timeout` (300 s: not signed in, join failed, or the log wasn't found), when the client exits early, or when `done` doesn't arrive within `--run-timeout`. Failed passes are kept in the raw data and left out of the medians. The summary shows `passes_ok / passes_total`.
 
@@ -74,6 +89,6 @@ At the end of a run, the harness asks whether to save the curated summary to `be
 ## Reading the tables
 
 - Compare only tables with the same suite version, resolution, cap mode and `standard` flag.
-- The score is the geometric mean of per-scene FPS over `town`, `geometry` (the geometric mean of its three tiers), `effects` and `physics`, computed from the per-scene medians. `replication` and `luau` are reported on their own.
+- The score is the geometric mean of per-scene FPS over `town`, `geometry 200k`, `effects` and `physics 2k`, computed from the per-scene medians. `replication` and `luau` are reported on their own.
 - Average FPS hides stutter: read the 1 % low and p99/max frame-time columns too.
 - A client's own scheduler or compositor can cap it below the refresh rate even when uncapped. If a column sits exactly at a common refresh rate (60, 120, 144, 165, 180, 240 Hz), check the client's settings before drawing conclusions.

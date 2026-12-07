@@ -84,6 +84,11 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   });
 }
 
+// How long the warm-up launch stays in the place after `hello`. It only has to download the
+// place's assets and save the client's settings; it runs no scenes to the end, so it takes about
+// a minute instead of a full pass. The first measured scenes' own 5 s warm-up absorbs the rest.
+const WARMUP_LINGER_S = 30;
+
 // One launch of one client: collect STYX events until `done`, a timeout or an early exit.
 async function runPass({ adapter, client, label, warmup, runDir, shared, opts, size, out, place, scenes, runId }) {
   const passDir = path.join(runDir, client, label);
@@ -159,7 +164,9 @@ async function runPass({ adapter, client, label, warmup, runDir, shared, opts, s
     } else {
       record.hello_s = (Date.now() - started) / 1000;
       out.event('hello', { client, pass: label, hello_s: record.hello_s, client_version: hello.client_version }, `in the place after ${record.hello_s.toFixed(1)} s`);
-      const done = await Promise.race([doneP, exited, timeout(Number(opts['run-timeout'] ?? 2400))]);
+      const done = warmup
+        ? await Promise.race([exited, timeout(WARMUP_LINGER_S).then(() => 'lingered')])
+        : await Promise.race([doneP, exited, timeout(Number(opts['run-timeout'] ?? 2400))]);
       if (done === 'exited') record.reason = 'client exited mid-run';
       else if (done === 'timeout') record.reason = 'run timed out';
       else record.ok = true;

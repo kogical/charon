@@ -23,6 +23,7 @@ const REPLICATION_FIELDS = [
   'baseline_ms',
   'bursts',
   'timed_out',
+  'arrived_pct',
 ];
 
 const sceneKey = (r) => (r.variant && r.variant !== 'default' ? `${r.scene} ${r.variant}` : r.scene);
@@ -150,17 +151,17 @@ export function markdown(summary) {
     lines.push('## Replication');
     lines.push('');
     lines.push(
-      "Client-side cost of replication, not network latency. A burst is a few thousand parts parented in one step (`parts`) or a volley of reliable events (`events`). **Stall** is frame time above the client's own quiet baseline, summed over the burst (lower is better); the worst frame is the longest single frame. Arrival time (first to last) also depends on bandwidth, so it is context. Medians over the measured bursts.",
+      "Client-side cost of replication, not network latency. A burst is a few thousand parts parented in one step (`parts`) or a volley of reliable events (`events`). **Stall** is frame time above the client's own quiet baseline, summed over the burst (lower is better); the worst frame is the longest single frame. Arrival time (first to last) also depends on bandwidth, so it is context. Medians over the measured bursts; stall and worst frame count only bursts that fully arrived within 10 s (a timed-out burst trickles in, so its stall measures the server's delivery). Arrived % is how much of a burst had arrived when it finished or timed out.",
     );
     lines.push('');
     if (burstKeys.length) {
-      lines.push(...header(['Burst', 'Client', 'Stall ms', 'Worst frame ms', 'Arrived in ms (context)', 'Baseline frame ms', 'Bursts (timed out)']));
+      lines.push(...header(['Burst', 'Client', 'Stall ms', 'Worst frame ms', 'Arrived in ms (context)', 'Baseline frame ms', 'Bursts (timed out)', 'Arrived %']));
       for (const k of burstKeys) {
         for (const c of clients) {
           const m = summary.clients[c].scenes[k]?.metrics;
           if (!m) continue;
           lines.push(
-            `| ${k.split(' ')[1]} | ${label(c)} | **${cell(m.excess_ms)}** | ${cell(m.hitch_ms)} | ${cell(m.apply_ms)} | ${cell(m.baseline_ms)} | ${cell(m.bursts)} (${cell(m.timed_out)}) |`,
+            `| ${k.split(' ')[1]} | ${label(c)} | **${cell(m.excess_ms)}** | ${cell(m.hitch_ms)} | ${cell(m.apply_ms)} | ${cell(m.baseline_ms)} | ${cell(m.bursts)} (${cell(m.timed_out)}) | ${cell(m.arrived_pct)} |`,
           );
         }
       }

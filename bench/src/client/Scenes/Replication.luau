@@ -185,6 +185,9 @@ type BurstResult = {
 	excessMs: number,
 	baselineMs: number,
 	timedOut: boolean,
+	-- Share of the burst that had arrived when it finished or timed out (nil if none arrived
+	-- or its size wasn't known yet): tells lost or late traffic apart from a slow client.
+	arrivedPct: number?,
 }
 
 const function decodeRecords(records: unknown)
@@ -345,6 +348,7 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 		end
 		const first = firstAt
 		const done = doneAt
+		const size = expected
 		return {
 			applyMs = if first and done then (done - first) * 1000 else nil,
 			-- Includes the round trip to the server: context only.
@@ -353,6 +357,7 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 			excessMs = excess,
 			baselineMs = baseline,
 			timedOut = done == nil,
+			arrivedPct = if size < math.huge and size > 0 then received / size * 100 else nil,
 		}
 	end
 
@@ -417,15 +422,20 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 						timedOut += 1
 					end
 				end
+				-- Medians over the measured bursts. Stall and worst frame count only bursts that
+				-- fully arrived: a timed-out burst trickles in for BURST_TIMEOUT_S, and its stall
+				-- then measures the server's delivery more than the client.
 				return {
 					bursts = #results,
 					timed_out = timedOut,
-					-- Medians over the measured bursts.
 					excess_ms = round2(median(pick(function(r)
-						return r.excessMs
+						return if r.timedOut then nil else r.excessMs
 					end))),
 					hitch_ms = round2(median(pick(function(r)
-						return r.hitchMs
+						return if r.timedOut then nil else r.hitchMs
+					end))),
+					arrived_pct = round2(median(pick(function(r)
+						return r.arrivedPct
 					end))),
 					apply_ms = round2(median(pick(function(r)
 						return r.applyMs
@@ -728,6 +738,7 @@ end
 
 const Replication: Types.RenderScene = {
 	variants = Shared.VARIANTS,
+	compare = Shared.COMPARE,
 	buildAsync = buildAsync,
 	scored = false,
 }

@@ -181,6 +181,7 @@ end
 
 const scene: Types.RenderScene = {
 	variants = { "1.5k", "2k" },
+	compare = { "2k" },
 	buildAsync = buildAsync,
 }
 
