@@ -26,6 +26,7 @@ const REPLICATION_FIELDS = [
   'arrived_pct',
   'server_acked',
   'stray_events',
+  'latest_event_ms',
 ];
 
 const sceneKey = (r) => (r.variant && r.variant !== 'default' ? `${r.scene} ${r.variant}` : r.scene);
