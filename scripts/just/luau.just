@@ -15,3 +15,8 @@ luau-lint:
 [group('luau')]
 bench-place:
     scripts/bash/luau.sh build
+
+# Supervised `rojo serve` of the place in tmux: start|stop|restart|status|watch|logs|events|attach
+[group('luau')]
+bench-rojo cmd='status' *args='':
+    scripts/bash/rojo.sh {{cmd}} {{args}}
