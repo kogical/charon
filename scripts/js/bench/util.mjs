@@ -194,7 +194,10 @@ export async function recentFiles(dir, sinceMs, pattern = /\.log$/, depth = 4) {
       if (e.isDirectory() && left > 0) await walk(p, left - 1);
       else if (e.isFile() && pattern.test(e.name)) {
         const st = await fs.stat(p).catch(() => null);
-        if (st && st.mtimeMs >= sinceMs) found.push(p);
+        // Created since then, where the filesystem records it: a log an earlier, still-closing
+        // instance keeps writing to would otherwise be picked up too.
+        const born = st?.birthtimeMs > 0 ? st.birthtimeMs : st?.mtimeMs;
+        if (st && born >= sinceMs) found.push(p);
       }
     }
   };

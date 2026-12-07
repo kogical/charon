@@ -6,12 +6,13 @@ Styx is charon's benchmark suite. It has three parts: the host side (the `charon
 
 | Recipe | Does |
 |---|---|
-| `just bench-tools` | Check samply, perf, tracy and gamescope; print install hints. Installs nothing |
+| `just bench-tools` | Check samply, perf and tracy; print install hints. Installs nothing |
 | `just bench-run [place] [seconds]` | 1920×1080, uncapped (`--present-mode immediate`), with `--timeline` and `--import-timing` |
 | `just bench-coldstart [place] [seconds]` | The same run twice on a fresh cache: first with no CDN assets or OPFS (cold), then again (warm) |
 | `just bench-profile [place] [seconds]` | `bench-run` under `samply record`, with `--wasm-profiler perfmap` |
 | `just bench-tracy [place] [seconds]` | `bench-run` built with `--features tracy`, streaming spans to the Tracy profiler |
-| `just bench-compare [options]` | Styx in several clients under gamescope, median of 3 passes; see [benchmark-methodology.md](benchmark-methodology.md) |
+| `just bench-setup <client>` | Opens a client in the Styx place in manual mode to set its in-game Maximum Frame Rate (240) and graphics once |
+| `just bench-compare [options]` | Styx in several clients, each window forced to the run's size by a KWin rule, median of 3 passes; see [benchmark-methodology.md](benchmark-methodology.md) |
 | `just bench-report RUN_DIR` | Rebuild a `bench-compare` summary and offer to save it to `bench/results/` |
 | `just bench-env` | Print the machine metadata recorded with cross-client runs |
 | `just bench-weblox-fetch` | Download the latest published Weblox bundle for `bench-compare` |
@@ -20,7 +21,7 @@ The `bench-run`, `bench-coldstart`, `bench-profile` and `bench-tracy` recipes bu
 
 `node scripts/js/timeline-summary.mjs [--skip S] [--imports N] timeline.jsonl...` prints start-up milestones, the ramp from first frame to 90 % of steady FPS, steady-state frame statistics (ticks after first frame + S seconds, default 10) and the imports with the most total time.
 
-`--window-size` is a request: a tiling or maximizing compositor (KWin did) may still clamp it, and the timeline's `surface` event records the real size. Cross-client runs use gamescope to pin it.
+`--window-size` is a request: a tiling or maximizing compositor (KWin did) may still clamp it, and the timeline's `surface` event records the real size. Cross-client runs pin it with a KWin window rule.
 
 `bench-coldstart` builds a temporary cache that links the compiled module and client files from `.cache` but has no `assets/` and no `opfs/`, so the cold run downloads every CDN asset like a first launch. The warm run reuses that cache.
 
@@ -28,7 +29,7 @@ The `bench-run`, `bench-coldstart`, `bench-profile` and `bench-tracy` recipes bu
 
 | Flag | Effect |
 |---|---|
-| `--max-fps default\|N` | The engine's frame-rate target (`DFIntTaskSchedulerTargetFps`). `default` leaves it to the client: 60, or the in-game Maximum Frame Rate setting. The web client stops at 240 whatever the target, so Styx comparisons use `--max-fps 240` |
+| `--max-fps default\|N` | Sets the in-game Maximum Frame Rate in the engine's saved settings (`FramerateCap` under `<cache>/opfs/`) before launch. `default` leaves the saved setting alone (60 unless changed in-game). The engine stops at 240, and ignores `DFIntTaskSchedulerTargetFps` from local overrides. A fresh cache has no saved settings yet, so it applies from the second launch. Styx comparisons use `--max-fps 240` |
 | `--present-mode vsync\|mailbox\|immediate` | Surface present mode. `vsync` (default, FIFO) snaps frame rates to refresh / n: on a 180 Hz monitor a frame that takes 11.2 ms shows as 60 FPS. `mailbox`/`immediate` are uncapped and fall back to wgpu's `AutoNoVsync` when the surface lacks them. The chosen and supported modes are logged and written to the timeline |
 | `--window-size WxH` | Fixed, non-resizable window in physical pixels |
 | `--import-timing` | Time every implemented import (implies `--stats`). Prints calls, total, average, p50, p99 and max at exit. Times are inclusive wall time: an import that blocks (futex waits, fiber handoffs, synchronous VFS reads) or calls back into wasm is charged for all of it. Percentiles come from a log-linear histogram (±19 %) |

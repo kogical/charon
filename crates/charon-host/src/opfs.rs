@@ -53,6 +53,51 @@ fn all_files(root: &Path, only_cat: Option<&str>) -> Vec<(String, u64)> {
     out
 }
 
+/// The saved-settings line holding the in-game Maximum Frame Rate (`-1` is the default).
+const FRAMERATE_CAP: &str = "<int name=\"FramerateCap\">";
+
+/// Sets the in-game Maximum Frame Rate in the engine's saved settings under `<cache>/opfs/`,
+/// before the engine reads them. The engine ignores `DFIntTaskSchedulerTargetFps` from local
+/// overrides, so this is how a frame-rate target is set. A fresh cache has no saved settings
+/// yet: the engine writes them on its first run, and the target applies from the next launch.
+pub(crate) fn set_framerate_cap(cache_dir: &Path, fps: u32) {
+    let root = cache_dir.join("opfs");
+    let mut written = 0;
+    for (key, size) in all_files(&root, None) {
+        if size > 1 << 20 {
+            continue;
+        }
+        let Some((cat, name)) = key.split_once('/') else {
+            continue;
+        };
+        let path = root.join(format!("{PREFIX}{cat}")).join(name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(start) = text.find(FRAMERATE_CAP).map(|i| i + FRAMERATE_CAP.len()) else {
+            continue;
+        };
+        let Some(len) = text[start..].find('<') else {
+            continue;
+        };
+        let patched = format!("{}{fps}{}", &text[..start], &text[start + len..]);
+        if patched != text
+            && let Err(e) = std::fs::write(&path, patched)
+        {
+            tracing::warn!("[Settings] could not write {}: {e}", path.display());
+            continue;
+        }
+        written += 1;
+    }
+    if written == 0 {
+        tracing::warn!(
+            "[Settings] no saved settings yet; the {fps} FPS target applies from the next launch"
+        );
+    } else {
+        tracing::info!("[Settings] Maximum Frame Rate set to {fps}");
+    }
+}
+
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(
         r,

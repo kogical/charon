@@ -55,11 +55,8 @@ export async function collect({ root }) {
       desktop: process.env.XDG_CURRENT_DESKTOP ?? null,
       type: process.env.XDG_SESSION_TYPE ?? null,
     },
-    // gamescope prints its version to stderr, with colour codes.
-    gamescope:
-      (await tryRun('sh', ['-c', 'gamescope --version 2>&1']))
-        ?.replace(/\x1b\[[0-9;]*m/g, '')
-        .match(/gamescope version \S+/)?.[0] ?? null,
+    // The compositor that sizes every client's window (see bench/kwin.mjs).
+    kwin: (await tryRun('kwin_wayland', ['--version']))?.trim() ?? null,
     node: process.version,
     charon_commit: await tryRun('git', ['-C', root, 'rev-parse', '--short=12', 'HEAD']),
   };

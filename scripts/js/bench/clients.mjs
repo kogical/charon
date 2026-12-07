@@ -11,7 +11,6 @@
 //   ctx.passDir     directory for this pass's raw files (client.log etc.)
 //   ctx.shared      per-client directory shared by every pass of the run
 //   ctx.cold        start from empty caches where the client allows it
-//   ctx.wrap        (cmd, args) => [cmd, args] wrapping the command in gamescope (or not)
 //   ctx.opts        parsed command-line options
 // and returns { stop: async () => void }.
 import { promises as fs } from 'node:fs';
@@ -21,66 +20,61 @@ import { cacheDir, exists, parseStyx, recentFiles, sleep, startProcess, tailFile
 
 const COOKIE_REL = '.secrets/roblosecurity';
 
-// Every client runs at the same engine frame-rate target. The task scheduler targets 60 FPS by
-// default; the web client (charon, Chromium, Weblox) stops at 240 whatever the target, so 240
-// is the ceiling for everyone. Applied by the clients the harness can hand flags to; the others
-// are checked and marked capped when their own flag files don't set it.
+// Every client runs with the in-game Maximum Frame Rate at 240, the most the engine allows (it
+// stops at 240 whatever the setting). Since Roblox's FFlag allowlist (September 2025) clients
+// ignore DFIntTaskSchedulerTargetFps from local overrides, so the setting is the one lever they
+// all share. charon sets it with --max-fps; for the others it is set once in-game
+// (`just bench-setup <client>`) and the harness checks the saved value.
 export const FPS_TARGET = 240;
-export const UNCAP_FLAGS = { DFIntTaskSchedulerTargetFps: String(FPS_TARGET) };
 
-// Whether a flag object (values as strings, numbers or booleans) sets the shared target. A
-// higher target counts too: the Android engine clamps it to 240 unless
-// FFlagTaskSchedulerLimitTargetFpsTo2402 is off, which would put it above everyone else.
-function liftsCap(flags) {
-  const target = Number(flags?.DFIntTaskSchedulerTargetFps);
-  const limit = String(flags?.FFlagTaskSchedulerLimitTargetFpsTo2402 ?? 'True').toLowerCase();
-  return target === FPS_TARGET || (target > FPS_TARGET && limit !== 'false');
-}
-
-// JSON with `//` and `/* */` comments (Sober's config.json); string contents are left alone.
-function parseJsonc(text) {
-  let out = '';
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      const start = i;
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
-      out += text.slice(start, i + 1);
-    } else if (c === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i++;
-      out += '\n';
-    } else if (c === '/' && text[i + 1] === '*') {
-      i = text.indexOf('*/', i + 2) + 1;
-      if (i === 0) break;
-    } else out += c;
-  }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
-}
-
-// Checks a client's own flag files (never edits them). `files` maps a path to a function
-// returning the flag object inside it; every file that exists must lift the cap.
-async function checkFlagFiles(files, how) {
-  const found = [];
-  for (const [file, pick] of files) {
-    if (!(await exists(file))) continue;
+// The in-game Maximum Frame Rate as a client saved it: the first file under `dirs` (searched
+// a few levels deep, small files only) holding a FramerateCap line. Null when none is found.
+async function savedFramerateCap(dirs, depth = 6) {
+  const pattern = /<int name="FramerateCap">(-?\d+)<\/int>/;
+  const walk = async (d, left) => {
+    let entries;
     try {
-      found.push(liftsCap(pick(parseJsonc(await fs.readFile(file, 'utf8')))));
+      entries = await fs.readdir(d, { withFileTypes: true });
     } catch {
-      found.push(false);
+      return null;
     }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory() && left > 0) {
+        const v = await walk(p, left - 1);
+        if (v !== null) return v;
+      } else if (e.isFile()) {
+        const st = await fs.stat(p).catch(() => null);
+        if (!st || st.size > 1 << 20) continue;
+        const m = (await fs.readFile(p, 'latin1').catch(() => '')).match(pattern);
+        if (m) return Number(m[1]);
+      }
+    }
+    return null;
+  };
+  for (const d of dirs) {
+    const v = await walk(d, depth);
+    if (v !== null) return v;
   }
-  if (found.length && found.every(Boolean)) return { uncapped: true, how: 'own flag file' };
-  return { uncapped: false, note: `engine frame-rate target not ${FPS_TARGET}: ${how}` };
+  return null;
 }
 
-// The cookie file: this checkout's, else the main checkout's (`.secrets/` is gitignored, so a
-// linked git worktree doesn't have one). Only the path is passed around, never the value.
-async function cookiePath(root) {
-  const candidates = [path.join(root, COOKIE_REL)];
-  const common = await tryRun('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (common) candidates.push(path.join(path.dirname(common), COOKIE_REL));
-  for (const p of candidates) if (await exists(p)) return p;
-  throw new Error(`${COOKIE_REL} is missing (run \`just secret-set\`)`);
+// The frame-rate check for clients that keep the setting themselves.
+async function checkSavedCap(name, dirs) {
+  const cap = await savedFramerateCap(dirs);
+  if (cap === FPS_TARGET) return { uncapped: true, how: 'in-game Maximum Frame Rate' };
+  return {
+    uncapped: false,
+    note: `Maximum Frame Rate is ${cap === null ? 'not saved yet' : cap === -1 ? 'the default' : cap}, not ${FPS_TARGET}: run \`just bench-setup ${name}\` and set it in-game`,
+  };
+}
+
+// charon's desktop-graphics overrides (crates/charon-webclient/src/graphics.rs), read from the
+// source so every web-client build (charon, Chromium, Weblox) renders like the desktop app.
+async function desktopGraphicsFlags(root) {
+  const src = await fs.readFile(path.join(root, 'crates/charon-webclient/src/graphics.rs'), 'utf8');
+  const table = src.slice(src.indexOf('GRAPHICS_OVERRIDES'));
+  return Object.fromEntries([...table.matchAll(/\("([A-Z]\w+)",\s*"([^"]*)"\)/g)].map((m) => [m[1], m[2]]));
 }
 
 async function flatpakInstalled(appId) {
@@ -125,8 +119,9 @@ async function coldCache(base, dir) {
 const charon = {
   name: 'charon',
   launchData: true,
+  windowClass: { name: 'com.kogical.charon.player' },
   async uncap() {
-    return { uncapped: true, how: '--max-fps' };
+    return { uncapped: true, how: '--max-fps (from its second launch on a fresh cache)' };
   },
   bin: (root) => path.join(root, 'target/profiling/charon-player'),
   async check({ root }) {
@@ -161,7 +156,7 @@ const charon = {
       '--mute', '--timeline', timeline,
       '--max-fps', String(FPS_TARGET),
     ];
-    const [cmd, argv] = ctx.wrap(this.bin(ctx.root), args);
+    const [cmd, argv] = [this.bin(ctx.root), args];
     const proc = startProcess(cmd, argv, { logPath: path.join(ctx.passDir, 'client.log'), cwd: ctx.root });
     const stopTail = tailFile(
       async () => ((await exists(timeline)) ? timeline : null),
@@ -241,11 +236,19 @@ async function chromiumBinary(opts) {
 // The web client's flags come from this endpoint (with /bucket/<channel> on some channels).
 const WEB_SETTINGS = '*clientsettingscdn.roblox.com/v2/settings/application/WebClientApp*';
 
+// A browser profile kept only for benchmarks, so the in-game settings persist across runs. The
+// login cookie is put in at launch and cleared again when the pass ends.
+const chromiumProfile = () => path.join(cacheDir(), 'bench', 'chromium-profile');
+
+// Its own window class, so the size rule never touches the user's own browser windows.
+const CHROMIUM_CLASS = 'charon-bench-chromium';
+
 const chromium = {
   name: 'chromium',
   launchData: true,
+  windowClass: { name: CHROMIUM_CLASS },
   async uncap() {
-    return { uncapped: true, how: 'settings response rewritten over CDP' };
+    return checkSavedCap('chromium', [chromiumProfile()]);
   },
   async check({ opts }) {
     const b = await chromiumBinary(opts);
@@ -259,9 +262,8 @@ const chromium = {
   },
   async launch(ctx, onStyx) {
     const b = await chromiumBinary(ctx.opts);
-    // One throwaway profile per run (so the warm-up pass warms its caches), or per pass with
-    // --cold. Never the user's own profile.
-    const profile = ctx.cold ? path.join(ctx.passDir, 'profile') : path.join(ctx.shared, 'profile');
+    // The bench profile, or a throwaway one per pass with --cold. Never the user's own profile.
+    const profile = ctx.cold ? path.join(ctx.passDir, 'profile') : chromiumProfile();
     await fs.mkdir(profile, { recursive: true });
     const port = 9300 + Math.floor(Math.random() * 500);
     const flags = [
@@ -270,7 +272,8 @@ const chromium = {
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-session-crashed-bubble',
-      '--kiosk',
+      // An app window (no tabs or toolbar), sized by the window rule like every client.
+      `--class=${CHROMIUM_CLASS}`,
       `--window-size=${ctx.size.w},${ctx.size.h}`,
       '--window-position=0,0',
       '--mute-audio',
@@ -278,10 +281,10 @@ const chromium = {
       '--enable-features=Vulkan',
       ...(ctx.vsync ? [] : ['--disable-frame-rate-limit', '--disable-gpu-vsync']),
       ...[].concat(ctx.opts['chromium-flag'] ?? []),
-      'about:blank',
+      '--app=about:blank',
     ];
     const pre = b.kind === 'flatpak' ? [...b.prefix, `--filesystem=${profile}`, b.appId] : [];
-    const [cmd, argv] = ctx.wrap(b.cmd, [...pre, ...flags]);
+    const [cmd, argv] = [b.cmd, [...pre, ...flags]];
     const proc = startProcess(cmd, argv, { logPath: path.join(ctx.passDir, 'client.log') });
 
     let version = null;
@@ -312,9 +315,11 @@ const chromium = {
         onConsole(m.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
       }
     });
-    // The web client takes no flag overrides, so the harness rewrites its settings response on
-    // the way in: the browser-wide Fetch domain pauses it and fulfils it with UNCAP_FLAGS merged.
-    const uncapLog = path.join(ctx.passDir, 'uncap.log');
+    // Desktop rendering, as charon does: the page takes no flag overrides, so the harness
+    // rewrites the web client's settings response on the way in. The browser-wide Fetch domain
+    // pauses it and fulfils it with charon's desktop-graphics overrides merged in.
+    const graphics = await desktopGraphicsFlags(ctx.root);
+    const flagsLog = path.join(ctx.passDir, 'flags.log');
     cdp.on(async (m) => {
       if (m.method !== 'Fetch.requestPaused') return;
       const { requestId, responseStatusCode, responseHeaders = [], request } = m.params;
@@ -322,16 +327,16 @@ const chromium = {
         if (responseStatusCode !== 200) throw new Error(`status ${responseStatusCode}`);
         const res = await cdp.send('Fetch.getResponseBody', { requestId }, m.sessionId);
         const doc = JSON.parse(res.base64Encoded ? Buffer.from(res.body, 'base64').toString('utf8') : res.body);
-        doc.applicationSettings = { ...doc.applicationSettings, ...UNCAP_FLAGS };
+        doc.applicationSettings = { ...doc.applicationSettings, ...graphics };
         const headers = responseHeaders.filter((h) => !/^(content-length|content-encoding)$/i.test(h.name));
         await cdp.send(
           'Fetch.fulfillRequest',
           { requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(JSON.stringify(doc)).toString('base64') },
           m.sessionId,
         );
-        await fs.appendFile(uncapLog, `rewrote ${request.url}\n`);
+        await fs.appendFile(flagsLog, `rewrote ${request.url}\n`);
       } catch (e) {
-        await fs.appendFile(uncapLog, `left ${request.url}: ${e.message}\n`).catch(() => {});
+        await fs.appendFile(flagsLog, `left ${request.url}: ${e.message}\n`).catch(() => {});
         await cdp.send('Fetch.continueRequest', { requestId }, m.sessionId).catch(() => {});
       }
     });
@@ -345,10 +350,17 @@ const chromium = {
     const url = new URL('https://play.roblox.com/games/start');
     url.searchParams.set('placeId', String(ctx.place));
     url.searchParams.set('launchData', ctx.launchData);
-    await cdp.send('Target.createTarget', { url: url.toString() });
+    // Navigate the app window's own page (a new target would open a normal browser window).
+    const { targetInfos } = await cdp.send('Target.getTargets');
+    const page = targetInfos.find((t) => t.type === 'page');
+    if (!page) throw new Error('Chromium opened no page');
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: page.targetId, flatten: true });
+    await cdp.send('Page.navigate', { url: url.toString() }, sessionId);
     return {
       proc,
       async stop() {
+        // The bench profile keeps its settings but not the login.
+        await cdp.send('Storage.clearCookies').catch(() => {});
         await cdp.send('Browser.close').catch(() => {});
         cdp.close();
         await proc.kill();
@@ -356,9 +368,6 @@ const chromium = {
         if (ctx.cold) await fs.rm(profile, { recursive: true, force: true });
       },
     };
-  },
-  async cleanup(shared) {
-    await fs.rm(path.join(shared, 'profile'), { recursive: true, force: true });
   },
 };
 
@@ -379,6 +388,7 @@ function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/, uncap }) 
   return {
     name,
     launchData: true,
+    windowClass: { name: appId },
     uncap: () => uncap(appDir),
     async check() {
       return (await flatpakInstalled(appId)) ? { ok: true, info: appId } : { ok: false, reason: `Flatpak ${appId} is not installed` };
@@ -387,8 +397,8 @@ function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/, uncap }) 
       return flatpakVersion(appId);
     },
     async launch(ctx, onStyx) {
-      const since = Date.now() - 1000;
-      const [cmd, argv] = ctx.wrap('flatpak', ['run', appId, deepLink(ctx.place, ctx.launchData)]);
+      const since = Date.now() - 200;
+      const [cmd, argv] = ['flatpak', ['run', appId, deepLink(ctx.place, ctx.launchData)]];
       const proc = startProcess(cmd, argv, { logPath: path.join(ctx.passDir, 'client.log') });
       const logs = new Set();
       const stopTail = tailFiles(
@@ -420,34 +430,24 @@ function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/, uncap }) 
   };
 }
 
-const flagList = Object.entries(UNCAP_FLAGS)
-  .map(([k, v]) => `${k}=${v}`)
-  .join(', ');
-
+// The desktop and Android clients ignore local DFIntTaskSchedulerTargetFps since Roblox's
+// FFlag allowlist, so the target is the in-game Maximum Frame Rate, saved under each app's
+// data directory (GlobalBasicSettings_13.xml).
 const sober = uriClient({
   name: 'sober',
   appId: 'org.vinegarhq.Sober',
   logDir: path.join(os.homedir(), '.var/app/org.vinegarhq.Sober/data/sober/sober_logs'),
-  uncap: (dir) =>
-    checkFlagFiles([[path.join(dir, 'config/sober/config.json'), (c) => c.fflags]], `set ${flagList} under "fflags" in Sober's config.json`),
+  uncap: (dir) => checkSavedCap('sober', [path.join(dir, 'data/sober/appData')]),
 });
 const mocktail = uriClient({
   name: 'mocktail',
   appId: 'space.bigrat.mocktail',
-  uncap: (dir) =>
-    checkFlagFiles([[path.join(dir, 'config/mocktail/fflags.json'), (c) => c]], `set ${flagList} in Mocktail's fflags.json`),
+  uncap: (dir) => checkSavedCap('mocktail', [path.join(dir, 'data'), path.join(dir, '.local')]),
 });
 const cordial = uriClient({
   name: 'cordial',
   appId: 'io.github.luohoa97.Cordial',
-  async uncap(dir) {
-    const profiles = path.join(dir, 'data/cordial/profiles');
-    const names = await fs.readdir(profiles).catch(() => []);
-    return checkFlagFiles(
-      names.map((n) => [path.join(profiles, n, 'flags.json'), (c) => c]),
-      `set ${flagList} in each Cordial profile's flags.json (Settings → FastFlags)`,
-    );
-  },
+  uncap: (dir) => checkSavedCap('cordial', [path.join(dir, 'data/cordial/profiles')]),
 });
 
 // --- Weblox ---------------------------------------------------------------------------------
@@ -466,7 +466,7 @@ async function webloxBinary(opts) {
 // countdown and runs the full default suite. Run on its best settings: immediate present mode
 // at the run's resolution.
 // Weblox's own default settings blob (src/prepare.c, WEBLOX_SETTINGS_MIN). WC_SETTINGS replaces
-// the whole blob, so the harness passes this plus UNCAP_FLAGS.
+// the whole blob, so the harness passes this plus charon's desktop-graphics overrides.
 const WEBLOX_SETTINGS = {
   applicationSettings: { BaseUrl: 'https://www.roblox.com/', FIntWasmMemoryPages: '32768', FFlagWasmPreferWebGPU: 'True' },
   RobloxLocaleId: 'en-us',
@@ -476,8 +476,10 @@ const WEBLOX_SETTINGS = {
 const weblox = {
   name: 'weblox',
   launchData: false,
-  async uncap() {
-    return { uncapped: true, how: 'WC_SETTINGS' };
+  windowClass: { name: 'weblox', match: 2 },
+  async uncap({ opts }) {
+    const bin = await webloxBinary(opts);
+    return checkSavedCap('weblox', [bin ? path.dirname(bin) : webloxDir()]);
   },
   async check({ opts }) {
     const b = await webloxBinary(opts);
@@ -490,7 +492,7 @@ const weblox = {
   },
   async launch(ctx, onStyx) {
     const bin = await webloxBinary(ctx.opts);
-    const [cmd, argv] = ctx.wrap(bin, ['--place-id', String(ctx.place)]);
+    const [cmd, argv] = [bin, ['--place-id', String(ctx.place)]];
     const env = {
       WC_COOKIE_FILE: await cookiePath(ctx.root),
       WC_WINDOW_SIZE: `${ctx.size.w}x${ctx.size.h}`,
@@ -499,7 +501,7 @@ const weblox = {
       SDL_AUDIO_DRIVER: 'dummy',
       WC_SETTINGS: JSON.stringify({
         ...WEBLOX_SETTINGS,
-        applicationSettings: { ...WEBLOX_SETTINGS.applicationSettings, ...UNCAP_FLAGS },
+        applicationSettings: { ...WEBLOX_SETTINGS.applicationSettings, ...(await desktopGraphicsFlags(ctx.root)) },
       }),
     };
     const logPath = path.join(ctx.passDir, 'client.log');
