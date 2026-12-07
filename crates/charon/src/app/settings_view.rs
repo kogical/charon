@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::{COPIED_TTL, Manager, Section};
-use crate::settings::{Channel, MEMORY_CHOICES};
+use crate::settings::{Channel, MAX_FPS_CHOICES, MEMORY_CHOICES};
 use crate::theme;
 use crate::versions::{self, Build};
 use crate::widgets::{
@@ -99,7 +99,7 @@ impl Manager {
                     .text_color(theme::ink_soft())
                     .child(
                         "The web client is tuned for phones. Each override below makes it render \
-                         like the desktop app. Frame-rate caps are not changed.",
+                         like the desktop app. The frame-rate target is set at the bottom.",
                     ),
             );
 
@@ -127,6 +127,13 @@ impl Manager {
             .gap(px(24.))
             .child(header)
             .child(rows)
+            .child(inspector_row(
+                "Max frame rate",
+                "The engine's frame-rate target. Default leaves it to the client and the in-game \
+                 setting. The web client stops at 240.",
+                Some("--max-fps"),
+                self.max_fps_picker(cx),
+            ))
             .child(self.launch_command_section(cmd_summary, cx))
     }
 
@@ -446,6 +453,46 @@ impl Manager {
             .child(header)
             .child(rows)
             .child(self.launch_command_section("Exact command run on launch".into(), cx))
+    }
+
+    fn max_fps_picker(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_none()
+            .p(px(3.))
+            .gap(px(3.))
+            .rounded(px(8.))
+            .bg(theme::well())
+            .border_1()
+            .border_color(theme::line())
+            .children(MAX_FPS_CHOICES.iter().map(|&fps| {
+                let selected = self.settings.max_fps == fps;
+                div()
+                    .id(("max-fps", fps.unwrap_or(0)))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .font_family(theme::MONO)
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .when(selected, |d| {
+                        d.bg(theme::violet())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::on_primary())
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(theme::ink_soft())
+                            .hover(|s| s.text_color(theme::ink()).bg(theme::surface()))
+                            .active(|s| s.bg(theme::canvas()))
+                    })
+                    .child(fps.map_or_else(|| "Default".to_owned(), |n| n.to_string()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings.max_fps = fps;
+                        this.changed(cx);
+                    }))
+            }))
     }
 
     fn memory_picker(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {

@@ -15,6 +15,14 @@ const REPLICATION_FIELDS = [
   'property_changes_per_s',
   'attribute_changes_per_s',
   'network_ping_ms',
+  // Burst variants.
+  'excess_ms',
+  'hitch_ms',
+  'apply_ms',
+  'total_ms',
+  'baseline_ms',
+  'bursts',
+  'timed_out',
 ];
 
 const sceneKey = (r) => (r.variant && r.variant !== 'default' ? `${r.scene} ${r.variant}` : r.scene);
@@ -49,7 +57,10 @@ export function summarizeClient(passes) {
     s.draw_calls = round(median(rows.map((r) => r.stats?.draw_calls)), 0);
     if (rows.some((r) => r.metrics)) {
       s.metrics = {};
-      for (const f of REPLICATION_FIELDS) s.metrics[f] = round(median(rows.map((r) => r.metrics?.[f])), 1);
+      for (const f of REPLICATION_FIELDS) {
+        const v = round(median(rows.map((r) => r.metrics?.[f])), 2);
+        if (v !== null && v !== undefined) s.metrics[f] = v;
+      }
     }
     scenes[k] = s;
   }
@@ -101,7 +112,7 @@ export function markdown(summary) {
   const label = (c) => `${c}${summary.clients[c].capped ? ' †' : ''}`;
   const anyCapped = clients.some((c) => summary.clients[c].capped);
   if (anyCapped)
-    lines.push("† The engine's own frame cap was not lifted for this client, so its FPS can't go above it. Heavy scenes still compare.", '');
+    lines.push("† This client's engine frame-rate target isn't 240 like the others' (see the Clients table). Heavy scenes still compare.", '');
   lines.push(...header(['Scene', ...clients.map(label)]));
   const sceneKeys = [...new Set(clients.flatMap((c) => Object.keys(summary.clients[c].scenes)))].filter(
     (k) => !k.startsWith('replication'),
@@ -121,7 +132,7 @@ export function markdown(summary) {
   lines.push('## Frame time (p99 / max, ms)');
   lines.push('');
   lines.push(...header(['Scene', ...clients.map(label)]));
-  for (const k of [...sceneKeys, ...['replication light', 'replication heavy']]) {
+  for (const k of sceneKeys) {
     if (!clients.some((c) => summary.clients[c].scenes[k])) continue;
     lines.push(
       `| ${k} | ${clients
@@ -132,23 +143,39 @@ export function markdown(summary) {
         .join(' | ')} |`,
     );
   }
-  const repKeys = ['replication light', 'replication heavy'].filter((k) => clients.some((c) => summary.clients[c].scenes[k]));
-  if (repKeys.length) {
+  const has = (k) => clients.some((c) => summary.clients[c].scenes[k]);
+  const burstKeys = ['replication parts', 'replication events'].filter(has);
+  if (burstKeys.length || has('replication stream')) {
     lines.push('');
     lines.push('## Replication');
     lines.push('');
     lines.push(
-      'Client-side cost of sustained replication, not network latency. Ping is context only (it depends on the server region and the connection).',
+      "Client-side cost of replication, not network latency. A burst is a few thousand parts parented in one step (`parts`) or a volley of reliable events (`events`). **Stall** is frame time above the client's own quiet baseline, summed over the burst (lower is better); the worst frame is the longest single frame. Arrival time (first to last) also depends on bandwidth, so it is context. Medians over the measured bursts.",
     );
     lines.push('');
-    lines.push(...header(['Tier', 'Client', 'FPS (1 % low)', 'p99 ms', 'Payload KB/s', 'Stats received KB/s', 'Unreliable lost %', 'Ping ms (context)']));
-    for (const k of repKeys) {
+    if (burstKeys.length) {
+      lines.push(...header(['Burst', 'Client', 'Stall ms', 'Worst frame ms', 'Arrived in ms (context)', 'Baseline frame ms', 'Bursts (timed out)']));
+      for (const k of burstKeys) {
+        for (const c of clients) {
+          const m = summary.clients[c].scenes[k]?.metrics;
+          if (!m) continue;
+          lines.push(
+            `| ${k.split(' ')[1]} | ${label(c)} | **${cell(m.excess_ms)}** | ${cell(m.hitch_ms)} | ${cell(m.apply_ms)} | ${cell(m.baseline_ms)} | ${cell(m.bursts)} (${cell(m.timed_out)}) |`,
+          );
+        }
+      }
+      lines.push('');
+    }
+    if (has('replication stream')) {
+      lines.push("Steady stream (a busy game's traffic), context only. Ping depends on the server region and the connection.");
+      lines.push('');
+      lines.push(...header(['Client', 'FPS (1 % low)', 'p99 ms', 'Payload KB/s', 'Unreliable lost %', 'Ping ms']));
       for (const c of clients) {
-        const s = summary.clients[c].scenes[k];
+        const s = summary.clients[c].scenes['replication stream'];
         if (!s) continue;
         const m = s.metrics ?? {};
         lines.push(
-          `| ${k.split(' ')[1]} | ${label(c)} | ${cell(s.fps_avg)} (${cell(s.low1_fps)}) | ${cell(s.p99_ms)} | ${cell(m.payload_kbps)} | ${cell(m.data_recv_kbps)} | ${cell(m.unreliable_loss_pct)} | ${cell(m.network_ping_ms)} |`,
+          `| ${label(c)} | ${cell(s.fps_avg)} (${cell(s.low1_fps)}) | ${cell(s.p99_ms)} | ${cell(m.payload_kbps)} | ${cell(m.unreliable_loss_pct)} | ${cell(m.network_ping_ms)} |`,
         );
       }
     }

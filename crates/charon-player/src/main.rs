@@ -88,6 +88,11 @@ enum Command {
         /// Extra `FFlag` overrides (`KEY=VALUE`), repeatable.
         #[arg(long = "fflag")]
         fflag: Vec<String>,
+        /// The engine's frame-rate target (`DFIntTaskSchedulerTargetFps`), or `default` to leave
+        /// it to the client and the in-game Maximum Frame Rate setting. The web client stops at
+        /// 240 whatever the target.
+        #[arg(long, default_value = "default", value_parser = parse_max_fps)]
+        max_fps: MaxFps,
         /// Collect and print per-import hit counts at exit.
         #[arg(long)]
         stats: bool,
@@ -121,6 +126,21 @@ enum Command {
         #[arg(long)]
         mute: bool,
     },
+}
+
+/// `--max-fps`: `None` for `default`.
+#[derive(Debug, Clone, Copy)]
+struct MaxFps(Option<u32>);
+
+/// `default` (no override) or a frame rate of at least 1.
+fn parse_max_fps(s: &str) -> Result<MaxFps, String> {
+    if s.eq_ignore_ascii_case("default") {
+        return Ok(MaxFps(None));
+    }
+    match s.parse::<u32>() {
+        Ok(n) if n > 0 => Ok(MaxFps(Some(n))),
+        _ => Err(format!("expected `default` or a frame rate, got {s:?}")),
+    }
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
@@ -204,6 +224,7 @@ fn main() -> anyhow::Result<()> {
             memory_mb,
             no_desktop_graphics,
             fflag,
+            max_fps,
             stats,
             allow_abi_drift,
             show_debug,
@@ -221,6 +242,9 @@ fn main() -> anyhow::Result<()> {
             }
             let input = script::parse(&input)?;
             let mut fflags = HashMap::new();
+            if let MaxFps(Some(fps)) = max_fps {
+                fflags.insert("DFIntTaskSchedulerTargetFps".to_owned(), fps.to_string());
+            }
             for entry in fflag {
                 let (k, v) = entry
                     .split_once('=')

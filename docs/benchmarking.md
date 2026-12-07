@@ -28,6 +28,7 @@ The `bench-run`, `bench-coldstart`, `bench-profile` and `bench-tracy` recipes bu
 
 | Flag | Effect |
 |---|---|
+| `--max-fps default\|N` | The engine's frame-rate target (`DFIntTaskSchedulerTargetFps`). `default` leaves it to the client: 60, or the in-game Maximum Frame Rate setting. The web client stops at 240 whatever the target, so Styx comparisons use `--max-fps 240` |
 | `--present-mode vsync\|mailbox\|immediate` | Surface present mode. `vsync` (default, FIFO) snaps frame rates to refresh / n: on a 180 Hz monitor a frame that takes 11.2 ms shows as 60 FPS. `mailbox`/`immediate` are uncapped and fall back to wgpu's `AutoNoVsync` when the surface lacks them. The chosen and supported modes are logged and written to the timeline |
 | `--window-size WxH` | Fixed, non-resizable window in physical pixels |
 | `--import-timing` | Time every implemented import (implies `--stats`). Prints calls, total, average, p50, p99 and max at exit. Times are inclusive wall time: an import that blocks (futex waits, fiber handoffs, synchronous VFS reads) or calls back into wasm is charged for all of it. Percentiles come from a log-linear histogram (±19 %) |

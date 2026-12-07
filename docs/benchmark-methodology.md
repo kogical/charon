@@ -8,16 +8,16 @@ How Styx results from different Roblox clients are produced and compared, so any
 2. **Same display.** Every client runs inside a nested `gamescope` at the run's resolution (1920×1080 by default), so compositor scaling, window decorations and window-size clamping (KWin, for one, clamps requested sizes) are the same for all. Without gamescope (`--no-gamescope`) the run is marked non-standard.
 3. **Uncapped by default.** The main table is uncapped: charon with `--present-mode immediate`, Chromium with `--disable-frame-rate-limit --disable-gpu-vsync`, Weblox with `WEBLOX_PRESENT_MODE=immediate`, and gamescope with `--immediate-flips` at a 1000 Hz nested refresh. `--vsync` runs a separate vsync table; the two are never mixed.
 
-   The engine caps itself too: its task scheduler targets 60 FPS, and `FFlagTaskSchedulerLimitTargetFpsTo2402` clamps any higher target to 240. Uncapped runs lift both with `DFIntTaskSchedulerTargetFps=1000` and `FFlagTaskSchedulerLimitTargetFpsTo2402=False`:
+   The engine has its own frame-rate target too: 60 FPS by default, and the web client (charon, Chromium, Weblox) stops at 240 whatever the target; neither `FFlagTaskSchedulerLimitTargetFpsTo2402` nor the in-game Maximum Frame Rate setting lifts it. So every client runs with `DFIntTaskSchedulerTargetFps=240`, the same ceiling for all:
 
-   | Client | How the flags get in |
+   | Client | How the target gets in |
    |---|---|
-   | charon | `--fflag` |
+   | charon | `--max-fps 240` |
    | Chromium | The harness rewrites the web client's settings response (`clientsettingscdn…/WebClientApp`) over CDP (logged per pass in `uncap.log`) |
-   | Weblox | `WC_SETTINGS`: Weblox's own default settings plus the two flags |
-   | Sober, Mocktail, Cordial | Only from the client's own flag file (Sober's `config.json` `fflags`, Mocktail's `fflags.json`, each Cordial profile's `flags.json`). The harness reads these but never edits them |
+   | Weblox | `WC_SETTINGS`: Weblox's own default settings plus the flag |
+   | Sober, Mocktail, Cordial | Only from the client's own flag file (Sober's `config.json` `fflags`, Mocktail's `fflags.json`, each Cordial profile's `flags.json`). The harness reads these but never edits them. A higher target counts as long as `FFlagTaskSchedulerLimitTargetFpsTo2402` stays on, which clamps it to 240 |
 
-   A client whose engine cap stays on still runs. It is marked † in every table, with the reason in the Clients table. Scenes heavy enough to push every client below its cap, such as `physics`, still compare.
+   A client without the shared target still runs. It is marked † in every table, with the reason in the Clients table. A scene where every client sits at 240 can't tell them apart, so the scenes are sized to stay below it.
 4. **Each client on its best settings.** No client is handicapped to make another look good. Weblox, for example, runs its latest published bundle, unmodified (`just bench-weblox-fetch`), at the run's resolution, in its immediate present mode.
 5. **Muted.** Audio is produced but not played: charon `--mute`, Chromium `--mute-audio`, Weblox SDL's `dummy` audio driver (which still consumes audio in real time). Sober, Mocktail and Cordial play audio as configured; mute them in their own settings.
 6. **Same account.** Every client is signed in to the same 16+ age-verified account (Styx needs it). charon and Weblox read the cookie from `.secrets/roblosecurity`. Chromium gets it from that file over CDP, into a throwaway profile. Sober, Mocktail and Cordial use their own sign-in.
@@ -39,7 +39,7 @@ Steady-state frame rate and start-up are different measurements, so they are rep
 
 ## Replication scene
 
-`replication` measures the client-side cost of sustained server-to-client replication: frame rate, 1 % lows and frame-time spikes while the client deserializes packets, applies DataModel changes and dispatches signals and remote events. **It does not measure ping or network latency**, which depend on the server region and the connection, not the client. Ping (`GetNetworkPing()`) is recorded as context and never scored. The scene is reported in its own table and is left out of the overall score. Received KB/s and unreliable loss are shown next to it, so a client whose stream was throttled or lossy can be spotted.
+`replication` measures the client-side cost of replication. **It does not measure ping or network latency**, which depend on the server region and the connection, not the client. A steady stream costs every client too little to tell them apart (the server keeps each player's stream to about 50 KB/s), so the variants that count are bursts: a few thousand parts parented at once (`parts`) and a volley of reliable events (`events`). Each burst's **stall** is the frame time above the client's own quiet baseline, summed over the burst. It is measured against the client's own baseline, so a client that is slower in general isn't charged for it twice. How long a burst takes to arrive also depends on bandwidth, so it is shown as context. `stream` (a busy game's steady traffic) is context too: payload rate, unreliable loss and frame times, so a throttled or lossy client can be spotted. Ping is recorded and never scored. The scene is reported in its own table and left out of the overall score.
 
 ## Clients
 

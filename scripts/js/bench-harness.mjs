@@ -154,10 +154,17 @@ async function runPass({ adapter, client, label, warmup, runDir, shared, opts, w
   };
   const record = { client, pass: label, warmup, ok: false, reason: null, hello_s: null, seconds: null };
   let handle = null;
+  let cleanupTimers = () => {};
   try {
     handle = await adapter.launch(ctx, onStyx);
     const exited = handle.proc.wait().then(() => 'exited');
-    const timeout = (s) => sleep(s * 1000).then(() => 'timeout');
+    // Cleared once the pass ends, so a pending timer doesn't keep the process alive.
+    const timers = [];
+    const timeout = (s) =>
+      new Promise((resolve) => {
+        timers.push(setTimeout(() => resolve('timeout'), s * 1000));
+      });
+    cleanupTimers = () => timers.forEach(clearTimeout);
     const hello = await Promise.race([helloP, exited, timeout(Number(opts['hello-timeout'] ?? 300))]);
     if (hello === 'exited' || hello === 'timeout') {
       record.reason = hello === 'exited' ? 'client exited before the place started' : 'no STYX hello (not signed in, join failed, or logs not found)';
@@ -172,6 +179,7 @@ async function runPass({ adapter, client, label, warmup, runDir, shared, opts, w
   } catch (e) {
     record.reason = e.message;
   } finally {
+    cleanupTimers();
     if (handle) await handle.stop().catch(() => {});
     await styxFile.close().catch(() => {});
   }
