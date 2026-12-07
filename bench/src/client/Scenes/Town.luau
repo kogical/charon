@@ -14,8 +14,8 @@ const STREET = 24
 const CELL = BLOCK + STREET
 const EXTENT = BLOCKS / 2 * CELL
 const FLOOR_HEIGHT = 10
-const NPC_COUNT = 96
-const CAR_COUNT = 48
+const NPC_COUNT = 160
+const CAR_COUNT = 80
 const CAR_SPEED = { 20, 45 }
 const WINDOW_MATERIALS = { Enum.Material.Glass, Enum.Material.SmoothPlastic }
 -- Materials batch separately, so a varied palette costs draw calls the way a real map does.

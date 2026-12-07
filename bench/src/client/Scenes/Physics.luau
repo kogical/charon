@@ -1,5 +1,5 @@
 --!strict
--- "physics": 1k / 2k unanchored parts (blocks, balls and cylinders) in a walled pit, thrown
+-- "physics": 1.5k / 2k unanchored parts (blocks, balls and cylinders) in a walled pit, thrown
 -- around by a schedule of impulses.
 --
 -- The schedule is computed from the seed before the scene starts: every kick's time, target
@@ -13,7 +13,7 @@ const Workspace = game:GetService("Workspace")
 const Build = require("../Build")
 const Types = require("./Types")
 
-const TIERS: { [string]: number } = { ["1k"] = 1_000, ["2k"] = 2_000 }
+const TIERS: { [string]: number } = { ["1.5k"] = 1_500, ["2k"] = 2_000 }
 const KICK_HZ = 10
 -- Share of the parts kicked by each kick event.
 const KICK_SHARE = 0.04
@@ -75,7 +75,7 @@ const function keys(half: number): { { pos: Vector3, look: Vector3 } }
 end
 
 const function buildAsync(variant: string, run: Types.Run): Types.Built
-	const count = TIERS[variant] or TIERS["1k"]
+	const count = TIERS[variant] or TIERS["1.5k"]
 	const rng = Random.new(run.seed + 4)
 	const pace = Build.pacer(500)
 	const root = Instance.new("Folder")
@@ -180,7 +180,7 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 end
 
 const scene: Types.RenderScene = {
-	variants = { "1k", "2k" },
+	variants = { "1.5k", "2k" },
 	buildAsync = buildAsync,
 }
 
