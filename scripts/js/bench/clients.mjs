@@ -133,15 +133,15 @@ const charon = {
   async uncap() {
     return { uncapped: true, how: '--max-fps (from its second launch on a fresh cache)' };
   },
-  bin: (root) => path.join(root, 'target/profiling/charon-player'),
+  bin: (root) => path.join(root, 'target/release/charon-player'),
   async check({ root }) {
     if (!(await which('cargo'))) return { ok: false, reason: 'cargo not found' };
     return { ok: true };
   },
   async prepare({ root, out }) {
-    out.event('build', { client: 'charon' }, 'building charon-player (profiling profile)…');
+    out.event('build', { client: 'charon' }, 'building charon-player (release profile)…');
     const { spawnSync } = await import('node:child_process');
-    const r = spawnSync('cargo', ['build', '--profile', 'profiling', '-p', 'charon-player'], {
+    const r = spawnSync('cargo', ['build', '--release', '-p', 'charon-player'], {
       cwd: root,
       stdio: ['ignore', 'ignore', out.json ? 'ignore' : 'inherit'],
     });
@@ -289,6 +289,9 @@ const chromium = {
       '--mute-audio',
       '--enable-unsafe-webgpu',
       '--enable-features=Vulkan',
+      // Chromium rejects --enable-features=Vulkan under ozone/wayland (no window appears);
+      // x11 (XWayland) allows Vulkan + WebGPU and also honors --class and --window-position.
+      '--ozone-platform=x11',
       ...(ctx.vsync ? [] : ['--disable-frame-rate-limit', '--disable-gpu-vsync']),
       ...[].concat(ctx.opts['chromium-flag'] ?? []),
       '--app=about:blank',
@@ -393,11 +396,11 @@ function deepLink(place, launchData) {
 
 // A Flatpak client launched with a roblox:// link, whose STYX lines are scraped from every log
 // file under `logDir` (or anywhere under the app's ~/.var/app directory) written after launch.
-function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/, uncap }) {
+function uriClient({ name, appId, logDir, logDepth = 4, logPattern = /\.(log|txt)$/, launchData = true, args, onOwnLine, uncap }) {
   const appDir = path.join(os.homedir(), '.var/app', appId);
   return {
     name,
-    launchData: true,
+    launchData,
     windowClass: { name: appId },
     uncap: () => uncap(appDir),
     async check() {
@@ -408,18 +411,28 @@ function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/, uncap }) 
     },
     async launch(ctx, onStyx) {
       const since = Date.now() - 200;
-      const [cmd, argv] = ['flatpak', ['run', appId, deepLink(ctx.place, ctx.launchData)]];
-      const proc = startProcess(cmd, argv, { logPath: path.join(ctx.passDir, 'client.log') });
+      const runArgs = args ? args(ctx) : [deepLink(ctx.place, ctx.launchData)];
+      const [cmd, argv] = ['flatpak', ['run', appId, ...runArgs]];
+      const logPath = path.join(ctx.passDir, 'client.log');
+      const proc = startProcess(cmd, argv, { logPath });
       const logs = new Set();
       const stopTail = tailFiles(
-        () => recentFiles(logDir ?? appDir, since, logPattern),
+        () => recentFiles(logDir ?? appDir, since, logPattern, logDepth),
         (line) => {
           const ev = parseStyx(line);
           if (ev) onStyx(ev);
         },
         { onFile: (p) => logs.add(p) },
       );
-      const stopOwn = tailOwnLog(path.join(ctx.passDir, 'client.log'), onStyx);
+      const lineHandler = onOwnLine ? onOwnLine(ctx, appId) : null;
+      const stopOwn = tailFile(
+        async () => logPath,
+        (line) => {
+          const ev = parseStyx(line);
+          if (ev) onStyx(ev);
+          if (lineHandler) lineHandler(line);
+        },
+      );
       return {
         proc,
         async stop() {
@@ -454,10 +467,27 @@ const mocktail = uriClient({
   appId: 'space.bigrat.mocktail',
   uncap: (dir) => checkSavedCap('mocktail', [path.join(dir, 'data'), path.join(dir, '.local')]),
 });
+// Cordial runs the Android client (which has no in-game Maximum Frame Rate row) and controls
+// frame pacing and target FPS via its own CLI `--set` overrides. `--place-id` implies `--play`
+// and attempts to join directly; if its cold-start deeplink races with `DID_LOG_IN`, clicking
+// STYX on the home screen joins and the harness scrapes `STYX` lines from `profiles/.../logs/`.
 const cordial = uriClient({
   name: 'cordial',
   appId: 'io.github.luohoa97.Cordial',
-  uncap: (dir) => checkSavedCap('cordial', [path.join(dir, 'data/cordial/profiles')]),
+  launchData: false,
+  logDir: path.join(os.homedir(), '.var/app/io.github.luohoa97.Cordial/data/cordial/profiles'),
+  logDepth: 6,
+  args: (ctx) => [
+    '--place-id',
+    String(ctx.place),
+    '--set',
+    `present_mode=${ctx.vsync ? 'fifo' : 'immediate'}`,
+    '--set',
+    `frame_rate_limit=cap${FPS_TARGET}`,
+    '--set',
+    'title_bar=hidden',
+  ],
+  uncap: async () => ({ uncapped: true, how: `--set present_mode=immediate, frame_rate_limit=cap${FPS_TARGET}` }),
 });
 
 // --- Weblox ---------------------------------------------------------------------------------
@@ -467,7 +497,12 @@ export function webloxDir() {
 }
 
 async function webloxBinary(opts) {
-  const candidates = [opts['weblox-bin'], process.env.WEBLOX_BIN, path.join(webloxDir(), 'weblox-linux-x64/weblox')];
+  const candidates = [
+    opts['weblox-bin'],
+    process.env.WEBLOX_BIN,
+    path.join(cacheDir(), 'weblox-src/build/weblox'),
+    path.join(webloxDir(), 'weblox-linux-x64/weblox'),
+  ];
   for (const c of candidates) if (c && (await exists(c))) return c;
   return null;
 }
@@ -475,13 +510,33 @@ async function webloxBinary(opts) {
 // Weblox can't pass launchData (it never calls set_launch_params), so Styx falls back to its
 // countdown and runs the full default suite. Run on its best settings: immediate present mode
 // at the run's resolution.
-// Weblox's own default settings blob (src/prepare.c, WEBLOX_SETTINGS_MIN). WC_SETTINGS replaces
-// the whole blob, so the harness passes this plus charon's desktop-graphics overrides.
+// Weblox's docs/JOIN.md notes the engine requires the full live WebClientApp settings blob
+// (~1.45 MB) to select RbxTransport; a minimal blob fails with Error 256 (no available transport).
+// WC_SETTINGS accepts a file path (up to 4 MiB), so we write the merged blob into passDir.
+const WEBLOX_SETTINGS_URL = 'https://clientsettingscdn.roblox.com/v2/settings/application/WebClientApp';
 const WEBLOX_SETTINGS = {
   applicationSettings: { BaseUrl: 'https://www.roblox.com/', FIntWasmMemoryPages: '32768', FFlagWasmPreferWebGPU: 'True' },
   RobloxLocaleId: 'en-us',
   GameLocaleId: 'en-us',
 };
+
+async function writeWebloxSettings(root, passDir) {
+  const res = await fetch(WEBLOX_SETTINGS_URL);
+  if (!res.ok) throw new Error(`fetching WebClientApp settings failed (${res.status})`);
+  const live = await res.json();
+  const merged = {
+    ...WEBLOX_SETTINGS,
+    ...live,
+    applicationSettings: {
+      ...(live.applicationSettings ?? {}),
+      ...WEBLOX_SETTINGS.applicationSettings,
+      ...(await desktopGraphicsFlags(root)),
+    },
+  };
+  const outPath = path.join(passDir, 'wc-settings.json');
+  await fs.writeFile(outPath, JSON.stringify(merged));
+  return outPath;
+}
 
 const weblox = {
   name: 'weblox',
@@ -502,6 +557,13 @@ const weblox = {
   },
   async launch(ctx, onStyx) {
     const bin = await webloxBinary(ctx.opts);
+    // Weblox's opfs.c creates data/opfs/ but not category subdirs (10, 11, 38), so fopen()
+    // fails silently when saving UserGameSettings unless they already exist.
+    const binDir = path.dirname(bin);
+    for (const cat of ['10', '11', '38']) {
+      await fs.mkdir(path.join(binDir, 'data/opfs', cat), { recursive: true });
+    }
+    const settingsPath = await writeWebloxSettings(ctx.root, ctx.passDir);
     const [cmd, argv] = [bin, ['--place-id', String(ctx.place)]];
     const env = {
       WC_COOKIE_FILE: await cookiePath(ctx.root),
@@ -509,13 +571,10 @@ const weblox = {
       WEBLOX_PRESENT_MODE: ctx.vsync ? 'fifo' : 'immediate',
       // Muted like the other clients: SDL's dummy driver still consumes audio in real time.
       SDL_AUDIO_DRIVER: 'dummy',
-      WC_SETTINGS: JSON.stringify({
-        ...WEBLOX_SETTINGS,
-        applicationSettings: { ...WEBLOX_SETTINGS.applicationSettings, ...(await desktopGraphicsFlags(ctx.root)) },
-      }),
+      WC_SETTINGS: settingsPath,
     };
     const logPath = path.join(ctx.passDir, 'client.log');
-    const proc = startProcess(cmd, argv, { logPath, env, cwd: path.dirname(bin) });
+    const proc = startProcess(cmd, argv, { logPath, env, cwd: binDir });
     const stopTail = tailOwnLog(logPath, onStyx);
     return {
       proc,
