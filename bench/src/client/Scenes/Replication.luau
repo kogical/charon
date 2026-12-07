@@ -225,9 +225,9 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 	local expected = math.huge
 	local firstAt: number? = nil
 	local doneAt: number? = nil
-	-- Highest burst the server acknowledged sending, and burst events for other bursts (late
-	-- ones from a timed-out burst).
-	local ackedId = 0
+	-- Bursts the server acknowledged sending, and burst events for other bursts (late ones from
+	-- a timed-out burst).
+	const ackedIds: { [number]: true } = {}
 	local strayEvents = 0
 	-- When each burst was requested, and the latest a burst event arrived after its request.
 	const requestedAt: { [number]: number } = {}
@@ -257,7 +257,7 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 			if event == "sent" then
 				const id = (data :: { id: unknown }).id
 				if typeof(id) == "number" then
-					ackedId = math.max(ackedId, id)
+					ackedIds[id] = true
 				end
 			elseif event == "started" then
 				started = data :: { [string]: unknown }
@@ -338,14 +338,22 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 	local active = true
 	local measuring = false
 	const results: { BurstResult } = {}
+	-- The burst loop, cancelled when the scene ends so nothing from it reaches the next scene.
+	local loop: thread? = nil
 
-	const function runBurst(): BurstResult
+	-- Nil when the scene ended during the baseline.
+	const function runBurst(): BurstResult?
 		-- Quiet baseline first, so the stall is measured against this client's own frame time.
 		table.clear(frames)
 		recording = true
 		task.wait(Shared.BASELINE_S)
 		recording = false
 		const baseline = median(frames) or 0
+		-- The scene can end during the baseline. A request sent after that would reach the next
+		-- scene's session on the server, which then counts one burst more than its client did.
+		if not active then
+			return nil
+		end
 
 		currentId += 1
 		received = 0
@@ -356,7 +364,8 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 		recording = true
 		const requestAt = os.clock()
 		requestedAt[currentId] = requestAt
-		control:FireServer("burst")
+		-- The server labels the burst with this number, so the two sides can't drift apart.
+		control:FireServer("burst", variant, currentId)
 		while active and doneAt == nil and os.clock() - requestAt < Shared.BURST_TIMEOUT_S do
 			task.wait()
 		end
@@ -381,16 +390,16 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 			baselineMs = baseline,
 			timedOut = done == nil,
 			arrivedPct = if size < math.huge and size > 0 then received / size * 100 else nil,
-			acked = ackedId >= currentId,
+			acked = ackedIds[currentId] == true,
 		}
 	end
 
 	if started and world then
-		task.spawn(function()
+		loop = task.spawn(function()
 			while active do
 				const counted = measuring
 				const r = runBurst()
-				if not active then
+				if not active or not r then
 					break
 				end
 				if counted and measuring then
@@ -482,6 +491,9 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 		},
 		destroy = function()
 			active = false
+			if loop and coroutine.status(loop) ~= "dead" then
+				task.cancel(loop)
+			end
 			control:FireServer("stop")
 			const stopDeadline = os.clock() + STOP_TIMEOUT_S
 			while started and stopped == nil and os.clock() < stopDeadline do

@@ -73,9 +73,8 @@ const BURSTS: { [string]: Burst } = {
 	-- Provisional sizes: calibrated on a live server before the suite version is final.
 	parts = { parts = 3000, attributeEvery = 4, tagEvery = 8, events = 0, records = 0 },
 	-- Sized to arrive within about a second: reliable events queue behind the per-player
-	-- bandwidth, and 1,500 × 8 records didn't fully arrive in 10 s on a live server. On some
-	-- servers Sober got 500 × 4 more than 10 s late while a parts burst took 0.25 s.
-	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 200, records = 4 },
+	-- bandwidth, and 1,500 × 8 records didn't fully arrive in 10 s on a live server.
+	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 500, records = 4 },
 }
 
 const Replication = {

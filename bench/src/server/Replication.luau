@@ -46,6 +46,7 @@ const MATERIALS = { Enum.Material.SmoothPlastic, Enum.Material.Metal, Enum.Mater
 -- A burst variant's session: the template it clones, and the burst currently in the world.
 type BurstSession = {
 	player: Player,
+	variant: string,
 	burst: Shared.Burst,
 	rng: Random,
 	world: Folder,
@@ -421,6 +422,7 @@ const function startBursts(player: Player, variant: string, seed: number, durati
 	world.Parent = Workspace
 	const b: BurstSession = {
 		player = player,
+		variant = variant,
 		burst = burst,
 		rng = rng,
 		world = world,
@@ -448,13 +450,13 @@ end
 
 -- Send one burst. Every event carries its burst number, index and the burst's event count, so
 -- the client knows when all of it has arrived.
-const function sendBurst(player: Player)
+const function sendBurst(player: Player, variant: string, id: number)
 	const b = burstSessions[player]
-	if not b then
+	-- A request for another variant's session is a stale one from the previous scene.
+	if not b or b.variant ~= variant then
 		return
 	end
 	b.sent += 1
-	const id = b.sent
 	if b.template then
 		if b.current then
 			b.current:Destroy()
@@ -580,8 +582,14 @@ const function onControl(
 )
 	if command == "stop" then
 		stop(player)
-	elseif command == "burst" then
-		sendBurst(player)
+	elseif
+		command == "burst"
+		and typeof(variant) == "string"
+		and typeof(seed) == "number"
+		and seed == seed
+	then
+		-- The client numbers its bursts (the `seed` slot carries the number).
+		sendBurst(player, variant, seed)
 	elseif command == "clear" then
 		clearBurst(player)
 	elseif
