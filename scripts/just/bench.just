@@ -26,3 +26,23 @@ bench-profile place='88977160148247' seconds='60' *args='':
 [group('bench')]
 bench-tracy place='88977160148247' seconds='60' *args='':
     scripts/bash/bench.sh tracy {{place}} {{seconds}} {{args}}
+
+# Run Styx in several clients under gamescope, median of 3 passes (`--help` for options)
+[group('bench')]
+bench-compare *args='':
+    node scripts/js/bench-harness.mjs run {{args}}
+
+# Rebuild the summary of an earlier `bench-compare` run (and offer to save it to bench/results/)
+[group('bench')]
+bench-report run_dir *args='':
+    node scripts/js/bench-harness.mjs report {{run_dir}} {{args}}
+
+# Print the machine metadata recorded with cross-client runs
+[group('bench')]
+bench-env *args='':
+    node scripts/js/bench-harness.mjs env {{args}}
+
+# Download the latest published Weblox bundle for `bench-compare`
+[group('bench')]
+bench-weblox-fetch:
+    scripts/bash/weblox-fetch.sh
