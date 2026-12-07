@@ -12,6 +12,37 @@ Charon's losses on CPU-bound workloads split into **three distinct buckets**:
 
 ---
 
+## Target Direction: Bold "Third-Eye" Rewrite (Validated via Styx)
+
+Rather than incrementally micro-tuning Cranelift/Wasmtime, the intended direction is to **be bold and opt for the big architectural ("third-eye") rewrites upfront**, validating every milestone against the Styx benchmark suite, and then sweeping up whatever host/GPU/pacing bottlenecks remain.
+
+### Why going straight to LLVM AOT (`wasm2c` → Clang `-O3 -march=native` + PGO/BOLT → `.so`) changes the plan
+
+Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every Cranelift/Wasmtime-specific workaround** and unlocks cleaner versions of several Tier 2/3 items automatically:
+
+- **User-space fibers (`corosensei`, ~10 ns switch) become 100% sound.** The only reason raw `corosensei` crashed under Wasmtime was Wasmtime's internal `CallThreadState` TLS linked list. With native LLVM-compiled code, there is no Wasmtime runtime — fibers run on one OS thread per engine pthread via `corosensei` with **zero** `call_async` rewrite.
+- **Native Linux `futex` replaces Wasmtime's global `ParkingSpot` lock.** `memory.atomic.wait32`/`notify` lower straight to `futex(FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE)` on shared linear memory.
+- **Zero-trampoline Wasm↔Host calls.** Every import becomes a direct `extern "C"` call into Rust (no `Caller`, no `TypedFunc`, no `ValRaw`).
+- **Standard ELF PGO, `llvm-bolt`, and 2 MiB huge pages.** Standard toolchain passes apply directly to the compiled `.so` instead of working around `.cwasm`.
+
+### Superseded vs. Still Applicable Under the Bold Plan
+
+| Dropped / Superseded (Wasmtime-only) | Replaced By | Still Required (Host / GPU / Pacing) |
+|---|---|---|
+| **1.3** Cranelift inlining / Spectre / `table_lazy_init` | LLVM `-O3 -march=native` + PGO + BOLT (**3.3**) | **0.1, 0.2** Benchmark hygiene & non-blocking logs |
+| **2.3** Wasmtime `ParkingSpot` fork | Native Linux `futex` in LLVM runtime | **1.1, 1.2** `&'static Runtime`, rAF fixed grid + 0 ms uncapped |
+| **2.4** `.cwasm` `Module::deserialize` huge pages | Standard ELF huge pages + `MADV_HUGEPAGE` on linear memory | **1.4–1.9** `U32Hasher`, `gpu/imports.rs` cleanup, `asmconst`, `embind`, `Queue`/mailbox, VFS/OPFS |
+| **2.5, 3.2** Fiber OS-thread tuning / Wasmtime `call_async` | Direct `corosensei` user-space fibers (~10 ns switch) | **2.1, 2.2** Persistent GPU upload ring, `wgpu-poll` fix |
+| **3.5** Wasm binary patching for trivial imports | Direct `extern "C"` calls (and LTO/inlining) | **3.1 / 3.4** Async GPU wire thread and/or Google Dawn (`skip_validation`) |
+
+### Key Risks to Spike Upfront
+
+1. **`exnref` + `threads` + `simd128` support**: `WebClient.wasm` uses the newer `exnref` Wasm EH proposal. Spike this first on a minimal slice to confirm whether `wasm2c` / `w2c2` / LLVM AOT supports it directly or needs `exnref` lowering (`setjmp`/`longjmp` or C++ EH).
+2. **Backend trait + Cranelift fallback**: Keep Wasmtime behind a thin backend trait so Charon can still boot instantly on Cranelift while the LLVM `.so` compiles in the background on a new client version — and so Styx has a 1:1 A/B oracle to catch miscompilations or regressions.
+3. **Don't neglect the GPU/host side**: LLVM solves pure CPU (`luau`, `physics`, simulation), but draw-call-heavy scenes (`town`, `geometry`, `effects`) still require **1.5 + 2.1 + 3.1** (or **3.4** Google Dawn) so `wgpu-core` doesn't become the new wall.
+
+---
+
 ## Tier 0: Benchmark Hygiene (Do Before Measuring Anything)
 
 ### 0.1 Stop `--import-timing` from skewing FPS benchmarks (and fix `CallTimer`)
@@ -259,10 +290,16 @@ Save the benchmarking agent from dead ends:
 
 ## Recommended Iteration Order for the Benchmarking Agent
 
-1. **Clean baseline**: **0.1** (benchmark without `--import-timing` + fix `CallTimer`) + **0.2** (non-blocking logs with `.lossy(false)` and flush before `_exit`). Capture one `just bench-profile` + one `--import-timing` run to rank real hotspots.
-2. **Immediate 10-minute wins**: **1.2** (rAF fixed grid + uncapped 0 ms) → **1.1** (`&'static Runtime`) → **1.3** (`Inlining::Yes` + `cranelift_flag_set` threshold sweep + table Spectre off + A/B `table_lazy_init(false)`) → **1.4** (`U32Hasher` fix).
-3. **TLB win**: **2.4** (`Module::deserialize` + `MADV_HUGEPAGE`/`MADV_COLLAPSE` on `.cwasm` + `MADV_HUGEPAGE` on `SharedMemory`).
-4. **Draw-call CPU wins**: **1.5** (`gpu/imports.rs` split passes, stack offsets, cached `TypedFunc`, no-op debug groups) → **2.1** (`write_buffer_with`, then persistent host upload ring) → **2.2** (`wgpu-poll`).
-5. **Host hot-path polish**: **1.6** (`asmconst` pre-classify), **1.7** (`embind`/`call_indirect` cache), **1.8** (Queue notify + mailbox coalescing), **1.9** (VFS/OPFS).
-6. **Multithreaded & scheduler wins** (guided by a fresh `samply` profile): **2.3** (Wasmtime `ParkingSpot` sharding / Linux `futex`) → **2.5** (per-thread fiber pools + adaptive spin).
-7. **Big architectural swings**: **3.1** (async GPU wire thread) for draw-call scenes, **3.2** (Wasmtime `call_async` fibers) if fiber switching is still hot, and **3.3** (BOLT-style function reordering → `wasm2c`/Clang/LLVM AOT + PGO spike) to close the gap with V8/native on pure CPU (`luau` / `physics`).
+### Primary Path: Bold "Third-Eye" Rewrite (Validate Every Milestone on Styx)
+
+1. **Clean baseline**: **0.1** (benchmark without `--import-timing` + fix `CallTimer`) + **0.2** (non-blocking logs with `.lossy(false)` and flush before `_exit`) + **1.2** (rAF fixed grid + uncapped 0 ms) + **1.1** (`&'static Runtime`). Record clean Styx baseline numbers across all scenes (`luau`, `physics`, `town`, `geometry`, `effects`).
+2. **LLVM AOT backend spike & rollout (3.3)**:
+   - Spike `wasm2c` / `w2c2` / LLVM AOT on `exnref` + `threads` + `simd128` behind a thin backend trait (keeping Wasmtime/Cranelift as instant-boot fallback and A/B oracle).
+   - Wire native Linux `futex` for `memory.atomic.wait32`/`notify`, direct `extern "C"` host imports, and **`corosensei` same-thread user-space fibers** (~10 ns switches).
+   - Validate against Styx (`luau`, `physics`), then layer on **PGO + `llvm-bolt` + 2 MiB huge pages** (both `.so` and linear memory).
+3. **GPU CPU overhaul**: Implement **1.5** (`gpu/imports.rs` split passes, stack offsets, cached `TypedFunc`, no-op debug groups) + **2.1** (persistent host upload ring) + **2.2** (`wgpu-poll`) + **3.1** (async GPU wire thread) — or evaluate going directly to **3.4** (Google Dawn `webgpu_dawn` + `skip_validation`). Validate on `town`, `geometry`, `effects`.
+4. **Remaining host polish**: **1.4** (`U32Hasher` fix), **1.6** (`asmconst` pre-classify), **1.7** (`embind` cache), **1.8** (`Queue` notify + mailbox coalescing), **1.9** (VFS/OPFS direct reads), plus optional **1.10** (Tokio worker cap, `mimalloc`, input coalescing).
+
+### Fallback Path (Only If the LLVM Spike Is Blocked)
+
+If `exnref` or compile-time constraints temporarily block the LLVM backend, run the Wasmtime-specific items in order: **1.3** (`Inlining::Yes` + `cranelift_flag_set` threshold sweep + table Spectre off + `table_lazy_init(false)`) → **2.4** (`.cwasm` + linear memory huge pages) → **2.3** (`ParkingSpot` sharding / Linux `futex`) → **2.5** / **3.2** (fiber tuning → Wasmtime `call_async`), alongside steps 1, 3, and 4 above.
