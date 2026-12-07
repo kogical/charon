@@ -12,6 +12,7 @@
 //   --passes N             measured passes per client (default 3)
 //   --no-warmup            skip the discarded warm-up launch per client
 //   --vsync                vsync instead of uncapped
+//   --refresh HZ           gamescope's refresh for --vsync runs (default 60)
 //   --size WxH             resolution (default 1920x1080)
 //   --scenes a,b,…         scenes to run (clients without launchData run all of them)
 //   --cold                 start each pass from empty caches where that is safe (charon,
@@ -41,6 +42,7 @@ const STYX_PLACE = '88977160148247';
 const BOOLEAN = new Set(['no-warmup', 'vsync', 'cold', 'no-gamescope', 'window', 'save', 'no-save', 'json', 'help']);
 const REPEATABLE = new Set(['chromium-flag']);
 const PASS_GAP_MS = 5000;
+const UNCAPPED_REFRESH = 1000;
 
 function parseArgs(argv) {
   const opts = { _: [] };
@@ -78,13 +80,17 @@ const parseSize = (s) => {
 // window clamping are identical for every client. By default gamescope uses its headless
 // backend: clients still render and present on the GPU, but no window appears. Uncapped runs
 // allow immediate flips so gamescope itself doesn't pace the client.
-function makeWrap(useGamescope, size, vsync, showWindow) {
+function makeWrap(useGamescope, size, vsync, showWindow, refresh) {
   if (!useGamescope) return (cmd, args) => [cmd, args];
+  // gamescope paces nested clients at its own refresh (about 60 Hz by default, focused or
+  // not), so uncapped runs raise it far above any client's frame rate.
+  const hz = String(vsync ? refresh : UNCAPPED_REFRESH);
   return (cmd, args) => [
     'gamescope',
     [
       ...(showWindow ? [] : ['--backend', 'headless']),
       '-W', String(size.w), '-H', String(size.h), '-w', String(size.w), '-h', String(size.h),
+      '-r', hz, '-o', hz,
       ...(vsync ? [] : ['--immediate-flips']),
       '--', cmd, ...args,
     ],
@@ -103,11 +109,27 @@ async function runPass({ adapter, client, label, warmup, runDir, shared, opts, w
   let resolveDone;
   const helloP = new Promise((r) => (resolveHello = r));
   const doneP = new Promise((r) => (resolveDone = r));
+  const parts = new Map();
   const onStyx = (ev) => {
     // The same line can be scraped from two sources (process output and the client's log).
     const key = JSON.stringify(ev);
     if (seen.has(key)) return;
     seen.add(key);
+    // Long events arrive as `part` events (log lines are cut at ~970 characters): join them.
+    if (ev.event === 'part') {
+      const p = parts.get(ev.id) ?? new Map();
+      p.set(ev.i, ev.chunk);
+      parts.set(ev.id, p);
+      if (p.size === ev.n) {
+        parts.delete(ev.id);
+        try {
+          onStyx(JSON.parse([...p.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c).join('')));
+        } catch {
+          out.event('warning', { client, pass: label, message: `part ${ev.id} did not decode` }, `part ${ev.id} did not decode`, 'warn');
+        }
+      }
+      return;
+    }
     events.push(ev);
     styxFile.write(`${key}\n`).catch(() => {});
     if (ev.event === 'hello') resolveHello(ev);
@@ -238,7 +260,8 @@ async function cmdRun(opts, out) {
   const useGamescope = !opts['no-gamescope'];
   if (useGamescope && !(await which('gamescope')))
     throw new Error('gamescope not found: install it (sudo pacman -S gamescope) or pass --no-gamescope (non-standard)');
-  const wrap = makeWrap(useGamescope, size, !!opts.vsync, !!opts.window);
+  const refresh = Number(opts.refresh ?? 60);
+  const wrap = makeWrap(useGamescope, size, !!opts.vsync, !!opts.window, refresh);
   const names = opts.clients ? opts.clients.split(',').filter(Boolean) : Object.keys(CLIENTS);
   const explicit = !!opts.clients;
   for (const name of names) {
@@ -282,7 +305,7 @@ async function cmdRun(opts, out) {
         passes,
         warmup: !opts['no-warmup'],
         scenes_override: scenes,
-        mode: { size, vsync: !!opts.vsync, gamescope: useGamescope, headless: useGamescope && !opts.window, cold: !!opts.cold },
+        mode: { size, vsync: !!opts.vsync, refresh: opts.vsync ? refresh : UNCAPPED_REFRESH, gamescope: useGamescope, headless: useGamescope && !opts.window, cold: !!opts.cold },
         env,
         clients: active.map(({ name, version, notes }) => ({ name, version, notes })),
       },

@@ -112,7 +112,12 @@ const charon = {
       (line) => {
         try {
           const ev = JSON.parse(line);
-          if (ev.event === 'styx' && ev.data) onStyx(ev.data);
+          if (ev.event !== 'styx' || !ev.data) return;
+          // charon keeps a line it couldn't decode (a truncated one) as a string.
+          if (typeof ev.data === 'string') {
+            const parsed = parseStyx(`STYX ${ev.data}`);
+            if (parsed) onStyx(parsed);
+          } else onStyx(ev.data);
         } catch {}
       },
     );
