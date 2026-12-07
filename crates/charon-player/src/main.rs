@@ -88,9 +88,9 @@ enum Command {
         /// Extra `FFlag` overrides (`KEY=VALUE`), repeatable.
         #[arg(long = "fflag")]
         fflag: Vec<String>,
-        /// The engine's frame-rate target (`DFIntTaskSchedulerTargetFps`), or `default` to leave
-        /// it to the client and the in-game Maximum Frame Rate setting. The web client stops at
-        /// 240 whatever the target.
+        /// The in-game Maximum Frame Rate, written to the engine's saved settings before launch,
+        /// or `default` to leave the saved setting alone. The engine stops at 240 whatever the
+        /// setting, and a fresh cache only takes it from its second launch.
         #[arg(long, default_value = "default", value_parser = parse_max_fps)]
         max_fps: MaxFps,
         /// Collect and print per-import hit counts at exit.
@@ -242,9 +242,6 @@ fn main() -> anyhow::Result<()> {
             }
             let input = script::parse(&input)?;
             let mut fflags = HashMap::new();
-            if let MaxFps(Some(fps)) = max_fps {
-                fflags.insert("DFIntTaskSchedulerTargetFps".to_owned(), fps.to_string());
-            }
             for entry in fflag {
                 let (k, v) = entry
                     .split_once('=')
@@ -261,6 +258,7 @@ fn main() -> anyhow::Result<()> {
                 memory_mb: Some(memory_mb),
                 desktop_graphics: !no_desktop_graphics,
                 fflags,
+                max_fps: max_fps.0,
                 collect_stats: stats,
                 allow_abi_drift,
                 show_debug,

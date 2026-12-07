@@ -40,6 +40,9 @@ pub struct LaunchOptions {
     pub desktop_graphics: bool,
     /// Additional FFlag overrides (`KEY` → `VALUE`) applied on top of fetched flags.
     pub fflags: HashMap<String, String>,
+    /// The in-game Maximum Frame Rate setting (`FramerateCap` in the engine's saved settings),
+    /// written before launch. `None` leaves the saved setting alone.
+    pub max_fps: Option<u32>,
     /// Record per-import hit counts (off by default to avoid atomic contention on hot imports).
     pub collect_stats: bool,
     /// Run a build even if its ABI has breaking changes against `compat/baseline.json`.
@@ -66,6 +69,7 @@ impl Default for LaunchOptions {
             memory_mb: Some(4096),
             desktop_graphics: true,
             fflags: HashMap::new(),
+            max_fps: None,
             collect_stats: false,
             allow_abi_drift: false,
             show_debug: false,
@@ -236,6 +240,9 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
     }
     for (k, v) in &opts.fflags {
         flags["applicationSettings"][k] = v.as_str().into();
+    }
+    if let Some(fps) = opts.max_fps {
+        crate::opfs::set_framerate_cap(&opts.cache_dir, fps);
     }
     if !opts.fflags.is_empty() {
         tracing::info!("[Flags] applied {} custom overrides", opts.fflags.len());

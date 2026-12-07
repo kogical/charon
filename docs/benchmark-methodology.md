@@ -5,20 +5,23 @@ How Styx results from different Roblox clients are produced and compared, so any
 ## Rules
 
 1. **Same place, same parameters.** Every client joins the published Styx place (`88977160148247`) with the default seed and timings (`standard: true`). A run with other parameters is marked non-standard and isn't mixed into standard tables.
-2. **Same display.** Every client runs inside a nested `gamescope` at the run's resolution (1920×1080 by default), so compositor scaling, window decorations and window-size clamping (KWin, for one, clamps requested sizes) are the same for all. Without gamescope (`--no-gamescope`) the run is marked non-standard.
-3. **Uncapped by default.** The main table is uncapped: charon with `--present-mode immediate`, Chromium with `--disable-frame-rate-limit --disable-gpu-vsync`, Weblox with `WEBLOX_PRESENT_MODE=immediate`, and gamescope with `--immediate-flips` at a 1000 Hz nested refresh. `--vsync` runs a separate vsync table; the two are never mixed.
+2. **Same window size.** Every client runs on the desktop (KDE Plasma) with its window forced to the run's resolution (1920×1080 by default) by a temporary KWin window rule: borderless, at the top left, above other windows, matched by the client's window class (charon `com.kogical.charon.player`; Chromium gets its own class, `charon-bench-chromium`, so the user's browser windows are never touched; the Flatpak clients by app ID; Weblox by `weblox`). The harness writes the rule to `~/.config/kwinrulesrc` for each pass and restores the file exactly afterwards (or removes it if it didn't exist), also on Ctrl+C. Outside KDE Plasma window sizes aren't enforced and the run is marked non-standard. Nested compositors were tried and dropped: in gamescope, Sober aborts on its Xwayland and keeps an 800×600 window as a Wayland client, and it glitched.
+3. **Uncapped by default.** The main table is uncapped: charon with `--present-mode immediate`, Chromium with `--disable-frame-rate-limit --disable-gpu-vsync`, Weblox with `WEBLOX_PRESENT_MODE=immediate`. `--vsync` runs a separate vsync table; the two are never mixed.
 
-   The engine has its own frame-rate target too: 60 FPS by default, and the web client (charon, Chromium, Weblox) stops at 240 whatever the target; neither `FFlagTaskSchedulerLimitTargetFpsTo2402` nor the in-game Maximum Frame Rate setting lifts it. So every client runs with `DFIntTaskSchedulerTargetFps=240`, the same ceiling for all:
+   The engine has its own frame-rate cap too: the in-game Maximum Frame Rate, 60 FPS by default and at most 240. Since Roblox's FFlag allowlist (September 2025), clients ignore `DFIntTaskSchedulerTargetFps` from local overrides, and nothing lifts the 240 limit, so every client runs with Maximum Frame Rate at 240, the same ceiling for all. charon sets it itself (`--max-fps 240` writes it to its saved settings). Every other client keeps it in its own storage: set it once in-game with `just bench-setup <client>`, which opens the client in the place without starting anything. Set Graphics Quality to the top level at the same time. The harness reads the saved value before a run:
 
-   | Client | How the target gets in |
+   | Client | Where the saved setting is read |
    |---|---|
-   | charon | `--max-fps 240` |
-   | Chromium | The harness rewrites the web client's settings response (`clientsettingscdn…/WebClientApp`) over CDP (logged per pass in `uncap.log`) |
-   | Weblox | `WC_SETTINGS`: Weblox's own default settings plus the flag |
-   | Sober, Mocktail, Cordial | Only from the client's own flag file (Sober's `config.json` `fflags`, Mocktail's `fflags.json`, each Cordial profile's `flags.json`). The harness reads these but never edits them. A higher target counts as long as `FFlagTaskSchedulerLimitTargetFpsTo2402` stays on, which clamps it to 240 |
+   | charon | Set by `--max-fps` (a fresh cache takes it from its second launch, so the warm-up launch covers it) |
+   | Chromium | The bench profile in `~/.cache/charon/bench/chromium-profile` |
+   | Weblox | Its directory |
+   | Sober, Mocktail, Cordial | `GlobalBasicSettings_13.xml` in the app's Flatpak data |
 
-   A client without the shared target still runs. It is marked † in every table, with the reason in the Clients table. A scene where every client sits at 240 can't tell them apart, so the scenes are sized to stay below it.
+   A client without the shared setting still runs. It is marked † in every table, with the reason in the Clients table. A scene where every client sits at 240 can't tell them apart, so the scenes are sized to stay below it.
+
 4. **Each client on its best settings.** No client is handicapped to make another look good. Weblox, for example, runs its latest published bundle, unmodified (`just bench-weblox-fetch`), at the run's resolution, in its immediate present mode.
+
+   **Desktop rendering.** The web client defaults to a mobile rendering profile: capped quality levels, dynamic resolution, the mobile frame-rate profile. charon turns these off with its desktop-graphics overrides (`crates/charon-webclient/src/graphics.rs`). The other web-client builds get the same overrides, read from that file: Chromium through its settings response, rewritten over CDP (logged per pass in `flags.log`), and Weblox through `WC_SETTINGS`. Sober, Mocktail and Cordial run the Android build, where those flags don't exist; Graphics Quality at the top level is their equivalent.
 5. **Muted.** Audio is produced but not played: charon `--mute`, Chromium `--mute-audio`, Weblox SDL's `dummy` audio driver (which still consumes audio in real time). Sober, Mocktail and Cordial play audio as configured; mute them in their own settings.
 6. **Same account.** Every client is signed in to the same 16+ age-verified account (Styx needs it). charon and Weblox read the cookie from `.secrets/roblosecurity`. Chromium gets it from that file over CDP, into a throwaway profile. Sober, Mocktail and Cordial use their own sign-in.
 
@@ -62,7 +65,7 @@ Raw data stays local, in `${XDG_STATE_HOME:-~/.local/state}/charon/bench/<timest
 - `<client>/<warmup|pass-N>/`: `styx.jsonl` (every event), `pass.json` (status, warm-start time), `client.log` (process output), plus `timeline.jsonl` (charon), `console.log` (Chromium) or `engine-N.log` (copies of the client's own logs, listed in `client-logs.txt`).
 - `summary.json` and `summary.md`: medians per client and scene, and the report.
 
-Machine metadata recorded with each run: CPU model and threads, memory, GPUs with driver and driver version (from `vulkaninfo --summary`, else `lspci`), kernel, distribution, desktop session, gamescope version, Node version and charon commit. The place adds client version, graphics quality, resolution, `suite_version` and `standard` to every event. Hostnames and user names are not recorded.
+Machine metadata recorded with each run: CPU model and threads, memory, GPUs with driver and driver version (from `vulkaninfo --summary`, else `lspci`), kernel, distribution, desktop session, KWin version, Node version and charon commit. The place adds client version, graphics quality, resolution, `suite_version` and `standard` to every event. Hostnames and user names are not recorded.
 
 At the end of a run, the harness asks whether to save the curated summary to `bench/results/<date>-<cpu>_<gpu>-<WxH>-<uncapped|vsync>/` (`summary.json` and a `README.md` report). `--save` and `--no-save` answer in advance. With `--json` or no terminal, it doesn't save unless `--save` is given. `just bench-report <run dir>` rebuilds the summary from the raw data and offers the same save.
 

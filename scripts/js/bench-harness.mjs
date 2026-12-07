@@ -4,6 +4,8 @@
 //   bench-harness.mjs run [options]       run Styx in each client, median of N passes
 //   bench-harness.mjs report RUN_DIR      rebuild the summary of an earlier run
 //   bench-harness.mjs env                 print the machine metadata recorded with runs
+//   bench-harness.mjs setup CLIENT        open a client in the Styx place (manual mode) to set
+//                                         its in-game settings once
 //
 // run options:
 //   --clients a,b,…        charon, chromium, sober, mocktail, cordial, weblox (default: all
@@ -12,14 +14,10 @@
 //   --passes N             measured passes per client (default 3)
 //   --no-warmup            skip the discarded warm-up launch per client
 //   --vsync                vsync instead of uncapped
-//   --refresh HZ           gamescope's refresh for --vsync runs (default 60)
 //   --size WxH             resolution (default 1920x1080)
 //   --scenes a,b,…         scenes to run (clients without launchData run all of them)
 //   --cold                 start each pass from empty caches where that is safe (charon,
 //                          Chromium); other clients are run warm and noted
-//   --window               show the nested gamescope window (default: gamescope's headless
-//                          backend, so nothing appears on the desktop; rendering is the same)
-//   --no-gamescope         run without gamescope (results are marked non-standard)
 //   --hello-timeout S      seconds to wait for the place to start (default 300)
 //   --run-timeout S        seconds to wait for a pass to finish (default 2400)
 //   --chromium-bin PATH, --chromium-flag FLAG (repeatable), --weblox-bin PATH
@@ -34,15 +32,15 @@ import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { CLIENTS } from './bench/clients.mjs';
 import { collect, machineSlug } from './bench/env.mjs';
+import { forceWindowSize } from './bench/kwin.mjs';
 import { digestPass, markdown, summarizeClient } from './bench/summary.mjs';
 import { makeOutput, sleep, stateDir, timestamp, which } from './bench/util.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const STYX_PLACE = '88977160148247';
-const BOOLEAN = new Set(['no-warmup', 'vsync', 'cold', 'no-gamescope', 'window', 'save', 'no-save', 'json', 'help']);
+const BOOLEAN = new Set(['no-warmup', 'vsync', 'cold', 'save', 'no-save', 'json', 'help']);
 const REPEATABLE = new Set(['chromium-flag']);
 const PASS_GAP_MS = 5000;
-const UNCAPPED_REFRESH = 1000;
 
 function parseArgs(argv) {
   const opts = { _: [] };
@@ -76,29 +74,18 @@ const parseSize = (s) => {
   return { w: Number(m[1]), h: Number(m[2]) };
 };
 
-// Wrap a command in a nested gamescope at the run's resolution, so compositor scaling and
-// window clamping are identical for every client. By default gamescope uses its headless
-// backend: clients still render and present on the GPU, but no window appears. Uncapped runs
-// allow immediate flips so gamescope itself doesn't pace the client.
-function makeWrap(useGamescope, size, vsync, showWindow, refresh) {
-  if (!useGamescope) return (cmd, args) => [cmd, args];
-  // gamescope paces nested clients at its own refresh (about 60 Hz by default, focused or
-  // not), so uncapped runs raise it far above any client's frame rate.
-  const hz = String(vsync ? refresh : UNCAPPED_REFRESH);
-  return (cmd, args) => [
-    'gamescope',
-    [
-      ...(showWindow ? [] : ['--backend', 'headless']),
-      '-W', String(size.w), '-H', String(size.h), '-w', String(size.w), '-h', String(size.h),
-      '-r', hz, '-o', hz,
-      ...(vsync ? [] : ['--immediate-flips']),
-      '--', cmd, ...args,
-    ],
-  ];
+// The KWin rule of the pass in progress, restored on Ctrl+C or a kill too, so it never outlives
+// the run.
+let restoreWindowRule = null;
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, async () => {
+    if (restoreWindowRule) await restoreWindowRule().catch(() => {});
+    process.exit(130);
+  });
 }
 
 // One launch of one client: collect STYX events until `done`, a timeout or an early exit.
-async function runPass({ adapter, client, label, warmup, runDir, shared, opts, wrap, size, out, place, scenes, runId }) {
+async function runPass({ adapter, client, label, warmup, runDir, shared, opts, size, out, place, scenes, runId }) {
   const passDir = path.join(runDir, client, label);
   await fs.mkdir(passDir, { recursive: true });
   const launch = { mode: 'auto', run: runId, client, ...(scenes ? { scenes } : {}) };
@@ -149,13 +136,14 @@ async function runPass({ adapter, client, label, warmup, runDir, shared, opts, w
     passDir,
     shared,
     cold: !!opts.cold && !warmup,
-    wrap,
     opts,
   };
   const record = { client, pass: label, warmup, ok: false, reason: null, hello_s: null, seconds: null };
   let handle = null;
   let cleanupTimers = () => {};
   try {
+    // Every client's window at the run's size, borderless at the top left (KDE Plasma).
+    restoreWindowRule = await forceWindowSize(adapter.windowClass.name, size, adapter.windowClass.match);
     handle = await adapter.launch(ctx, onStyx);
     const exited = handle.proc.wait().then(() => 'exited');
     // Cleared once the pass ends, so a pending timer doesn't keep the process alive.
@@ -181,6 +169,10 @@ async function runPass({ adapter, client, label, warmup, runDir, shared, opts, w
   } finally {
     cleanupTimers();
     if (handle) await handle.stop().catch(() => {});
+    if (restoreWindowRule) {
+      await restoreWindowRule().catch(() => {});
+      restoreWindowRule = null;
+    }
     await styxFile.close().catch(() => {});
   }
   record.seconds = (Date.now() - started) / 1000;
@@ -219,7 +211,7 @@ async function buildSummary(runDir) {
     passes: run.passes,
     warmup: run.warmup,
     suite_version: versions[0] ?? null,
-    standard: run.mode.gamescope && !run.scenes_override && Object.values(clients).every((c) => c.standard !== false),
+    standard: run.mode.window_rule && !run.scenes_override && Object.values(clients).every((c) => c.standard !== false),
     env: run.env,
     clients,
   };
@@ -259,17 +251,52 @@ async function maybeSave(summary, opts, out) {
   return dest;
 }
 
+// Open one client in the place in manual mode (nothing starts on its own), in a normal window,
+// so its in-game settings can be set: Maximum Frame Rate 240 and graphics at the top level.
+// They persist in the client's own storage (charon sets the frame rate itself).
+async function cmdSetup(opts, out) {
+  const name = opts._[1];
+  const adapter = CLIENTS[name];
+  if (!adapter) throw new Error(`setup needs a client: ${Object.keys(CLIENTS).join(', ')}`);
+  const check = await adapter.check({ root: ROOT, opts });
+  if (!check.ok) throw new Error(`${name}: ${check.reason}`);
+  if (adapter.prepare) await adapter.prepare({ root: ROOT, out, opts });
+  const dir = path.join(stateDir(), `${timestamp()}-setup`, name);
+  await fs.mkdir(dir, { recursive: true });
+  out.event(
+    'setup_start',
+    { client: name },
+    `opening ${name}: in the in-game settings, set Maximum Frame Rate to 240 and Graphics Quality to the top level, then close the client`,
+  );
+  const handle = await adapter.launch(
+    {
+      root: ROOT,
+      place: String(opts.place ?? STYX_PLACE),
+      launchData: JSON.stringify({ mode: 'manual', client: name }),
+      size: parseSize(opts.size ?? '1920x1080'),
+      vsync: true,
+      passDir: dir,
+      shared: dir,
+      cold: false,
+      opts,
+    },
+    () => {},
+  );
+  await handle.proc.wait();
+  await handle.stop().catch(() => {});
+  const uncap = await adapter.uncap({ root: ROOT, opts });
+  out.event('setup_done', { client: name, ...uncap }, uncap.uncapped ? `${name}: Maximum Frame Rate is 240` : uncap.note, uncap.uncapped ? 'ok' : 'warn');
+}
+
 async function cmdRun(opts, out) {
   const size = parseSize(opts.size ?? '1920x1080');
   const place = String(opts.place ?? STYX_PLACE);
   const passes = Number(opts.passes ?? 3);
   if (!Number.isInteger(passes) || passes < 1) throw new Error('--passes must be a positive integer');
   const scenes = opts.scenes ? opts.scenes.split(',').filter(Boolean) : null;
-  const useGamescope = !opts['no-gamescope'];
-  if (useGamescope && !(await which('gamescope')))
-    throw new Error('gamescope not found: install it (sudo pacman -S gamescope) or pass --no-gamescope (non-standard)');
-  const refresh = Number(opts.refresh ?? 60);
-  const wrap = makeWrap(useGamescope, size, !!opts.vsync, !!opts.window, refresh);
+  // Window sizes are enforced with a KWin rule; elsewhere the run is marked non-standard.
+  const windowRule = /KDE/i.test(process.env.XDG_CURRENT_DESKTOP ?? '') && !!(await which('qdbus6'));
+  if (!windowRule) out.event('warn', {}, 'not a KDE Plasma session: client window sizes are not enforced (non-standard)', 'warn');
   const names = opts.clients ? opts.clients.split(',').filter(Boolean) : Object.keys(CLIENTS);
   const explicit = !!opts.clients;
   for (const name of names) {
@@ -294,9 +321,9 @@ async function cmdRun(opts, out) {
     const notes = [];
     if (!adapter.launchData) notes.push('no launchData: runs the full default suite after the menu countdown');
     // A capped engine only matters when the display could show more than 60 FPS.
-    const uncap = await adapter.uncap();
-    const capped = !uncap.uncapped && (!opts.vsync || refresh > 60);
-    if (capped) notes.push(uncap.note);
+    const uncap = await adapter.uncap({ root: ROOT, opts });
+    const capped = !uncap.uncapped;
+    if (capped || (uncap.uncapped && uncap.note)) notes.push(uncap.note);
     if (opts.cold && !['charon', 'chromium'].includes(name)) notes.push('--cold not applied (caches not safely clearable)');
     const shared = path.join(runDir, name, '_shared');
     await fs.mkdir(shared, { recursive: true });
@@ -316,7 +343,7 @@ async function cmdRun(opts, out) {
         passes,
         warmup: !opts['no-warmup'],
         scenes_override: scenes,
-        mode: { size, vsync: !!opts.vsync, refresh: opts.vsync ? refresh : UNCAPPED_REFRESH, gamescope: useGamescope, headless: useGamescope && !opts.window, cold: !!opts.cold },
+        mode: { size, vsync: !!opts.vsync, window_rule: windowRule, cold: !!opts.cold },
         env,
         clients: active.map(({ name, version, capped, notes }) => ({ name, version, capped, notes })),
       },
@@ -344,7 +371,6 @@ async function cmdRun(opts, out) {
         runDir,
         shared: c.shared,
         opts,
-        wrap,
         size,
         out,
         place,
@@ -389,6 +415,7 @@ async function main() {
   try {
     if (cmd === 'run') await cmdRun(opts, out);
     else if (cmd === 'report') await cmdReport(opts, out);
+    else if (cmd === 'setup') await cmdSetup(opts, out);
     else if (cmd === 'env') {
       const env = await collect({ root: ROOT });
       if (out.json) out.event('env', { env, slug: machineSlug(env) });

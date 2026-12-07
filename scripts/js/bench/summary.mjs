@@ -100,7 +100,7 @@ export function markdown(summary) {
   lines.push(`# Styx cross-client results — ${summary.date}`);
   lines.push('');
   lines.push(
-    `${mode.size.w}×${mode.size.h}, ${mode.vsync ? 'vsync' : 'uncapped'}, ${mode.gamescope ? 'in gamescope' : '**not in gamescope (non-standard)**'}, median of ${summary.passes} passes (after ${summary.warmup ? 'one discarded warm-up launch' : 'no warm-up launch'}). Suite version ${summary.suite_version ?? '?'}${summary.standard ? '' : ', **non-standard parameters**'}. See [the methodology](../../../docs/benchmark-methodology.md).`,
+    `${mode.size.w}×${mode.size.h}, ${mode.vsync ? 'vsync' : 'uncapped'}, ${mode.window_rule ? 'each client window forced to that size by a KWin rule' : '**window size not enforced (non-standard)**'}, median of ${summary.passes} passes (after ${summary.warmup ? 'one discarded warm-up launch' : 'no warm-up launch'}). Suite version ${summary.suite_version ?? '?'}${summary.standard ? '' : ', **non-standard parameters**'}. See [the methodology](../../../docs/benchmark-methodology.md).`,
   );
   lines.push('');
   const header = (cols) => [`| ${cols.join(' | ')} |`, `|${cols.map(() => '---').join('|')}|`];
@@ -217,7 +217,7 @@ export function markdown(summary) {
   lines.push(`- CPU: ${env.cpu?.model ?? '?'} (${env.cpu?.threads ?? '?'} threads), ${env.memory_gib ?? '?'} GiB`);
   for (const g of env.gpus ?? []) lines.push(`- GPU: ${g.name ?? '?'} — ${g.driver ?? '?'} ${g.driver_info ?? ''}`.trimEnd());
   lines.push(`- Kernel ${env.kernel}, ${env.distro ?? '?'}, ${env.session?.desktop ?? '?'} (${env.session?.type ?? '?'})`);
-  lines.push(`- gamescope: ${env.gamescope ?? 'not used'}; charon commit ${env.charon_commit ?? '?'}`);
+  lines.push(`- ${env.kwin ?? 'KWin version unknown'}; charon commit ${env.charon_commit ?? '?'}`);
   lines.push('');
   return lines.join('\n');
 }
