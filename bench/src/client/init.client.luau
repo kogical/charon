@@ -192,13 +192,15 @@ const function runVariantAsync(
 	return result
 end
 
--- The result row's last column: draw calls, or for `replication` the data received.
+-- The result row's last column: draw calls, or for `replication` the remote payload rate.
 const function rowDetail(result: { [string]: unknown }): string
 	const metrics = result.metrics
 	if typeof(metrics) == "table" then
 		-- Type boundary: Built.measure.finish() output stored in the result.
-		const kbps = (metrics :: { [string]: unknown }).data_recv_kbps
-		return if typeof(kbps) == "number" then `{kbps} KB/s received` else "? KB/s received"
+		const kbps = (metrics :: { [string]: unknown }).payload_kbps
+		return if typeof(kbps) == "number"
+			then `{kbps} KB/s remote payload`
+			else "? KB/s remote payload"
 	end
 	const stats = result.stats
 	if typeof(stats) == "table" then

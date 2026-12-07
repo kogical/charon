@@ -315,7 +315,11 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 			const changes = (d.propertyChanges + d.instancesAdded + d.instancesRemoved) / dt
 			statue.show(
 				`{variant} tier · {if measuring then "measuring" else "warm-up"}`,
-				if net then `{round1(net.recv)} KB/s received` else "Stats unavailable",
+				-- The scene's own count leads: some clients (the web client, Studio) report 0 for
+				-- Stats.DataReceiveKbps.
+				`{round1(
+					(d.reliableBytes + d.unreliableBytes) / dt / 1000
+				)} KB/s remote payload · Stats {if net then round1(net.recv) else "?"} KB/s`,
 				`remote {round1(d.reliableEvents / dt)}/s · unreliable {round1(
 					d.unreliableEvents / dt
 				)}/s · {round1(loss)}% lost`,
@@ -374,6 +378,9 @@ const function buildAsync(variant: string, run: Types.Run): Types.Built
 						return s.ping
 					end),
 					reliable_events_per_s = rate(d.reliableEvents),
+					-- Remote payload decoded per second in KB (1000 bytes): the scene's own count of
+					-- reliable plus unreliable bytes, independent of the engine's Stats.
+					payload_kbps = round1((d.reliableBytes + d.unreliableBytes) / seconds / 1000),
 					reliable_bytes_per_s = rate(d.reliableBytes),
 					unreliable_per_s = rate(d.unreliableEvents),
 					unreliable_bytes_per_s = rate(d.unreliableBytes),

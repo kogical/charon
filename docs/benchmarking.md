@@ -94,7 +94,7 @@ This scene doesn't benchmark ping or raw network latency. Those depend on the se
 
 It is the only scene with server-built content (`bench/src/server/Replication.luau`, with the shared contract in `bench/src/shared/Replication.luau`). The server makes three remotes at start-up, in `ReplicatedStorage.StyxReplication`: `Control` (RemoteEvent), `Stream` (RemoteEvent) and `Fast` (UnreliableRemoteEvent). It sends nothing until the client fires `Control("start", variant, seed, durationS)`. It then builds `Workspace.StyxReplicationWorld`, replies `started`, and runs the workload until `Control("stop")`, when it destroys everything and replies `stopped` with what it sent. The client waits for that reply before the next scene, so no other scene sees any of this traffic. The server also stops on its own 30 s after the requested duration, and when the player leaves.
 
-The replicated world sits 5,000 studs behind the lobby camera, so it is never drawn. The camera orbits the Luau statue as in `luau`, and the board beside it shows live rates twice a second: data received, remote and unreliable events per second, unreliable loss, instance and attribute changes, and ping (labelled as context). GPU load stays near zero, so frame time reflects the replication work. The client listens the way a game would: `Changed` on every replicated part, `AttributeChanged` on the attribute holders, `CollectionService` added/removed signals for the tags, and handlers that decode every remote payload (walk the tables, read every buffer word).
+The replicated world sits 5,000 studs behind the lobby camera, so it is never drawn. The camera orbits the Luau statue as in `luau`, and the board beside it shows live rates twice a second: the remote payload received (the scene's own count, with `Stats.DataReceiveKbps` beside it), remote and unreliable events per second, unreliable loss, instance and attribute changes, and ping (labelled as context). GPU load stays near zero, so frame time reflects the replication work. The client listens the way a game would: `Changed` on every replicated part, `AttributeChanged` on the attribute holders, `CollectionService` added/removed signals for the tags, and handlers that decode every remote payload (walk the tables, read every buffer word).
 
 Every write comes from one `Random` seeded with the run seed, in a fixed order per tick. Ticks run at 20 Hz on the server's Heartbeat, catching up at most 3 ticks after a slow frame. That is about the rate Roblox replicates property changes at, so faster writes would only be coalesced. Per tick:
 
@@ -117,6 +117,7 @@ The result's `metrics` object covers the measured window only:
 | Field | Meaning |
 |---|---|
 | `data_recv_kbps`, `data_send_kbps`, `physics_recv_kbps`, `physics_send_kbps` | Means of `Stats.DataReceiveKbps` etc., sampled twice a second (the engine reports kilobytes per second) |
+| `payload_kbps` | Remote payload decoded per second in KB (1,000 bytes): `reliable_bytes_per_s` + `unreliable_bytes_per_s`. The scene's own count, so it works where `Stats` reads 0 |
 | `network_ping_ms` | Mean `GetNetworkPing()`, as context only. Not scored |
 | `reliable_events_per_s`, `reliable_bytes_per_s` | `Stream` events handled, and their approximate decoded payload size (exact for strings and buffers; estimated per field for tables) |
 | `unreliable_per_s`, `unreliable_bytes_per_s` | `Fast` packets received |
@@ -126,7 +127,7 @@ The result's `metrics` object covers the measured window only:
 
 `info` has the tier, the pool sizes from the server, and `server`: what the server sent over the whole scene (`ticks`, `reliable_sent`, `unreliable_sent`, `property_writes`, `attribute_writes`, `tag_changes`, `spawned`). It has `error` when the server didn't start or didn't confirm the stop.
 
-In a Studio playtest (server and client in one process), `Stats.DataReceiveKbps` and `PhysicsReceiveKbps` read 0 on both sides, and the client's `DataSendKbps` tracks the incoming traffic instead. Read the `Stats` fields from live servers only. The scene's own counts (events, bytes, loss) are correct in Studio: on 2026-12-07 they matched the server's send counts, with 30 and 60 unreliable packets/s, 0 % loss, and about 20 KB/s (`light`) and 59 KB/s (`heavy`) of remote payload, before property replication.
+In a Studio playtest (server and client in one process), `Stats.DataReceiveKbps` and `PhysicsReceiveKbps` read 0 on both sides, and the client's `DataSendKbps` tracks the incoming traffic instead. charon on a live server also reads 0 for `DataReceiveKbps`, so `payload_kbps` is the rate to compare; the `Stats` fields are context. The scene's own counts (events, bytes, loss) are correct in Studio: on 2026-12-07 they matched the server's send counts, with 30 and 60 unreliable packets/s, 0 % loss, and about 20 KB/s (`light`) and 59 KB/s (`heavy`) of remote payload, before property replication.
 
 ### Metrics
 
