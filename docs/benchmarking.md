@@ -111,7 +111,7 @@ On `start`, the server builds the burst from the run seed. `Control("burst", var
 | Variant | One burst |
 |---|---|
 | `parts` | A clone of a prebuilt model of 3,000 anchored parts (seeded sizes, colours, materials and rotations), parented into `Workspace.StyxReplicationWorld` in one step. Every 4th part carries three attributes (number, string, Vector3) and every 8th a tag. `Control("clear")` destroys it again |
-| `events` | 1,000 reliable `Stream` events fired in one server frame, each with its burst number, index, the burst's event count, and 4 table records. Reliable events queue behind the per-player bandwidth; 500 × 4 records arrived in about 0.13 s on a live server |
+| `events` | 1,000 reliable `Stream` events fired in one server frame, each with its burst number, index, the burst's event count, and 8 table records (so it loads both per-event dispatch and decoding). Reliable events queue behind the per-player bandwidth; 500 × 4 records arrived in about 0.13 s on a live server. Sized so a fast client's stall stands clear of the metric's noise floor (positive frame-time jitter summed over the arrival window, about 1–3 ms): at 500 × 4 charon's stall was 0.9 ms. Guardrails: no timeouts on any client and at least 10 bursts per measured window |
 
 Both sizes are provisional until calibrated on a live server.
 
