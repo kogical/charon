@@ -21,10 +21,14 @@ import { cacheDir, exists, parseStyx, recentFiles, sleep, startProcess, tailFile
 
 const COOKIE_REL = '.secrets/roblosecurity';
 
+// The cookie file: this checkout's, else the main checkout's (`.secrets/` is gitignored, so a
+// linked git worktree doesn't have one). Only the path is passed around, never the value.
 async function cookiePath(root) {
-  const p = path.join(root, COOKIE_REL);
-  if (!(await exists(p))) throw new Error(`${COOKIE_REL} is missing (run \`just secret-set\`)`);
-  return p;
+  const candidates = [path.join(root, COOKIE_REL)];
+  const common = await tryRun('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (common) candidates.push(path.join(path.dirname(common), COOKIE_REL));
+  for (const p of candidates) if (await exists(p)) return p;
+  throw new Error(`${COOKIE_REL} is missing (run \`just secret-set\`)`);
 }
 
 async function flatpakInstalled(appId) {
