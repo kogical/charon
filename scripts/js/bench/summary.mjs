@@ -5,6 +5,7 @@ import { geomean, median, round } from './util.mjs';
 const UNSCORED = new Set(['replication', 'luau']);
 const FRAME_FIELDS = ['fps_avg', 'low1_fps', 'p50_ms', 'p99_ms', 'max_ms'];
 const REPLICATION_FIELDS = [
+  'payload_kbps',
   'data_recv_kbps',
   'physics_recv_kbps',
   'reliable_events_per_s',
@@ -96,7 +97,12 @@ export function markdown(summary) {
   lines.push('');
   lines.push('Average FPS (1 % low). The score is the geometric mean over `town`, `geometry`, `effects` and `physics`.');
   lines.push('');
-  lines.push(...header(['Scene', ...clients]));
+  // † marks a client whose engine frame cap stayed on (see the Clients table).
+  const label = (c) => `${c}${summary.clients[c].capped ? ' †' : ''}`;
+  const anyCapped = clients.some((c) => summary.clients[c].capped);
+  if (anyCapped)
+    lines.push("† The engine's own frame cap was not lifted for this client, so its FPS can't go above it. Heavy scenes still compare.", '');
+  lines.push(...header(['Scene', ...clients.map(label)]));
   const sceneKeys = [...new Set(clients.flatMap((c) => Object.keys(summary.clients[c].scenes)))].filter(
     (k) => !k.startsWith('replication'),
   );
@@ -114,7 +120,7 @@ export function markdown(summary) {
   lines.push('');
   lines.push('## Frame time (p99 / max, ms)');
   lines.push('');
-  lines.push(...header(['Scene', ...clients]));
+  lines.push(...header(['Scene', ...clients.map(label)]));
   for (const k of [...sceneKeys, ...['replication light', 'replication heavy']]) {
     if (!clients.some((c) => summary.clients[c].scenes[k])) continue;
     lines.push(
@@ -135,14 +141,14 @@ export function markdown(summary) {
       'Client-side cost of sustained replication, not network latency. Ping is context only (it depends on the server region and the connection).',
     );
     lines.push('');
-    lines.push(...header(['Tier', 'Client', 'FPS (1 % low)', 'p99 ms', 'Received KB/s', 'Unreliable lost %', 'Ping ms (context)']));
+    lines.push(...header(['Tier', 'Client', 'FPS (1 % low)', 'p99 ms', 'Payload KB/s', 'Stats received KB/s', 'Unreliable lost %', 'Ping ms (context)']));
     for (const k of repKeys) {
       for (const c of clients) {
         const s = summary.clients[c].scenes[k];
         if (!s) continue;
         const m = s.metrics ?? {};
         lines.push(
-          `| ${k.split(' ')[1]} | ${c} | ${cell(s.fps_avg)} (${cell(s.low1_fps)}) | ${cell(s.p99_ms)} | ${cell(m.data_recv_kbps)} | ${cell(m.unreliable_loss_pct)} | ${cell(m.network_ping_ms)} |`,
+          `| ${k.split(' ')[1]} | ${label(c)} | ${cell(s.fps_avg)} (${cell(s.low1_fps)}) | ${cell(s.p99_ms)} | ${cell(m.payload_kbps)} | ${cell(m.data_recv_kbps)} | ${cell(m.unreliable_loss_pct)} | ${cell(m.network_ping_ms)} |`,
         );
       }
     }
@@ -174,7 +180,7 @@ export function markdown(summary) {
   for (const c of clients) {
     const s = summary.clients[c];
     lines.push(
-      `| ${c} | ${cell(s.host_version)} | ${cell(s.client_version)} | ${s.passes_ok}/${s.passes_total} | ${cell(s.warm_start_s)} | ${cell(s.quality)} | ${s.notes?.join('; ') || ''} |`,
+      `| ${label(c)} | ${cell(s.host_version)} | ${cell(s.client_version)} | ${s.passes_ok}/${s.passes_total} | ${cell(s.warm_start_s)} | ${cell(s.quality)} | ${s.notes?.join('; ') || ''} |`,
     );
   }
   const env = summary.env;

@@ -21,6 +21,54 @@ import { cacheDir, exists, parseStyx, recentFiles, sleep, startProcess, tailFile
 
 const COOKIE_REL = '.secrets/roblosecurity';
 
+// Lifts the engine's own frame cap. The TaskScheduler targets 60 FPS by default, and while the
+// second flag is on it clamps any target to 240. Applied by the clients the harness can hand
+// flags to; the others are checked and marked capped when their own flag files lack them.
+export const UNCAP_FLAGS = { DFIntTaskSchedulerTargetFps: '1000', FFlagTaskSchedulerLimitTargetFpsTo2402: 'False' };
+
+// Whether a flag object (values as strings, numbers or booleans) lifts the cap.
+function liftsCap(flags) {
+  const target = Number(flags?.DFIntTaskSchedulerTargetFps);
+  const limit = String(flags?.FFlagTaskSchedulerLimitTargetFpsTo2402 ?? 'True').toLowerCase();
+  return target > 240 && limit === 'false';
+}
+
+// JSON with `//` and `/* */` comments (Sober's config.json); string contents are left alone.
+function parseJsonc(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      const start = i;
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
+      out += text.slice(start, i + 1);
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && text[i + 1] === '*') {
+      i = text.indexOf('*/', i + 2) + 1;
+      if (i === 0) break;
+    } else out += c;
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
+}
+
+// Checks a client's own flag files (never edits them). `files` maps a path to a function
+// returning the flag object inside it; every file that exists must lift the cap.
+async function checkFlagFiles(files, how) {
+  const found = [];
+  for (const [file, pick] of files) {
+    if (!(await exists(file))) continue;
+    try {
+      found.push(liftsCap(pick(parseJsonc(await fs.readFile(file, 'utf8')))));
+    } catch {
+      found.push(false);
+    }
+  }
+  if (found.length && found.every(Boolean)) return { uncapped: true, how: 'own flag file' };
+  return { uncapped: false, note: `engine frame cap not lifted: ${how}` };
+}
+
 // The cookie file: this checkout's, else the main checkout's (`.secrets/` is gitignored, so a
 // linked git worktree doesn't have one). Only the path is passed around, never the value.
 async function cookiePath(root) {
@@ -73,6 +121,9 @@ async function coldCache(base, dir) {
 const charon = {
   name: 'charon',
   launchData: true,
+  async uncap() {
+    return { uncapped: true, how: '--fflag' };
+  },
   bin: (root) => path.join(root, 'target/profiling/charon-player'),
   async check({ root }) {
     if (!(await which('cargo'))) return { ok: false, reason: 'cargo not found' };
@@ -104,6 +155,7 @@ const charon = {
       '--window-size', `${ctx.size.w}x${ctx.size.h}`,
       '--present-mode', ctx.vsync ? 'vsync' : 'immediate',
       '--mute', '--timeline', timeline,
+      ...Object.entries(UNCAP_FLAGS).flatMap(([k, v]) => ['--fflag', `${k}=${v}`]),
     ];
     const [cmd, argv] = ctx.wrap(this.bin(ctx.root), args);
     const proc = startProcess(cmd, argv, { logPath: path.join(ctx.passDir, 'client.log'), cwd: ctx.root });
@@ -182,9 +234,15 @@ async function chromiumBinary(opts) {
   return null;
 }
 
+// The web client's flags come from this endpoint (with /bucket/<channel> on some channels).
+const WEB_SETTINGS = '*clientsettingscdn.roblox.com/v2/settings/application/WebClientApp*';
+
 const chromium = {
   name: 'chromium',
   launchData: true,
+  async uncap() {
+    return { uncapped: true, how: 'settings response rewritten over CDP' };
+  },
   async check({ opts }) {
     const b = await chromiumBinary(opts);
     return b ? { ok: true, info: b.appId ?? b.cmd } : { ok: false, reason: 'no Chromium-based browser found (--chromium-bin PATH)' };
@@ -250,6 +308,30 @@ const chromium = {
         onConsole(m.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
       }
     });
+    // The web client takes no flag overrides, so the harness rewrites its settings response on
+    // the way in: the browser-wide Fetch domain pauses it and fulfils it with UNCAP_FLAGS merged.
+    const uncapLog = path.join(ctx.passDir, 'uncap.log');
+    cdp.on(async (m) => {
+      if (m.method !== 'Fetch.requestPaused') return;
+      const { requestId, responseStatusCode, responseHeaders = [], request } = m.params;
+      try {
+        if (responseStatusCode !== 200) throw new Error(`status ${responseStatusCode}`);
+        const res = await cdp.send('Fetch.getResponseBody', { requestId }, m.sessionId);
+        const doc = JSON.parse(res.base64Encoded ? Buffer.from(res.body, 'base64').toString('utf8') : res.body);
+        doc.applicationSettings = { ...doc.applicationSettings, ...UNCAP_FLAGS };
+        const headers = responseHeaders.filter((h) => !/^(content-length|content-encoding)$/i.test(h.name));
+        await cdp.send(
+          'Fetch.fulfillRequest',
+          { requestId, responseCode: 200, responseHeaders: headers, body: Buffer.from(JSON.stringify(doc)).toString('base64') },
+          m.sessionId,
+        );
+        await fs.appendFile(uncapLog, `rewrote ${request.url}\n`);
+      } catch (e) {
+        await fs.appendFile(uncapLog, `left ${request.url}: ${e.message}\n`).catch(() => {});
+        await cdp.send('Fetch.continueRequest', { requestId }, m.sessionId).catch(() => {});
+      }
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: WEB_SETTINGS, requestStage: 'Response' }] });
     await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     // The login cookie goes straight from the secrets file into the browser's cookie store.
     const cookie = (await fs.readFile(await cookiePath(ctx.root), 'utf8')).trim().replace(/^\.ROBLOSECURITY=/, '');
@@ -288,12 +370,12 @@ function deepLink(place, launchData) {
 
 // A Flatpak client launched with a roblox:// link, whose STYX lines are scraped from every log
 // file under `logDir` (or anywhere under the app's ~/.var/app directory) written after launch.
-function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/ }) {
+function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/, uncap }) {
   const appDir = path.join(os.homedir(), '.var/app', appId);
   return {
     name,
     launchData: true,
-    uncapNote: `enable ${name}'s own FPS unlock for uncapped runs; the harness can't set it`,
+    uncap: () => uncap(appDir),
     async check() {
       return (await flatpakInstalled(appId)) ? { ok: true, info: appId } : { ok: false, reason: `Flatpak ${appId} is not installed` };
     },
@@ -334,13 +416,35 @@ function uriClient({ name, appId, logDir, logPattern = /\.(log|txt)$/ }) {
   };
 }
 
+const flagList = Object.entries(UNCAP_FLAGS)
+  .map(([k, v]) => `${k}=${v}`)
+  .join(', ');
+
 const sober = uriClient({
   name: 'sober',
   appId: 'org.vinegarhq.Sober',
   logDir: path.join(os.homedir(), '.var/app/org.vinegarhq.Sober/data/sober/sober_logs'),
+  uncap: (dir) =>
+    checkFlagFiles([[path.join(dir, 'config/sober/config.json'), (c) => c.fflags]], `set ${flagList} under "fflags" in Sober's config.json`),
 });
-const mocktail = uriClient({ name: 'mocktail', appId: 'space.bigrat.mocktail' });
-const cordial = uriClient({ name: 'cordial', appId: 'io.github.luohoa97.Cordial' });
+const mocktail = uriClient({
+  name: 'mocktail',
+  appId: 'space.bigrat.mocktail',
+  uncap: (dir) =>
+    checkFlagFiles([[path.join(dir, 'config/mocktail/fflags.json'), (c) => c]], `set ${flagList} in Mocktail's fflags.json`),
+});
+const cordial = uriClient({
+  name: 'cordial',
+  appId: 'io.github.luohoa97.Cordial',
+  async uncap(dir) {
+    const profiles = path.join(dir, 'data/cordial/profiles');
+    const names = await fs.readdir(profiles).catch(() => []);
+    return checkFlagFiles(
+      names.map((n) => [path.join(profiles, n, 'flags.json'), (c) => c]),
+      `set ${flagList} in each Cordial profile's flags.json (Settings → FastFlags)`,
+    );
+  },
+});
 
 // --- Weblox ---------------------------------------------------------------------------------
 
@@ -357,9 +461,20 @@ async function webloxBinary(opts) {
 // Weblox can't pass launchData (it never calls set_launch_params), so Styx falls back to its
 // countdown and runs the full default suite. Run on its best settings: immediate present mode
 // at the run's resolution.
+// Weblox's own default settings blob (src/prepare.c, WEBLOX_SETTINGS_MIN). WC_SETTINGS replaces
+// the whole blob, so the harness passes this plus UNCAP_FLAGS.
+const WEBLOX_SETTINGS = {
+  applicationSettings: { BaseUrl: 'https://www.roblox.com/', FIntWasmMemoryPages: '32768', FFlagWasmPreferWebGPU: 'True' },
+  RobloxLocaleId: 'en-us',
+  GameLocaleId: 'en-us',
+};
+
 const weblox = {
   name: 'weblox',
   launchData: false,
+  async uncap() {
+    return { uncapped: true, how: 'WC_SETTINGS' };
+  },
   async check({ opts }) {
     const b = await webloxBinary(opts);
     return b ? { ok: true, info: b } : { ok: false, reason: 'weblox not found: `just bench-weblox-fetch` or --weblox-bin PATH' };
@@ -378,6 +493,10 @@ const weblox = {
       WEBLOX_PRESENT_MODE: ctx.vsync ? 'fifo' : 'immediate',
       // Muted like the other clients: SDL's dummy driver still consumes audio in real time.
       SDL_AUDIO_DRIVER: 'dummy',
+      WC_SETTINGS: JSON.stringify({
+        ...WEBLOX_SETTINGS,
+        applicationSettings: { ...WEBLOX_SETTINGS.applicationSettings, ...UNCAP_FLAGS },
+      }),
     };
     const logPath = path.join(ctx.passDir, 'client.log');
     const proc = startProcess(cmd, argv, { logPath, env, cwd: path.dirname(bin) });
