@@ -20,7 +20,7 @@ Styx measures frame rate, frame pacing, draw-call throughput, physics, replicati
 
 Each render scene runs a 5-second warm-up followed by a 30-second measured camera pass, timed by wall clock so every client sees the same frame at the same second.
 
-- **Town** — An 11×11 city grid with ~480 buildings, 264 shadow-casting streetlights, 484 unique-mesh kerb props, 240 walking humanoid NPCs, and 120 driving cars. Models a busy roleplay map under Future lighting.
+- **Town** — An 8×8 city grid with ~260 buildings, 144 shadow-casting streetlights, 256 unique-mesh kerb props, 640 walking humanoid NPCs, and 160 driving cars. Models a busy roleplay map under Future lighting.
 - **Geometry** — 200k anchored parts mixing plain materials, textured materials, and clones of 2,300 unique meshes to drive draw calls, plus a 48-layer transparent overdraw stack and voxel terrain.
 - **Effects** — 224 shadow-casting PointLights and SpotLights (half moving), 120 particle emitters, and 3,000 UI elements updating every frame.
 - **Physics** — 2k unanchored parts in a walled pit driven by a precomputed, seeded impulse schedule applied by elapsed time.

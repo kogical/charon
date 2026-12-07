@@ -8,14 +8,15 @@ const Build = require("../Build")
 const Meshes = require("../Meshes")
 const Types = require("./Types")
 
-const BLOCKS = 11
+-- Even, so a street runs along z = 0 for the camera's street-level run.
+const BLOCKS = 8
 const BLOCK = 64
 const STREET = 24
 const CELL = BLOCK + STREET
 const EXTENT = BLOCKS / 2 * CELL
 const FLOOR_HEIGHT = 10
-const NPC_COUNT = 240
-const CAR_COUNT = 120
+const NPC_COUNT = 640
+const CAR_COUNT = 160
 const CAR_SPEED = { 20, 45 }
 const WINDOW_MATERIALS = { Enum.Material.Glass, Enum.Material.SmoothPlastic }
 -- Materials batch separately, so a varied palette costs draw calls the way a real map does.

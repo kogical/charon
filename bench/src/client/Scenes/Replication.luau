@@ -188,6 +188,8 @@ type BurstResult = {
 	-- Share of the burst that had arrived when it finished or timed out (nil if none arrived
 	-- or its size wasn't known yet): tells lost or late traffic apart from a slow client.
 	arrivedPct: number?,
+	-- Whether the server's "sent" acknowledgement for this burst arrived.
+	acked: boolean,
 }
 
 const function decodeRecords(records: unknown)
@@ -223,6 +225,10 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 	local expected = math.huge
 	local firstAt: number? = nil
 	local doneAt: number? = nil
+	-- Highest burst the server acknowledged sending, and burst events for other bursts (late
+	-- ones from a timed-out burst).
+	local ackedId = 0
+	local strayEvents = 0
 	-- Frame times (ms) while `recording`.
 	const frames: { number } = {}
 	local recording = false
@@ -245,7 +251,12 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 				return
 			end
 			-- Type boundary: tables sent by server/Replication.luau.
-			if event == "started" then
+			if event == "sent" then
+				const id = (data :: { id: unknown }).id
+				if typeof(id) == "number" then
+					ackedId = math.max(ackedId, id)
+				end
+			elseif event == "started" then
 				started = data :: { [string]: unknown }
 			elseif event == "stopped" then
 				stopped = data :: { [string]: unknown }
@@ -256,7 +267,11 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 	table.insert(
 		connections,
 		stream.OnClientEvent:Connect(function(kind: unknown, id: unknown, payload: unknown)
-			if kind ~= "burst" or id ~= currentId or typeof(payload) ~= "table" then
+			if kind ~= "burst" or typeof(payload) ~= "table" then
+				return
+			end
+			if id ~= currentId then
+				strayEvents += 1
 				return
 			end
 			-- Type boundary: shape written by server/Replication.luau sendBurst.
@@ -358,6 +373,7 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 			baselineMs = baseline,
 			timedOut = done == nil,
 			arrivedPct = if size < math.huge and size > 0 then received / size * 100 else nil,
+			acked = ackedId >= currentId,
 		}
 	end
 
@@ -417,9 +433,13 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 			finish = function(): { [string]: unknown }
 				measuring = false
 				local timedOut = 0
+				local acked = 0
 				for _, r in results do
 					if r.timedOut then
 						timedOut += 1
+					end
+					if r.acked then
+						acked += 1
 					end
 				end
 				-- Medians over the measured bursts. Stall and worst frame count only bursts that
@@ -428,6 +448,8 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 				return {
 					bursts = #results,
 					timed_out = timedOut,
+					server_acked = acked,
+					stray_events = strayEvents,
 					excess_ms = round2(median(pick(function(r)
 						return if r.timedOut then nil else r.excessMs
 					end))),

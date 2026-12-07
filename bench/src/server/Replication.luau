@@ -479,6 +479,8 @@ const function sendBurst(player: Player)
 			stream:FireClient(player, "burst", id, { i = i, n = b.burst.events, records = records })
 		end
 	end
+	-- Lets the client tell "the server never sent it" apart from "it never arrived".
+	control:FireClient(player, "sent", { id = id })
 end
 
 const function clearBurst(player: Player)

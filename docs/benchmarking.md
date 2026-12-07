@@ -83,7 +83,7 @@ Each render scene except `replication` builds its content on the client (nothing
 
 | Scene | Content |
 |---|---|
-| `town` | 11×11 city blocks: ~480 buildings with window strips in ten wall materials, ~20k parts, 484 unique-mesh props on the kerbs, 264 shadow-casting street lights (a third are SpotLights), trees, 240 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 120 cars driven with `BulkMoveTo`. `ClockTime` 16. Sized so the fastest client stays below the 240 FPS cap (an 8×8 town with 160 NPCs ran at 240 in Sober) |
+| `town` | 8×8 city blocks: ~260 buildings with window strips in ten wall materials, ~9k parts, 256 unique-mesh props on the kerbs, 144 shadow-casting street lights (a third are SpotLights), trees, 640 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 160 cars driven with `BulkMoveTo`. `ClockTime` 16. The load comes from the crowd: more street lights don't add cost, because the engine draws shadows for a capped number of lights (an 11×11 town with 264 lights still ran at 240 in Sober, with the same ~800 shadow draws), and a bigger city pushes the camera further out. `BLOCKS` stays even so a street runs under the camera's street-level pass |
 | `geometry` | 200k anchored parts by default (10k and 50k are profiling-only, see [Variants](#variants)), each variant measured separately in columns, 30 % with textured materials, 5 % clones drawn round-robin from 200 / 700 / 2300 unique meshes in the server-built CSG union pool (clones of one mesh batch, so the unique count is what adds draw calls), an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
 | `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). night (`ClockTime` 0) |
 | `physics` | 2k unanchored parts by default (1.5k is profiling-only) (blocks, balls, cylinders in three materials) dropped into a walled pit and thrown around by impulses: 10 kick events per second, each kicking 4 % of the parts with a random velocity change and spin. The whole kick schedule (time, part, impulse) is computed from the seed into a buffer before the scene starts, so nothing random happens while measuring and every run applies the same impulses in the same order. Kicks are applied by elapsed time, not by frame (each frame applies every kick due by then), so a slow client applies the same kicks, batched into fewer frames. The input is identical across runs; the simulation itself isn't bit-identical across clients. `ClockTime` 14, shadows on |
@@ -132,6 +132,7 @@ The handlers do what a game's would: read every part's attributes and tags as it
 | `baseline_ms` | The quiet frame time the stall is measured against |
 | `bursts`, `timed_out` | Bursts measured, and how many didn't fully arrive in time |
 | `arrived_pct` | Median share of a burst that had arrived when it finished or timed out: below 100 means late or lost traffic, not a slow client |
+| `server_acked`, `stray_events` | Bursts whose server acknowledgement (`sent`, fired on `Control` right after the burst) arrived, and burst events that arrived for an earlier burst. A timed-out burst with its acknowledgement but no events means the client didn't receive them |
 
 `info` has the burst sizes from the server, and `server.bursts`, the number of bursts it sent.
 
@@ -203,7 +204,7 @@ An on-screen results panel shows the same numbers at the end.
 
 ### launchData
 
-The server reads `Player:GetJoinData().LaunchData` and hands the raw string to the client in the `StyxLaunch` player attribute. It's JSON:
+The server reads `Player:GetJoinData().LaunchData` and hands the raw string to the client in the `StyxLaunch` player attribute. It's JSON. Some clients pass a deep link's launchData on still percent-encoded (Sober does), so the client decodes it once more when it doesn't parse as JSON; a value that still doesn't parse is logged (first 120 characters) and the defaults run:
 
 ```json
 {"mode": "auto", "run": "20261206-1", "client": "charon", "scenes": ["town", "geometry", "effects", "physics", "replication", "luau"], "seed": 20261206, "warmup_s": 5, "measure_s": 30}
