@@ -6,7 +6,18 @@ How Styx results from different Roblox clients are produced and compared, so any
 
 1. **Same place, same parameters.** Every client joins the published Styx place (`88977160148247`) with the default seed and timings (`standard: true`). A run with other parameters is marked non-standard and isn't mixed into standard tables.
 2. **Same display.** Every client runs inside a nested `gamescope` at the run's resolution (1920×1080 by default), so compositor scaling, window decorations and window-size clamping (KWin, for one, clamps requested sizes) are the same for all. Without gamescope (`--no-gamescope`) the run is marked non-standard.
-3. **Uncapped by default.** The main table is uncapped: charon with `--present-mode immediate`, Chromium with `--disable-frame-rate-limit --disable-gpu-vsync`, Weblox with `WEBLOX_PRESENT_MODE=immediate`, and gamescope with `--immediate-flips`. `--vsync` runs a separate vsync table; the two are never mixed. Sober, Mocktail and Cordial have their own FPS-unlock settings that the harness can't set: enable them before an uncapped run. The harness notes this next to those clients, and a client that stays capped shows up as a flat line at the refresh rate.
+3. **Uncapped by default.** The main table is uncapped: charon with `--present-mode immediate`, Chromium with `--disable-frame-rate-limit --disable-gpu-vsync`, Weblox with `WEBLOX_PRESENT_MODE=immediate`, and gamescope with `--immediate-flips` at a 1000 Hz nested refresh. `--vsync` runs a separate vsync table; the two are never mixed.
+
+   The engine caps itself too: its task scheduler targets 60 FPS, and `FFlagTaskSchedulerLimitTargetFpsTo2402` clamps any higher target to 240. Uncapped runs lift both with `DFIntTaskSchedulerTargetFps=1000` and `FFlagTaskSchedulerLimitTargetFpsTo2402=False`:
+
+   | Client | How the flags get in |
+   |---|---|
+   | charon | `--fflag` |
+   | Chromium | The harness rewrites the web client's settings response (`clientsettingscdn…/WebClientApp`) over CDP (logged per pass in `uncap.log`) |
+   | Weblox | `WC_SETTINGS`: Weblox's own default settings plus the two flags |
+   | Sober, Mocktail, Cordial | Only from the client's own flag file (Sober's `config.json` `fflags`, Mocktail's `fflags.json`, each Cordial profile's `flags.json`). The harness reads these but never edits them |
+
+   A client whose engine cap stays on still runs. It is marked † in every table, with the reason in the Clients table. Scenes heavy enough to push every client below its cap, such as `physics`, still compare.
 4. **Each client on its best settings.** No client is handicapped to make another look good. Weblox, for example, runs its latest published bundle, unmodified (`just bench-weblox-fetch`), at the run's resolution, in its immediate present mode.
 5. **Muted.** Audio is produced but not played: charon `--mute`, Chromium `--mute-audio`, Weblox SDL's `dummy` audio driver (which still consumes audio in real time). Sober, Mocktail and Cordial play audio as configured; mute them in their own settings.
 6. **Same account.** Every client is signed in to the same 16+ age-verified account (Styx needs it). charon and Weblox read the cookie from `.secrets/roblosecurity`. Chromium gets it from that file over CDP, into a throwaway profile. Sober, Mocktail and Cordial use their own sign-in.

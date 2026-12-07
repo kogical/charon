@@ -201,7 +201,7 @@ async function buildSummary(runDir) {
   for (const c of run.clients) {
     const passes = await readPasses(runDir, c.name);
     if (passes.length === 0) continue;
-    clients[c.name] = { ...summarizeClient(passes), host_version: c.version, notes: c.notes };
+    clients[c.name] = { ...summarizeClient(passes), host_version: c.version, capped: !!c.capped, notes: c.notes };
   }
   const versions = Object.values(clients).map((c) => c.suite_version).filter((v) => v !== null);
   return {
@@ -285,14 +285,17 @@ async function cmdRun(opts, out) {
     }
     const notes = [];
     if (!adapter.launchData) notes.push('no launchData: runs the full default suite after the menu countdown');
-    if (adapter.uncapNote && !opts.vsync) notes.push(adapter.uncapNote);
+    // A capped engine only matters when the display could show more than 60 FPS.
+    const uncap = await adapter.uncap();
+    const capped = !uncap.uncapped && (!opts.vsync || refresh > 60);
+    if (capped) notes.push(uncap.note);
     if (opts.cold && !['charon', 'chromium'].includes(name)) notes.push('--cold not applied (caches not safely clearable)');
     const shared = path.join(runDir, name, '_shared');
     await fs.mkdir(shared, { recursive: true });
     if (adapter.prepare) await adapter.prepare({ root: ROOT, out, opts });
     const version = await adapter.version({ root: ROOT, opts });
-    out.event('client_ready', { client: name, version, notes }, `${version ?? 'version unknown'}${notes.length ? ` (${notes.join('; ')})` : ''}`);
-    active.push({ name, adapter, shared, version, notes });
+    out.event('client_ready', { client: name, version, capped, uncap: uncap.how ?? null, notes }, `${version ?? 'version unknown'}${notes.length ? ` (${notes.join('; ')})` : ''}`);
+    active.push({ name, adapter, shared, version, capped, notes });
   }
   if (active.length === 0) throw new Error('no clients to run');
 
@@ -307,7 +310,7 @@ async function cmdRun(opts, out) {
         scenes_override: scenes,
         mode: { size, vsync: !!opts.vsync, refresh: opts.vsync ? refresh : UNCAPPED_REFRESH, gamescope: useGamescope, headless: useGamescope && !opts.window, cold: !!opts.cold },
         env,
-        clients: active.map(({ name, version, notes }) => ({ name, version, notes })),
+        clients: active.map(({ name, version, capped, notes }) => ({ name, version, capped, notes })),
       },
       null,
       2,
