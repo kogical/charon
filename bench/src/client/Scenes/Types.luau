@@ -25,7 +25,10 @@ export type Built = {
 export type Run = { read seed: number, read durationS: number }
 
 export type RenderScene = {
+	-- Every variant, run when launchData asks for `"variants": "all"` (profiling a client's
+	-- scaling); otherwise only `compare` runs (comparing clients). Nil `compare` runs them all.
 	read variants: { string },
+	read compare: { string }?,
 	read buildAsync: (variant: string, run: Run) -> Built,
 	-- False for scenes reported on their own, outside the overall score (default true).
 	read scored: boolean?,

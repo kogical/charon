@@ -100,6 +100,8 @@ const Replication = {
 	SAFETY_MARGIN_S = 30,
 	MAX_DURATION_S = 900,
 	VARIANTS = { "stream", "parts", "events" },
+	-- `stream` sits at the frame-rate cap on every client, so comparisons run only the bursts.
+	COMPARE = { "parts", "events" },
 	TIERS = TIERS,
 	BURSTS = BURSTS,
 	-- Each burst cycle: frames sampled while quiet (the baseline), the burst, then frames until

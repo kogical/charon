@@ -179,6 +179,8 @@ end
 
 const scene: Types.RenderScene = {
 	variants = { "10k", "50k", "200k" },
+	-- The lighter tiers sit near the 240 FPS cap on fast clients; they are kept for profiling.
+	compare = { "200k" },
 	buildAsync = buildAsync,
 }
 

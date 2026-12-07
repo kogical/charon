@@ -83,11 +83,11 @@ Each render scene except `replication` builds its content on the client (nothing
 
 | Scene | Content |
 |---|---|
-| `town` | 8×8 city blocks: ~260 buildings with window strips in ten wall materials, ~9k parts, 256 unique-mesh props on the kerbs, 144 shadow-casting street lights (a third are SpotLights), trees, 160 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 80 cars driven with `BulkMoveTo`. `ClockTime` 16. Meant to load a client like a busy roleplay server (Brookhaven runs at ~70 FPS in charon) |
-| `geometry` | Three variants, each measured separately: 10k, 50k and 200k anchored parts in columns, 30 % with textured materials, 5 % clones drawn round-robin from 200 / 700 / 2300 unique meshes in the server-built CSG union pool (clones of one mesh batch, so the unique count is what adds draw calls), an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
+| `town` | 11×11 city blocks: ~480 buildings with window strips in ten wall materials, ~20k parts, 484 unique-mesh props on the kerbs, 264 shadow-casting street lights (a third are SpotLights), trees, 240 walking humanoid NPCs (`Humanoid:MoveTo` round their block), 120 cars driven with `BulkMoveTo`. `ClockTime` 16. Sized so the fastest client stays below the 240 FPS cap (an 8×8 town with 160 NPCs ran at 240 in Sober) |
+| `geometry` | 200k anchored parts by default (10k and 50k are profiling-only, see [Variants](#variants)), each variant measured separately in columns, 30 % with textured materials, 5 % clones drawn round-robin from 200 / 700 / 2300 unique meshes in the server-built CSG union pool (clones of one mesh batch, so the unique count is what adds draw calls), an overdraw test (48 large half-transparent panes stacked one stud apart at the centre; the camera flies straight through them, so each pixel is shaded up to 48 times, which measures fill rate and transparency sorting rather than part count), and a terrain heightfield. Default lighting |
 | `effects` | 160 PointLights + 64 SpotLights, all with shadows, half of them moving; 120 ParticleEmitters; a ScreenGui of 2000 Frames (colour changes every frame) and 1000 TextLabels (text changes every frame). night (`ClockTime` 0) |
-| `physics` | Two variants: 1.5k and 2k unanchored parts (blocks, balls, cylinders in three materials) dropped into a walled pit and thrown around by impulses: 10 kick events per second, each kicking 4 % of the parts with a random velocity change and spin. The whole kick schedule (time, part, impulse) is computed from the seed into a buffer before the scene starts, so nothing random happens while measuring and every run applies the same impulses in the same order. Kicks are applied by elapsed time, not by frame (each frame applies every kick due by then), so a slow client applies the same kicks, batched into fewer frames. The input is identical across runs; the simulation itself isn't bit-identical across clients. `ClockTime` 14, shadows on |
-| `replication` | Three variants. `parts` and `events` are bursts: a few thousand parts parented in one step, or a volley of reliable events, a few times per run; each burst's stall (frame time above the client's quiet baseline) is the result. `stream` is a busy game's steady traffic (40–50 KB/s), as context. **It measures the client-side cost of replication, not ping or network latency**, which depend on the server region and the ISP. See below |
+| `physics` | 2k unanchored parts by default (1.5k is profiling-only) (blocks, balls, cylinders in three materials) dropped into a walled pit and thrown around by impulses: 10 kick events per second, each kicking 4 % of the parts with a random velocity change and spin. The whole kick schedule (time, part, impulse) is computed from the seed into a buffer before the scene starts, so nothing random happens while measuring and every run applies the same impulses in the same order. Kicks are applied by elapsed time, not by frame (each frame applies every kick due by then), so a slow client applies the same kicks, batched into fewer frames. The input is identical across runs; the simulation itself isn't bit-identical across clients. `ClockTime` 14, shadows on |
+| `replication` | Two variants by default (`stream` is profiling-only). `parts` and `events` are bursts: a few thousand parts parented in one step, or a volley of reliable events, a few times per run; each burst's stall (frame time above the client's quiet baseline) is the result. `stream` is a busy game's steady traffic (40–50 KB/s). **It measures the client-side cost of replication, not ping or network latency**, which depend on the server region and the ISP. See below |
 | `luau` | Microbenchmarks. The camera slowly orbits a Luau-logo statue in the lobby, next to a board showing the running benchmark (a few parts and one SurfaceGui updated once per benchmark), so there is something to watch without adding meaningful load. `alloc`: small tables, arrays, closures, string concat/format/builder, buffer read/write. `sched`: coroutine create/resume, yield/resume, wrap, `task.spawn`, `task.defer`, `task.delay(0)`, `task.wait` churn. `bridge`: property get/set, `Instance.new`/`Destroy`, `BindableEvent` fire, CFrame and Vector3 math. `compute`: numeric loop, metatable OOP, recursive calls, `table.sort` |
 
 Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 1 s measured) with a `task.wait()` between batches, and report ops/s. `task.delay(0)` and `task.wait` churn use a fixed 2000 threads per batch because they are frame-bound. Scripts run without `--!native`, so the default script mode is what's measured.
@@ -98,7 +98,7 @@ Microbenchmarks run in batches sized to ~20 ms (one untimed warm-up batch, then 
 
 This scene doesn't benchmark ping or raw network latency. Those depend on the server region and the connection, not the client. It measures what replication costs the client: deserializing packets, building instances, applying DataModel changes, and dispatching signals and remote events.
 
-A steady stream doesn't show that cost. The server keeps each player's stream to about 50 KB/s, which every client applies within a sliver of a frame, so a steady-traffic scene sat at the frame-rate ceiling on every client. The cost shows when a lot arrives at once, as when a map chunk loads or a round starts. So the scored-on-its-own variants are bursts, and the steady stream stays as context.
+A steady stream doesn't show that cost. The server keeps each player's stream to about 50 KB/s, which every client applies within a sliver of a frame, so a steady-traffic scene sat at the frame-rate ceiling on every client. The cost shows when a lot arrives at once, as when a map chunk loads or a round starts. So comparisons run only the bursts; the steady stream is kept for profiling.
 
 It is the only scene with server-built content (`bench/src/server/Replication.luau`, with the shared contract in `bench/src/shared/Replication.luau`). The server makes three remotes at start-up, in `ReplicatedStorage.StyxReplication`: `Control` (RemoteEvent), `Stream` (RemoteEvent) and `Fast` (UnreliableRemoteEvent). It sends nothing until the client fires `Control("start", variant, seed, durationS)`, and stops on `Control("stop")`, destroying everything and replying `stopped`. The client waits for that reply before the next scene, so no other scene sees any of this traffic. The server also stops on its own 30 s after the requested duration, and when the player leaves.
 
@@ -125,12 +125,13 @@ The handlers do what a game's would: read every part's attributes and tags as it
 
 | Field | Meaning |
 |---|---|
-| `excess_ms` | **Stall**: the sum, over the burst's frames, of frame time above the baseline. The main number; lower is better |
+| `excess_ms` | **Stall**: the sum, over the burst's frames, of frame time above the baseline. The main number; lower is better. Median over bursts that fully arrived (so is `hitch_ms`); nil if none did |
 | `hitch_ms` | The longest single frame during the burst |
 | `apply_ms` | First part or event to last. Also depends on bandwidth, so it is context |
 | `total_ms` | Request to last, including the round trip. Context |
 | `baseline_ms` | The quiet frame time the stall is measured against |
 | `bursts`, `timed_out` | Bursts measured, and how many didn't fully arrive in time |
+| `arrived_pct` | Median share of a burst that had arrived when it finished or timed out: below 100 means late or lost traffic, not a slow client |
 
 `info` has the burst sizes from the server, and `server.bursts`, the number of bursts it sent.
 
@@ -180,7 +181,7 @@ Frame times are `os.clock()` deltas between `RenderStepped` callbacks during the
 | `info` | What the scene built (part, light, NPC counts and so on) |
 | `metrics` | `replication` only: burst stalls, or the steady stream's traffic; see above |
 
-Per-scene numbers lead. The overall score is the geometric mean of per-scene FPS over the render scenes that ran, where `geometry`'s FPS is the geometric mean of its three variants. `replication` is left out of the score and reported on its own (its frame rate also depends on how steadily the server sends), and so is `luau` (ops/s per benchmark, and a geometric mean per group on screen).
+Per-scene numbers lead. The overall score is the geometric mean of per-scene FPS over the render scenes that ran, where a scene with several variants counts the geometric mean of the variants that ran. `replication` is left out of the score and reported on its own (its frame rate also depends on how steadily the server sends), and so is `luau` (ops/s per benchmark, and a geometric mean per group on screen).
 
 ### Output
 
@@ -188,7 +189,7 @@ The client prints one line per event, `STYX ` followed by JSON (`HttpService:JSO
 
 | `event` | Fields |
 |---|---|
-| `hello` | `mode`, `scenes`, `seed`, `warmup_s`, `measure_s`, `standard` (default seed and timings), `from_launch_data`, `client_version` (`version()`), `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
+| `hello` | `mode`, `scenes`, `seed`, `warmup_s`, `measure_s`, `all_variants`, `standard` (default seed, timings and variants), `from_launch_data`, `client_version` (`version()`), `place_id`, `place_version`, `quality` (`UserGameSettings.SavedQualityLevel`), `resolution` `[w, h]`, `touch`, `keyboard`, `ten_foot`, `since_first_frame_s` |
 | `run_start` | Same as `hello`, when the scenes start |
 | `scene_build`, `scene_start` | `scene`, `variant`; `scene_start` adds `build_ms` |
 | `scene_result` | `scene`, `variant`, the metrics above, `build_ms`, `info`, `stats`, and `metrics` for `replication` |
@@ -215,8 +216,9 @@ The server reads `Player:GetJoinData().LaunchData` and hands the raw string to t
 | `scenes` | Which scenes to run, in order (default: all) |
 | `seed` | Seed every scene's generators derive from (default 20261206) |
 | `warmup_s`, `measure_s` | Warm-up and measured seconds per render scene (defaults 5 and 30; clamped to 0–120 and 1–600) |
+| `variants` | `"all"` runs every variant of each scene (profiling); omitted, only the comparison variants run |
 
-Results from another seed or other timings are only comparable with each other: events carry `standard: false` and the results panel marks the score non-standard. The microbenchmarks keep their own fixed timings and data.
+Results from another seed, other timings or `"variants": "all"` are only comparable with each other: events carry `standard: false` and the results panel marks the score non-standard. The microbenchmarks keep their own fixed timings and data.
 
 Without launchData the menu shows a 15 s countdown and then runs every scene. The menu has Seed, Warm-up and Measure fields prefilled with the current values; editing a field or pressing Roam cancels the countdown, and Start uses what was typed (invalid entries keep the previous value). Roam builds `town` and lets you walk around it with the normal camera; its Menu button tears it down again. Invalid fields fall back to the defaults.
 
@@ -225,6 +227,14 @@ With charon:
 ```
 just player run --window --cache .cache --cookie-file .secrets/roblosecurity --place 88977160148247 \
     --mute --launch-data '{"mode":"auto","client":"charon","scenes":["luau"]}'
+```
+
+### Variants
+
+Some scenes come in sizes. By default, and in every cross-client comparison, only the heaviest runs: `geometry 200k`, `physics 2k` and the `replication` bursts (`parts`, `events`). The lighter sizes (`geometry 10k` and `50k`, `physics 1.5k`, `replication stream`) are **for profiling charon, not for comparing clients**: the light sizes sit at or near the 240 FPS cap on fast clients, so they can't tell clients apart, but next to the heavy size they show how charon's frame time scales with load (a fixed cost per frame versus a cost per part or message). Run them with `"variants": "all"`; such runs are marked non-standard. Don't put their numbers in a comparison table.
+
+```
+just bench-run 88977160148247 900 --launch-data '{"mode":"auto","client":"charon","variants":"all"}'
 ```
 
 ### Building and publishing

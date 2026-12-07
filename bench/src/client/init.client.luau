@@ -59,6 +59,7 @@ const function clientInfo(launch: Config.Launch): { [string]: unknown }
 	info.seed = launch.seed
 	info.warmup_s = launch.warmupS
 	info.measure_s = launch.measureS
+	info.all_variants = launch.allVariants
 	info.standard = Config.isStandard(launch)
 	info.since_first_frame_s = round(FrameRecorder.sinceFirstFrame())
 	return info
@@ -226,7 +227,8 @@ const function runRenderSceneAsync(
 ): SceneSummary
 	const fpsValues: { number } = {}
 	const rows: { Ui.ResultRow } = {}
-	for _, variant in scene.variants do
+	const variants = if launch.allVariants then scene.variants else scene.compare or scene.variants
+	for _, variant in variants do
 		const r = runVariantAsync(id, scene, variant, launch)
 		-- Type boundary: fields written by runVariantAsync above.
 		const fps = (r.fps_avg :: any) :: number? or 0
@@ -310,11 +312,12 @@ const function runAllAsync(launch: Config.Launch)
 	Report.emit("fps_series", { fps = FrameRecorder.rampSeries() })
 	Report.emit("summary", { scene_fps = perScene, score = round(score) })
 	Report.emit("done")
+	const allVariants = if launch.allVariants then ", all variants" else ""
 	table.insert(rows, 1, {
 		label = "Score (geomean FPS)",
 		value = if Config.isStandard(launch)
 			then tostring(round(score))
-			else `{round(score)} (non-standard: seed {launch.seed}, {launch.warmupS} + {launch.measureS} s)`,
+			else `{round(score)} (non-standard: seed {launch.seed}, {launch.warmupS} + {launch.measureS} s{allVariants})`,
 	})
 	Ui.setStatus("")
 	setCoreGui(true)
