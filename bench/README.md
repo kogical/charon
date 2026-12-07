@@ -14,7 +14,7 @@
   <strong>An open-source, deterministic performance benchmark for Roblox clients.</strong>
 </p>
 
-Styx measures frame rate, frame pacing, draw-call throughput, physics, and Luau execution across any Roblox client. Every scene is generated from Luau code with a fixed seed, using zero uploaded meshes, images, or hidden assets, so anyone can read the source and verify what is being rendered.
+Styx measures frame rate, frame pacing, draw-call throughput, physics, replication load, and Luau execution across any Roblox client. Every scene is generated from Luau code with a fixed seed, using zero uploaded meshes, images, or hidden assets, so anyone can read the source and verify what is being rendered.
 
 ## What it tests
 
@@ -24,6 +24,7 @@ Each render scene runs a 5-second warm-up followed by a 30-second measured camer
 - **Geometry** — Three tiers (10k, 50k, and 200k anchored parts) mixing plain materials, textured materials, and clones of 200 / 700 / 2,300 unique meshes to scale draw calls, plus a 48-layer transparent overdraw stack and voxel terrain.
 - **Effects** — 224 shadow-casting PointLights and SpotLights (half moving), 120 particle emitters, and 3,000 UI elements updating every frame.
 - **Physics** — 1k and 2k unanchored parts in a walled pit driven by a precomputed, seeded impulse schedule applied by elapsed time.
+- **Replication** — Light and heavy tiers of sustained server-to-client traffic: property, attribute and tag churn, instance spawn and destroy, reliable and unreliable remote events, and server-owned physics. This measures what replication costs the client (frame rate, 1% lows and frame-time spikes), not ping or network latency, which depend on your region and connection. It is reported on its own, outside the overall score.
 - **Luau** — Microbenchmarks covering allocation and GC, coroutines and task scheduling, engine API calls, and pure compute, reported in operations per second.
 
 ## Running Styx
@@ -35,7 +36,7 @@ When a run finishes, Styx shows a results panel on screen and prints structured 
 To automate runs with custom options, pass JSON via `launchData`:
 
 ```json
-{"mode": "auto", "run": "local-1", "client": "charon", "scenes": ["town", "geometry", "effects", "physics", "luau"]}
+{"mode": "auto", "run": "local-1", "client": "charon", "scenes": ["town", "geometry", "effects", "physics", "replication", "luau"]}
 ```
 
 From this repository, build the place file or run it with charon:

@@ -3,7 +3,7 @@
 -- server (which reads Player:GetJoinData) and the client (which runs the scenes).
 const HttpService = game:GetService("HttpService")
 
-export type SceneId = "town" | "geometry" | "effects" | "physics" | "luau"
+export type SceneId = "town" | "geometry" | "effects" | "physics" | "replication" | "luau"
 export type Mode = "auto" | "manual"
 
 export type Launch = {
@@ -19,12 +19,12 @@ export type Launch = {
 	read fromLaunchData: boolean,
 }
 
-const ALL_SCENES: { SceneId } = { "town", "geometry", "effects", "physics", "luau" }
+const ALL_SCENES: { SceneId } = { "town", "geometry", "effects", "physics", "replication", "luau" }
 
 const Config = {
 	SUITE = "styx",
 	-- Bump when a scene changes in a way that makes results incomparable with older runs.
-	SUITE_VERSION = 1,
+	SUITE_VERSION = 2,
 	-- Defaults; results from other values are flagged as non-standard (`standard = false`).
 	SEED = 20261206,
 	WARMUP_S = 5,

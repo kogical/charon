@@ -16,18 +16,20 @@ const FrameRecorder = require("@self/FrameRecorder")
 const Geometry = require("@self/Scenes/Geometry")
 const Microbench = require("@self/Scenes/Microbench")
 const Physics = require("@self/Scenes/Physics")
+const Replication = require("@self/Scenes/Replication")
 const Report = require("@self/Report")
 const Town = require("@self/Scenes/Town")
 const Types = require("@self/Scenes/Types")
 const Ui = require("@self/Ui")
 
-type SceneSummary = { scene: string, fps: number, rows: { Ui.ResultRow } }
+type SceneSummary = { scene: string, fps: number, scored: boolean, rows: { Ui.ResultRow } }
 
 const RENDER_SCENES: { [string]: Types.RenderScene } = {
 	town = Town,
 	geometry = Geometry,
 	effects = Effects,
 	physics = Physics,
+	replication = Replication,
 }
 const HUD_INTERVAL_S = 0.5
 
@@ -147,7 +149,8 @@ const function runVariantAsync(
 	-- Let the first frames with the new content (shader and texture loads) settle into warm-up.
 	task.wait()
 	const start = os.clock()
-	const stopCamera = CameraPath.play(built.keys, duration)
+	const keys = built.keys
+	const stopCamera = if keys then CameraPath.play(keys, duration) else function() end
 	const animation = animate(built, start)
 	const stopHud = startHud()
 	Ui.setStatus(`{label}: warm-up`)
@@ -155,8 +158,13 @@ const function runVariantAsync(
 	task.wait(launch.warmupS - (os.clock() - start))
 	Ui.setStatus(`{label}: measuring`)
 	FrameRecorder.begin()
+	const measure = built.measure
+	if measure then
+		measure.begin()
+	end
 	task.wait(duration - (os.clock() - start))
 	const frames = FrameRecorder.stop()
+	const metrics = if measure then measure.finish() else nil
 	const stats = EngineStats.sample()
 	stopHud()
 	stopCamera()
@@ -178,21 +186,29 @@ const function runVariantAsync(
 		build_ms = round(buildMs, 0),
 		info = built.info,
 		stats = stats,
+		metrics = metrics,
 	}
 	Report.emit("scene_result", result)
 	return result
 end
 
-const function drawCalls(result: { [string]: unknown }): string
+-- The result row's last column: draw calls, or for `replication` the data received.
+const function rowDetail(result: { [string]: unknown }): string
+	const metrics = result.metrics
+	if typeof(metrics) == "table" then
+		-- Type boundary: Built.measure.finish() output stored in the result.
+		const kbps = (metrics :: { [string]: unknown }).data_recv_kbps
+		return if typeof(kbps) == "number" then `{kbps} KB/s received` else "? KB/s received"
+	end
 	const stats = result.stats
 	if typeof(stats) == "table" then
 		-- Type boundary: EngineStats.sample() output stored in the result.
 		const v = (stats :: { [string]: unknown }).draw_calls
 		if typeof(v) == "number" then
-			return tostring(v)
+			return `{v} draws`
 		end
 	end
-	return "?"
+	return "? draws"
 end
 
 const function runRenderSceneAsync(
@@ -210,10 +226,10 @@ const function runRenderSceneAsync(
 		const label = if variant == "default" then id else `{id} {variant}`
 		table.insert(rows, {
 			label = label,
-			value = `{fps} FPS · 1% low {r.low1_fps} · p99 {r.p99_ms} ms · {drawCalls(r)} draws`,
+			value = `{fps} FPS · 1% low {r.low1_fps} · p99 {r.p99_ms} ms · {rowDetail(r)}`,
 		})
 	end
-	return { scene = id, fps = geomean(fpsValues), rows = rows }
+	return { scene = id, fps = geomean(fpsValues), scored = scene.scored ~= false, rows = rows }
 end
 
 const function runMicrobenchAsync(): { Ui.ResultRow }
@@ -276,7 +292,11 @@ const function runAllAsync(launch: Config.Launch)
 	const fpsValues: { number } = {}
 	for _, s in summaries do
 		perScene[s.scene] = round(s.fps)
-		table.insert(fpsValues, s.fps)
+		-- `replication` is reported on its own: its frame rate also depends on how steadily the
+		-- server sends.
+		if s.scored then
+			table.insert(fpsValues, s.fps)
+		end
 	end
 	const score = geomean(fpsValues)
 	Report.emit("fps_series", { fps = FrameRecorder.rampSeries() })
