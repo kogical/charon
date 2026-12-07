@@ -1,7 +1,10 @@
 --!strict
--- Server side of the `replication` scene: on the client's "start" it builds a world of
+-- Server side of the `replication` scene. For `stream`, the client's "start" builds a world of
 -- server-owned instances and drives every major replication path at a fixed tick rate from a
--- seeded generator, until "stop" (or a safety timeout). Nothing runs between scenes.
+-- seeded generator, until "stop" (or a safety timeout). For the burst variants, "start"
+-- prepares the burst and each "burst" sends it at once: a model of parts parented in one step
+-- (`parts`, removed again on "clear") or a volley of reliable events (`events`). Nothing runs
+-- between scenes.
 const CollectionService = game:GetService("CollectionService")
 const Players = game:GetService("Players")
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -40,12 +43,25 @@ const GRID_SPACING = 6
 const NAME_LETTERS = "abcdefghijklmnopqrstuvwxyz"
 const MATERIALS = { Enum.Material.SmoothPlastic, Enum.Material.Metal, Enum.Material.Wood }
 
+-- A burst variant's session: the template it clones, and the burst currently in the world.
+type BurstSession = {
+	player: Player,
+	burst: Shared.Burst,
+	rng: Random,
+	world: Folder,
+	template: Model?,
+	current: Instance?,
+	sent: number,
+	timeout: thread,
+}
+
 const Replication = {}
 
 local control: RemoteEvent = nil :: any
 local stream: RemoteEvent = nil :: any
 local fast: UnreliableRemoteEvent = nil :: any
 const sessions: { [Player]: Session } = {}
+const burstSessions: { [Player]: BurstSession } = {}
 
 const function word(rng: Random, length: number): string
 	const out = table.create(length) :: { string }
@@ -316,7 +332,29 @@ const function sendUnreliable(s: Session)
 	fast:FireClient(s.player, s.payload)
 end
 
+const function stopBursts(player: Player): boolean
+	const b = burstSessions[player]
+	if not b then
+		return false
+	end
+	burstSessions[player] = nil
+	if coroutine.running() ~= b.timeout then
+		task.cancel(b.timeout)
+	end
+	b.world:Destroy()
+	if b.template then
+		b.template:Destroy()
+	end
+	if player.Parent then
+		control:FireClient(player, "stopped", { bursts = b.sent })
+	end
+	return true
+end
+
 const function stop(player: Player)
+	if stopBursts(player) then
+		return
+	end
 	const s = sessions[player]
 	if not s then
 		return
@@ -340,8 +378,126 @@ const function stop(player: Player)
 	end
 end
 
+-- The `parts` burst's template: seeded parts in a grid, with attributes and tags on some, kept
+-- out of the DataModel until cloned so building it costs nothing at burst time.
+const function buildTemplate(burst: Shared.Burst, rng: Random): Model
+	const model = Instance.new("Model")
+	const columns = math.ceil(math.sqrt(burst.parts))
+	for i = 1, burst.parts do
+		const p = Instance.new("Part")
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.CastShadow = false
+		p.Size = Vector3.new(rng:NextNumber(1, 3), rng:NextNumber(1, 3), rng:NextNumber(1, 3))
+		p.CFrame = CFrame.new(gridPosition(i, columns) + Vector3.new(0, 40, 0))
+			* CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0)
+		p.Color = Color3.fromHSV(rng:NextNumber(), 0.6, 0.9)
+		p.Material = MATERIALS[rng:NextInteger(1, #MATERIALS)]
+		p.Name = string.format("B%04d", i)
+		if i % burst.attributeEvery == 0 then
+			p:SetAttribute("hp", rng:NextInteger(1, 100))
+			p:SetAttribute("owner", word(rng, 8))
+			p:SetAttribute(
+				"spawn",
+				Vector3.new(rng:NextNumber(), rng:NextNumber(), rng:NextNumber())
+			)
+		end
+		if i % burst.tagEvery == 0 then
+			p:AddTag(Shared.TAGS[rng:NextInteger(1, #Shared.TAGS)])
+		end
+		p.Parent = model
+	end
+	model:SetAttribute("parts", burst.parts)
+	return model
+end
+
+const function startBursts(player: Player, variant: string, seed: number, durationS: number)
+	const burst = Shared.BURSTS[variant]
+	const rng = Random.new(seed)
+	const world = Instance.new("Folder")
+	world.Name = Shared.WORLD_FOLDER
+	world.Parent = Workspace
+	const b: BurstSession = {
+		player = player,
+		burst = burst,
+		rng = rng,
+		world = world,
+		template = if burst.parts > 0 then buildTemplate(burst, rng) else nil,
+		current = nil,
+		sent = 0,
+		timeout = nil :: any,
+	}
+	b.timeout = task.delay(
+		math.min(durationS, Shared.MAX_DURATION_S) + Shared.SAFETY_MARGIN_S,
+		function()
+			warn(`[Styx] replication for {player.Name} ran past its duration; stopping`)
+			stop(player)
+		end
+	)
+	burstSessions[player] = b
+	print(`[Styx] replication {variant} ready for {player.Name} (seed {seed}, {durationS} s)`)
+	control:FireClient(player, "started", {
+		variant = variant,
+		burst_parts = burst.parts,
+		burst_events = burst.events,
+		records_per_event = burst.records,
+	})
+end
+
+-- Send one burst. Every event carries its burst number, index and the burst's event count, so
+-- the client knows when all of it has arrived.
+const function sendBurst(player: Player)
+	const b = burstSessions[player]
+	if not b then
+		return
+	end
+	b.sent += 1
+	const id = b.sent
+	if b.template then
+		if b.current then
+			b.current:Destroy()
+		end
+		const model = b.template:Clone()
+		model.Name = `Burst{id}`
+		model:SetAttribute("burst", id)
+		model.Parent = b.world
+		b.current = model
+	else
+		const rng = b.rng
+		for i = 1, b.burst.events do
+			const records = table.create(b.burst.records)
+			for r = 1, b.burst.records do
+				records[r] = {
+					id = rng:NextInteger(1, 1e6),
+					name = word(rng, 8),
+					pos = Vector3.new(rng:NextNumber(), rng:NextNumber(), rng:NextNumber()),
+					alive = rng:NextNumber() < 0.5,
+				}
+			end
+			stream:FireClient(player, "burst", id, { i = i, n = b.burst.events, records = records })
+		end
+	end
+end
+
+const function clearBurst(player: Player)
+	const b = burstSessions[player]
+	if b and b.current then
+		b.current:Destroy()
+		b.current = nil
+	end
+	if b then
+		control:FireClient(player, "cleared", b.sent)
+	end
+end
+
 const function start(player: Player, variant: string, seed: number, durationS: number)
 	stop(player)
+	if Shared.BURSTS[variant] then
+		startBursts(player, variant, seed, durationS)
+		return
+	end
 	const tier = Shared.TIERS[variant]
 	const rng = Random.new(seed)
 	const world, pool, holders, physics = buildWorld(tier, rng)
@@ -422,10 +578,14 @@ const function onControl(
 )
 	if command == "stop" then
 		stop(player)
+	elseif command == "burst" then
+		sendBurst(player)
+	elseif command == "clear" then
+		clearBurst(player)
 	elseif
 		command == "start"
 		and typeof(variant) == "string"
-		and Shared.TIERS[variant] ~= nil
+		and (Shared.TIERS[variant] ~= nil or Shared.BURSTS[variant] ~= nil)
 		and typeof(seed) == "number"
 		and seed == seed
 		and typeof(durationS) == "number"
