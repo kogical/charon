@@ -106,12 +106,12 @@ Everything replicated sits 9,000 studs behind the lobby camera, so it is never d
 
 #### Bursts: `parts` and `events`
 
-On `start`, the server builds the burst from the run seed. `Control("burst")` sends it at once:
+On `start`, the server builds the burst from the run seed. `Control("burst", variant, n)` sends it at once, labelled with the client's burst number `n`. The client numbers its bursts, the server ignores a request for another variant's session, and the client cancels its burst loop when the scene ends: a stray request from the `parts` scene once landed in the `events` session and shifted every later `events` burst by one, so none of them ever matched. The server's `sent` acknowledgement must carry the exact burst number:
 
 | Variant | One burst |
 |---|---|
 | `parts` | A clone of a prebuilt model of 3,000 anchored parts (seeded sizes, colours, materials and rotations), parented into `Workspace.StyxReplicationWorld` in one step. Every 4th part carries three attributes (number, string, Vector3) and every 8th a tag. `Control("clear")` destroys it again |
-| `events` | 200 reliable `Stream` events fired in one server frame, each with its burst number, index, the burst's event count, and 4 table records. Reliable events queue behind the per-player bandwidth: 1,500 × 8 records didn't fully arrive in 10 s on a live server, and on some servers Sober got 500 × 4 more than 10 s late while a 3,000-part burst arrived in 0.25 s (Sober runs the Android build; the server may budget remote events per platform) |
+| `events` | 500 reliable `Stream` events fired in one server frame, each with its burst number, index, the burst's event count, and 4 table records. Reliable events queue behind the per-player bandwidth: 1,500 × 8 records didn't fully arrive in 10 s on a live server |
 
 Both sizes are provisional until calibrated on a live server.
 
