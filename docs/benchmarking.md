@@ -157,6 +157,7 @@ The client prints one line per event, `STYX ` followed by JSON (`HttpService:JSO
 | `fps_series` | `fps`: frames in each whole second since the first `RenderStepped` the script saw (the cold-start ramp) |
 | `summary` | `scene_fps` (per scene), `score` |
 | `done` | |
+| `part` | `id`, `i`, `n`, `chunk`: one piece of an event too long for one log line (over 700 characters of JSON; the web client cuts lines at about 970). Join the `chunk`s of one `id` in order of `i` and decode the result as the original event. Parts carry no `suite` or `run` fields |
 
 An on-screen results panel shows the same numbers at the end.
 
