@@ -1,10 +1,12 @@
 # Charon CPU Performance Audit & Optimization Roadmap
 
-> **Status**: Read-only audit, 100% consensus reached after independent audits and two rounds of cross-checking between Claude Opus 5.5 (Medium) and Gemini 4 Neon (Medium). All claims were verified directly against the codebase and `wasmtime 51.0.1` / `wgpu-core 31.0.1` crate sources rather than `docs/`.
+> **Status**:
+> - **Tiers 0–3 findings**: Read-only audit, 100% consensus reached after independent audits and two rounds of cross-checking between Claude Opus 5.5 (Medium) and Gemini 4 Neon (Medium). Claims were verified directly against the codebase and `wasmtime 51.0.1` / `wgpu-core 31.0.1` crate sources rather than `docs/`.
+> - **Target Direction (Bold Rewrite)**: User-chosen conceptual strategy (reviewed with caveats by Opus 5.5); not yet validated against Styx. Finer implementation details will be resolved during implementation.
 
 ## Executive Summary
 
-Charon's losses on CPU-bound workloads split into **three distinct buckets**:
+Charon's losses on CPU-bound workloads split into **three distinct buckets** (see **Target Direction** below for the planned architectural response rather than incremental Cranelift tuning):
 
 1. **Pure Wasm CPU codegen, TLB pressure & futex contention** (`luau`, `physics`, simulation): Cranelift defaults (`Inlining::No`, Spectre table guards, lazy table init), 403 MB `.cwasm` iTLB misses, Wasmtime's single global futex lock (`ParkingSpot`), and ultimately Cranelift vs. V8 TurboFan / LLVM `-O3`.
 2. **Host-side rendering & GPU encoding overhead** (`town`, `geometry`, `effects`): per-call Vulkan staging buffer allocations in `wgpu-core`, synchronous inline `wgpu` validation on the Wasm render thread, and per-draw-call `Arc` / `Vec` / hash-table overhead.
@@ -20,26 +22,30 @@ Rather than incrementally micro-tuning Cranelift/Wasmtime, the intended directio
 
 Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every Cranelift/Wasmtime-specific workaround** and unlocks cleaner versions of several Tier 2/3 items automatically:
 
-- **User-space fibers (`corosensei`, ~10 ns switch) become 100% sound.** The only reason raw `corosensei` crashed under Wasmtime was Wasmtime's internal `CallThreadState` TLS linked list. With native LLVM-compiled code, there is no Wasmtime runtime — fibers run on one OS thread per engine pthread via `corosensei` with **zero** `call_async` rewrite.
-- **Native Linux `futex` replaces Wasmtime's global `ParkingSpot` lock.** `memory.atomic.wait32`/`notify` lower straight to `futex(FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE)` on shared linear memory.
+- **User-space fibers (`corosensei`, est. ~10–50 ns switch) become viable without Wasmtime `call_async`.** The Wasmtime `CallThreadState` blocker goes away, though `wasm2c`'s own per-thread runtime state (trap `jmp_buf`, exception state, call-depth counter) must be made per-fiber or saved/restored on switch, per-fiber instance vs. global save/restore must be chosen (today `fiber.rs:13-15` gives each fiber its own instance + stack pointer/limits), and trap/unwind semantics across mixed C/Rust frames must be defined (see Risk #3).
+- **Native Linux `futex` replaces Wasmtime's global `ParkingSpot` lock.** Replace `wasm2c`'s built-in wait/notify with `futex(FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE)` on shared linear memory, fronted by a zero-waiters fast-path counter so uncontended `notify` skips the syscall. Note that Linux `futex` is 32-bit only, so `wait64` still needs a fallback.
 - **Zero-trampoline Wasm↔Host calls.** Every import becomes a direct `extern "C"` call into Rust (no `Caller`, no `TypedFunc`, no `ValRaw`).
-- **Standard ELF PGO, `llvm-bolt`, and 2 MiB huge pages.** Standard toolchain passes apply directly to the compiled `.so` instead of working around `.cwasm`.
+- **Standard ELF PGO, `llvm-bolt`, and 2 MiB huge pages.** Standard toolchain passes apply to the compiled `.so` instead of working around `.cwasm`. Note that `dlopen`'d `.so` code gets **no THP by default** on Linux either — just like `.cwasm` in 2.4, huge-paging `.so` code still requires `CONFIG_READ_ONLY_THP_FOR_FS` + `MADV_COLLAPSE` or remapping the code segment into anonymous memory.
 
 ### Superseded vs. Still Applicable Under the Bold Plan
 
 | Dropped / Superseded (Wasmtime-only) | Replaced By | Still Required (Host / GPU / Pacing) |
 |---|---|---|
-| **1.3** Cranelift inlining / Spectre / `table_lazy_init` | LLVM `-O3 -march=native` + PGO + BOLT (**3.3**) | **0.1, 0.2** Benchmark hygiene & non-blocking logs |
-| **2.3** Wasmtime `ParkingSpot` fork | Native Linux `futex` in LLVM runtime | **1.1, 1.2** `&'static Runtime`, rAF fixed grid + 0 ms uncapped |
-| **2.4** `.cwasm` `Module::deserialize` huge pages | Standard ELF huge pages + `MADV_HUGEPAGE` on linear memory | **1.4–1.9** `U32Hasher`, `gpu/imports.rs` cleanup, `asmconst`, `embind`, `Queue`/mailbox, VFS/OPFS |
-| **2.5, 3.2** Fiber OS-thread tuning / Wasmtime `call_async` | Direct `corosensei` user-space fibers (~10 ns switch) | **2.1, 2.2** Persistent GPU upload ring, `wgpu-poll` fix |
-| **3.5** Wasm binary patching for trivial imports | Direct `extern "C"` calls (and LTO/inlining) | **3.1 / 3.4** Async GPU wire thread and/or Google Dawn (`skip_validation`) |
+| **1.3** Cranelift inlining / Spectre / `table_lazy_init` | LLVM `-O3 -march=native` + PGO + BOLT (**3.3**) | **0.1, 0.2** Benchmark hygiene & non-blocking logs *(note: `imp!` unwrap in 0.1 is Wasmtime glue)* |
+| **2.3** Wasmtime `ParkingSpot` fork | Native Linux `futex` + waiter-count fast path (`wait64` fallback) | **1.1, 1.2** `&'static Runtime`, rAF fixed grid + 0 ms uncapped |
+| **2.4** `.cwasm` `Module::deserialize` huge pages | `.so` `MADV_COLLAPSE` / anon-remap + `MADV_HUGEPAGE` on linear memory | **1.4–1.9** `U32Hasher`, `gpu/imports.rs` cleanup, `asmconst`, `embind`, `Queue`/mailbox, VFS/OPFS *(note: `TypedFunc`/`call_indirect_typed` caches in 1.5 & 1.7 are Wasmtime glue — build on the new import layer or treat as fallback-only)* |
+| **2.5, 3.2** Fiber OS-thread tuning / Wasmtime `call_async` | Direct `corosensei` user-space fibers (with per-fiber runtime state) | **2.1, 2.2** Persistent GPU upload ring, `wgpu-poll` fix |
+| **2.6** Wasmtime `exnref`/`gc-drc` diagnostic | LLVM/`wasm2c` EH implementation | **3.1 or 3.4** Async GPU wire thread **or** Google Dawn (`skip_validation`) — pick one after measuring 1.5 + 2.1 |
+| **3.3.1** Wasmtime function reordering | Standard ELF/BOLT layout on `.so` | |
+| **3.5** Wasm binary patching (and its Cranelift-inlining rationale) | Direct `extern "C"` calls (and LTO/inlining) | |
 
 ### Key Risks to Spike Upfront
 
-1. **`exnref` + `threads` + `simd128` support**: `WebClient.wasm` uses the newer `exnref` Wasm EH proposal. Spike this first on a minimal slice to confirm whether `wasm2c` / `w2c2` / LLVM AOT supports it directly or needs `exnref` lowering (`setjmp`/`longjmp` or C++ EH).
-2. **Backend trait + Cranelift fallback**: Keep Wasmtime behind a thin backend trait so Charon can still boot instantly on Cranelift while the LLVM `.so` compiles in the background on a new client version — and so Styx has a 1:1 A/B oracle to catch miscompilations or regressions.
-3. **Don't neglect the GPU/host side**: LLVM solves pure CPU (`luau`, `physics`, simulation), but draw-call-heavy scenes (`town`, `geometry`, `effects`) still require **1.5 + 2.1 + 3.1** (or **3.4** Google Dawn) so `wgpu-core` doesn't become the new wall.
+1. **`try_table` / `exnref` + `threads` + `simd128` support**: `WebClient.wasm` uses the newer `exnref` Wasm EH proposal (not legacy `try`/`catch`). `wasm2c`'s exception support centers on legacy EH and `w2c2` lacks threads and EH. Spike `try_table`/`exnref` + atomics + SIMD128 first on a minimal slice — if neither supports `exnref`, a custom Wasm→Wasm EH-lowering pass is a project in itself.
+2. **Backend-agnostic import layer (not actually "thin")**: Today the host is tightly coupled to Wasmtime (~210 `imp!` imports, 19 `Caller<` sites, 15 `func_wrap` sites, 26 files importing `wasmtime::`). Keeping Wasmtime/Cranelift as an instant-boot fallback and 1:1 A/B oracle requires decoupling imports upfront into a backend-agnostic layer (passing `&mut Ctx`, raw memory base, and an export table instead of `Caller`).
+3. **`longjmp` / panic unwinding across mixed C and Rust frames**: Today `fiber.rs:10-11` destroys a fiber by resuming it into `unreachable` and swallowing the trap. Under `wasm2c`, a trap is a C `longjmp`, while `corosensei`'s forced unwind is a Rust panic — neither can safely cross mixed `wasm2c` C frames and Rust import frames. The same hazard applies to any trap or exception raised inside a re-entrant import (`host_malloc`, `embind`, etc.).
+4. **Local compile cost & PGO/BOLT profile staleness per client version**: 104 MB of Wasm expands to gigabytes of C (~156k functions). Because the compiled `.so` is derived from engine code and cannot be distributed, it must compile on the user's machine — making Clang a runtime dependency, with `-O3` + ThinLTO potentially taking a very long time and tens of GB of RAM on every Roblox update. PGO and BOLT profiles are keyed to function names/indices that shift every update, so treat PGO/BOLT as one-off experiments unless a profile-matching strategy exists.
+5. **Don't neglect the GPU/host side**: LLVM solves pure CPU (`luau`, `physics`, simulation), but draw-call-heavy scenes (`town`, `geometry`, `effects`) still require **1.5 + 2.1 + 2.2** and then **3.1 or 3.4** so `wgpu-core` doesn't become the new wall. These have zero dependency on LLVM and can run in parallel or ahead of the LLVM spike.
 
 ---
 
@@ -109,7 +115,7 @@ Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every 
   - Sweep `"wasmtime_inlining_small_callee_size"` (default 50) and `"wasmtime_inlining_sum_size_threshold"` (default 2000) directly via `unsafe { config.cranelift_flag_set(...) }` — verified supported in `wasmtime-internal-cranelift-51.0.1/src/builder.rs:89-94` with no `[patch.crates-io]` required. **Caveat**: verify `cwasm_path` changes between threshold values during sweeps so you don't accidentally benchmark a stale `.cwasm`.
   - Disable table Spectre guards: `unsafe { config.cranelift_flag_set("enable_table_access_spectre_mitigation", "false") }`. (Heap Spectre mitigation is already irrelevant due to the 4 GiB reservation + 2 GiB guard.)
   - A/B test `.table_lazy_init(false)` (eager init runs once per pooled worker, removing the sentinel branch from every `call_indirect`).
-- **Expected Impact & Risk**: Medium-high (5–15% on pure Wasm CPU-bound `luau` and `physics`). Tradeoffs: longer first-time compile, larger `.cwasm` (watch iTLB — pair with 2.4), reduced Spectre sandboxing (acceptable for a single-engine desktop client).
+- **Expected Impact & Risk**: Medium-high (est. 5–15% on pure Wasm CPU-bound `luau` and `physics`). Tradeoffs: longer first-time compile, larger `.cwasm` (watch iTLB — pair with 2.4), reduced Spectre sandboxing (acceptable for a single-engine desktop client).
 
 ### 1.4 Fix `U32Hasher` alignment bug
 - **Where**: `crates/charon-host/src/gpu/mod.rs:77-94` (`U32Hasher`, used by `Objects` and `Fibers::parked`)
@@ -216,7 +222,7 @@ Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every 
 - **Proposed Solution**:
   - Load `.cwasm` with `Module::deserialize(&bytes)` (anonymous mmap), align `module.image_range()` inward to 2 MiB boundaries, and call `madvise(MADV_HUGEPAGE)` + best-effort `madvise(MADV_COLLAPSE)` (Linux 6.1+, ignoring `EINVAL`/`ENOMEM`). Verify with `perf stat -e iTLB-load-misses`.
   - Also call `madvise(MADV_HUGEPAGE)` on `SharedMemory`'s base/len right after `SharedMemory::new`.
-- **Expected Impact & Risk**: Medium-high (3–10% across *all* CPU-bound scenes from iTLB relief). Low risk (~100–200 ms added to startup vs. 7 ms `deserialize_file`).
+- **Expected Impact & Risk**: Medium-high (est. 3–10% across *all* CPU-bound scenes from iTLB relief). Low risk (~100–200 ms added to startup vs. 7 ms `deserialize_file`).
 
 ### 2.5 Incremental `fiber.rs` locality & contention tuning
 - **Where**: `crates/charon-host/src/fiber.rs:44-384`
@@ -243,7 +249,7 @@ Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every 
 
 ### 3.2 Same-Thread User-Space Fibers via Wasmtime `call_async`
 - **Where**: `crates/charon-host/src/fiber.rs` + ~25–35 re-entrant imports (`host_malloc`/`free`, `new_id`, `embind`, `getMappedRange`, `sighandler`, `thread_init`)
-- **Bottleneck**: Even tuned OS-thread handoffs (2.5) can't match a ~50–200 ns same-core user-space fiber switch. Note that `docs/architecture.md`'s reason for rejecting Wasmtime async ("multiple suspended calls on one store") is **outdated** — Charon already gives each fiber its own pooled `Store<Ctx>`.
+- **Bottleneck**: Even tuned OS-thread handoffs (2.5) can't match an est. ~50–200 ns same-core user-space fiber switch. Note that `docs/architecture.md`'s reason for rejecting Wasmtime async ("multiple suspended calls on one store") is **outdated** — Charon already gives each fiber its own pooled `Store<Ctx>`.
 - **Proposed Solution**: Keep one pooled `Store<Ctx>` per fiber, run a tiny single-threaded executor per engine pthread, run each fiber as `call_async(fiber_entry)`, and convert the ~25–35 imports that re-enter Wasm to `func_wrap_async` + `call_async(..).await`. Wasmtime's internal fiber runtime safely saves/restores `CallThreadState` TLS chains while keeping `Inlining::Yes` and `Send` stores.
   *(Wasm native `stack_switching` (`cont.new`/`switch`) is an alternative research spike, but currently requires `Inlining::No` and store-bound continuations.)*
 - **Expected Impact & Risk**: High on fiber/scheduler-heavy workloads if `samply` shows fiber switching remains hot after 2.5. High effort.
@@ -257,7 +263,7 @@ Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every 
      - Full LLVM codegen, zero-trampoline C ABI host calls, and PGO/BOLT. Keep Wasmtime/Cranelift as the instant-boot fallback while the `.so` compiles (or serve cached `.so` per client version).
      - **Spike first**: verify `exnref` + `threads` + `simd128` + native fiber stack switching (`ucontext`/asm) on a minimal Luau slice before committing.
   3. **Alternative**: Evaluate `wamr` AOT / `wasmer-llvm` if they support `exnref` + `threads` + `simd128`.
-- **Expected Impact & Risk**: **Transformative (30%–100%+ on `luau` & `physics`)** — the only path that can convincingly beat V8 TurboFan and approach native Roblox CPU speed. High effort & long compile times per client version.
+- **Expected Impact & Risk**: **Transformative (est. 30%–100%+ on `luau` & `physics`)** — the only path that can convincingly beat V8 TurboFan and approach native Roblox CPU speed. High effort & long compile times per client version.
 
 ### 3.4 Replace `wgpu` with Google Dawn (`webgpu_dawn` + `skip_validation`)
 - **Where**: `crates/charon-host/src/gpu/`
@@ -277,7 +283,7 @@ Dropping Wasmtime/Cranelift as the primary execution backend **supersedes every 
 
 Save the benchmarking agent from dead ends:
 
-- **Raw `corosensei` under synchronous Wasmtime**: **UNSOUND / CRASHES.** Wasmtime 51 maintains a thread-local linked list of stack-allocated `CallThreadState` activations (`traphandlers.rs:753-757`, release `assert!(core::ptr::eq(head, self))`). Switching stacks without Wasmtime's crate-internal `AsyncWasmCallState::push/restore` panics on the first interleaved return and breaks trap attribution. Use **3.2 (`call_async`)** instead.
+- **Raw `corosensei` under synchronous Wasmtime**: **UNSOUND / CRASHES.** Wasmtime 51 maintains a thread-local linked list of stack-allocated `CallThreadState` activations (`traphandlers.rs:753-757`, release `assert!(core::ptr::eq(head, self))`). Switching stacks without Wasmtime's crate-internal `AsyncWasmCallState::push/restore` panics on the first interleaved return and breaks trap attribution. Use **3.2 (`call_async`)** instead (under the Wasmtime fallback only).
 - **`Linker::func_new_unchecked`**: **No gain.** `func_wrap` is already Wasmtime's typed fast path; `func_new_unchecked` is only the dynamic `ValRaw`-slice form of `func_new`.
 - **Removing `catch_unwind` in `gpu/imports.rs` `soft()`**: Table-driven unwinding is essentially zero-cost on the happy path; not a bottleneck.
 - **Patching `env.memory` `min == max` in `module.rs`**: Bounds checks are already elided by the 4 GiB reservation and base pointer is already read-only for shared memory (`memory_may_move == false`). Only constant-folds rare `memory.size` calls while breaking dynamic `--memory-mb`.
@@ -292,14 +298,17 @@ Save the benchmarking agent from dead ends:
 
 ### Primary Path: Bold "Third-Eye" Rewrite (Validate Every Milestone on Styx)
 
-1. **Clean baseline**: **0.1** (benchmark without `--import-timing` + fix `CallTimer`) + **0.2** (non-blocking logs with `.lossy(false)` and flush before `_exit`) + **1.2** (rAF fixed grid + uncapped 0 ms) + **1.1** (`&'static Runtime`). Record clean Styx baseline numbers across all scenes (`luau`, `physics`, `town`, `geometry`, `effects`).
-2. **LLVM AOT backend spike & rollout (3.3)**:
-   - Spike `wasm2c` / `w2c2` / LLVM AOT on `exnref` + `threads` + `simd128` behind a thin backend trait (keeping Wasmtime/Cranelift as instant-boot fallback and A/B oracle).
-   - Wire native Linux `futex` for `memory.atomic.wait32`/`notify`, direct `extern "C"` host imports, and **`corosensei` same-thread user-space fibers** (~10 ns switches).
-   - Validate against Styx (`luau`, `physics`), then layer on **PGO + `llvm-bolt` + 2 MiB huge pages** (both `.so` and linear memory).
-3. **GPU CPU overhaul**: Implement **1.5** (`gpu/imports.rs` split passes, stack offsets, cached `TypedFunc`, no-op debug groups) + **2.1** (persistent host upload ring) + **2.2** (`wgpu-poll`) + **3.1** (async GPU wire thread) — or evaluate going directly to **3.4** (Google Dawn `webgpu_dawn` + `skip_validation`). Validate on `town`, `geometry`, `effects`.
-4. **Remaining host polish**: **1.4** (`U32Hasher` fix), **1.6** (`asmconst` pre-classify), **1.7** (`embind` cache), **1.8** (`Queue` notify + mailbox coalescing), **1.9** (VFS/OPFS direct reads), plus optional **1.10** (Tokio worker cap, `mimalloc`, input coalescing).
+1. **Clean baseline & real-game profiling**: **0.1** (benchmark without `--import-timing` + fix `CallTimer`) + **0.2** (non-blocking logs with `.lossy(false)` and flush before `_exit`) + **1.2** (rAF fixed grid + uncapped 0 ms) + **1.1** (`&'static Runtime`). Record clean Styx baseline numbers across all scenes (`luau`, `physics`, `town`, `geometry`, `effects`) **and** profile a real target game (e.g., Brookhaven) to confirm which bucket actually dominates.
+2. **GPU CPU overhaul (independent / parallel track — low risk, sure wins)**:
+   - Implement **1.5** (`gpu/imports.rs` split passes, stack offsets, no-op debug groups; note `TypedFunc` caching is Wasmtime glue) + **2.1** (persistent host upload ring) + **2.2** (`wgpu-poll`). Validate on `town`, `geometry`, `effects`.
+   - **Decision gate (3.1 vs. 3.4)**: After 1.5 + 2.1, measure how much render-thread time is still spent in `wgpu-core` validation/recording. Pick **either** **3.1** (async GPU wire thread) **or** **3.4** (Google Dawn `webgpu_dawn` + `skip_validation`) — not both.
+3. **LLVM AOT backend spike & rollout (3.3)**:
+   - **3a. Backend-agnostic import layer**: Decouple host imports from `wasmtime::Caller` so imports take `&mut Ctx`, a raw memory base, and an export table (keeping Wasmtime/Cranelift as an instant-boot fallback and 1:1 A/B oracle).
+   - **3b. `try_table`/`exnref` + `threads` + `simd128` spike**: Validate the transpiler/LLVM path on a minimal slice and benchmark local compile time/RAM before committing.
+   - **3c. Rollout**: Wire native Linux `futex` (with zero-waiters fast path + `wait64` fallback), direct `extern "C"` host imports, and **`corosensei` same-thread user-space fibers** (with per-fiber runtime state and safe destroy/trap semantics across C/Rust frames).
+   - Validate against Styx (`luau`, `physics`), then evaluate `.so` huge pages (`MADV_COLLAPSE` / anon-remap) + linear memory `MADV_HUGEPAGE`, and treat **PGO + `llvm-bolt`** as one-off experiments unless a cross-version profile strategy is built.
+4. **Remaining host polish**: **1.4** (`U32Hasher` fix), **1.6** (`asmconst` pre-classify), **1.7** (`embind` cache — targeting the backend-agnostic layer), **1.8** (`Queue` notify + mailbox coalescing), **1.9** (VFS/OPFS direct reads), plus optional **1.10** (Tokio worker cap, `mimalloc`, input coalescing).
 
 ### Fallback Path (Only If the LLVM Spike Is Blocked)
 
-If `exnref` or compile-time constraints temporarily block the LLVM backend, run the Wasmtime-specific items in order: **1.3** (`Inlining::Yes` + `cranelift_flag_set` threshold sweep + table Spectre off + `table_lazy_init(false)`) → **2.4** (`.cwasm` + linear memory huge pages) → **2.3** (`ParkingSpot` sharding / Linux `futex`) → **2.5** / **3.2** (fiber tuning → Wasmtime `call_async`), alongside steps 1, 3, and 4 above.
+If `try_table`/`exnref` or local compile-time constraints block the LLVM backend, run the Wasmtime-specific items in order: **1.3** (`Inlining::Yes` + `cranelift_flag_set` threshold sweep + table Spectre off + `table_lazy_init(false)`) → **2.4** (`.cwasm` + linear memory huge pages) → **2.3** (`ParkingSpot` sharding / Linux `futex`) → **2.5** / **3.2** (fiber tuning → Wasmtime `call_async`), alongside steps 1, 2, and 4 above.
