@@ -72,7 +72,9 @@ export type Burst = {
 const BURSTS: { [string]: Burst } = {
 	-- Provisional sizes: calibrated on a live server before the suite version is final.
 	parts = { parts = 3000, attributeEvery = 4, tagEvery = 8, events = 0, records = 0 },
-	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 1500, records = 8 },
+	-- Sized to arrive within about a second: reliable events queue behind the per-player
+	-- bandwidth, and 1,500 × 8 records didn't fully arrive in 10 s on a live server.
+	events = { parts = 0, attributeEvery = 0, tagEvery = 0, events = 500, records = 4 },
 }
 
 const Replication = {

@@ -20,10 +20,10 @@ Styx measures frame rate, frame pacing, draw-call throughput, physics, replicati
 
 Each render scene runs a 5-second warm-up followed by a 30-second measured camera pass, timed by wall clock so every client sees the same frame at the same second.
 
-- **Town** — An 8×8 city grid with ~260 buildings, 144 shadow-casting streetlights, 256 unique-mesh kerb props, 96 walking humanoid NPCs, and 48 driving cars. Models a busy roleplay map under Future lighting.
+- **Town** — An 8×8 city grid with ~260 buildings, 144 shadow-casting streetlights, 256 unique-mesh kerb props, 160 walking humanoid NPCs, and 80 driving cars. Models a busy roleplay map under Future lighting.
 - **Geometry** — Three tiers (10k, 50k, and 200k anchored parts) mixing plain materials, textured materials, and clones of 200 / 700 / 2,300 unique meshes to scale draw calls, plus a 48-layer transparent overdraw stack and voxel terrain.
 - **Effects** — 224 shadow-casting PointLights and SpotLights (half moving), 120 particle emitters, and 3,000 UI elements updating every frame.
-- **Physics** — 1k and 2k unanchored parts in a walled pit driven by a precomputed, seeded impulse schedule applied by elapsed time.
+- **Physics** — 1.5k and 2k unanchored parts in a walled pit driven by a precomputed, seeded impulse schedule applied by elapsed time.
 - **Replication** — How long a client stalls when a lot arrives at once: thousands of parts parented in one step, or a volley of remote events. A busy game's steady traffic (property, attribute and tag churn, remote events, server-owned physics) runs as context. This measures what replication costs the client, not ping or network latency, which depend on your region and connection. It is reported on its own, outside the overall score.
 - **Luau** — Microbenchmarks covering allocation and GC, coroutines and task scheduling, engine API calls, and pure compute, reported in operations per second.
 
