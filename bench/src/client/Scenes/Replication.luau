@@ -229,6 +229,9 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 	-- ones from a timed-out burst).
 	local ackedId = 0
 	local strayEvents = 0
+	-- When each burst was requested, and the latest a burst event arrived after its request.
+	const requestedAt: { [number]: number } = {}
+	local latestMs = 0
 	-- Frame times (ms) while `recording`.
 	const frames: { number } = {}
 	local recording = false
@@ -269,6 +272,10 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 		stream.OnClientEvent:Connect(function(kind: unknown, id: unknown, payload: unknown)
 			if kind ~= "burst" or typeof(payload) ~= "table" then
 				return
+			end
+			const askedAt = if typeof(id) == "number" then requestedAt[id] else nil
+			if askedAt then
+				latestMs = math.max(latestMs, (os.clock() - askedAt) * 1000)
 			end
 			if id ~= currentId then
 				strayEvents += 1
@@ -348,6 +355,7 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 		table.clear(frames)
 		recording = true
 		const requestAt = os.clock()
+		requestedAt[currentId] = requestAt
 		control:FireServer("burst")
 		while active and doneAt == nil and os.clock() - requestAt < Shared.BURST_TIMEOUT_S do
 			task.wait()
@@ -450,6 +458,7 @@ const function buildBurstAsync(variant: string, run: Types.Run): Types.Built
 					timed_out = timedOut,
 					server_acked = acked,
 					stray_events = strayEvents,
+					latest_event_ms = round2(latestMs),
 					excess_ms = round2(median(pick(function(r)
 						return if r.timedOut then nil else r.excessMs
 					end))),
