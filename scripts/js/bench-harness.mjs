@@ -16,6 +16,8 @@
 //   --scenes a,b,…         scenes to run (clients without launchData run all of them)
 //   --cold                 start each pass from empty caches where that is safe (charon,
 //                          Chromium); other clients are run warm and noted
+//   --window               show the nested gamescope window (default: gamescope's headless
+//                          backend, so nothing appears on the desktop; rendering is the same)
 //   --no-gamescope         run without gamescope (results are marked non-standard)
 //   --hello-timeout S      seconds to wait for the place to start (default 300)
 //   --run-timeout S        seconds to wait for a pass to finish (default 2400)
@@ -36,7 +38,7 @@ import { makeOutput, sleep, stateDir, timestamp, which } from './bench/util.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const STYX_PLACE = '88977160148247';
-const BOOLEAN = new Set(['no-warmup', 'vsync', 'cold', 'no-gamescope', 'save', 'no-save', 'json', 'help']);
+const BOOLEAN = new Set(['no-warmup', 'vsync', 'cold', 'no-gamescope', 'window', 'save', 'no-save', 'json', 'help']);
 const REPEATABLE = new Set(['chromium-flag']);
 const PASS_GAP_MS = 5000;
 
@@ -73,13 +75,19 @@ const parseSize = (s) => {
 };
 
 // Wrap a command in a nested gamescope at the run's resolution, so compositor scaling and
-// window clamping are identical for every client. Uncapped runs allow immediate flips so
-// gamescope itself doesn't pace the client.
-function makeWrap(useGamescope, size, vsync) {
+// window clamping are identical for every client. By default gamescope uses its headless
+// backend: clients still render and present on the GPU, but no window appears. Uncapped runs
+// allow immediate flips so gamescope itself doesn't pace the client.
+function makeWrap(useGamescope, size, vsync, showWindow) {
   if (!useGamescope) return (cmd, args) => [cmd, args];
   return (cmd, args) => [
     'gamescope',
-    ['-W', String(size.w), '-H', String(size.h), '-w', String(size.w), '-h', String(size.h), ...(vsync ? [] : ['--immediate-flips']), '--', cmd, ...args],
+    [
+      ...(showWindow ? [] : ['--backend', 'headless']),
+      '-W', String(size.w), '-H', String(size.h), '-w', String(size.w), '-h', String(size.h),
+      ...(vsync ? [] : ['--immediate-flips']),
+      '--', cmd, ...args,
+    ],
   ];
 }
 
@@ -230,7 +238,7 @@ async function cmdRun(opts, out) {
   const useGamescope = !opts['no-gamescope'];
   if (useGamescope && !(await which('gamescope')))
     throw new Error('gamescope not found: install it (sudo pacman -S gamescope) or pass --no-gamescope (non-standard)');
-  const wrap = makeWrap(useGamescope, size, !!opts.vsync);
+  const wrap = makeWrap(useGamescope, size, !!opts.vsync, !!opts.window);
   const names = opts.clients ? opts.clients.split(',').filter(Boolean) : Object.keys(CLIENTS);
   const explicit = !!opts.clients;
   for (const name of names) {
@@ -274,7 +282,7 @@ async function cmdRun(opts, out) {
         passes,
         warmup: !opts['no-warmup'],
         scenes_override: scenes,
-        mode: { size, vsync: !!opts.vsync, gamescope: useGamescope, cold: !!opts.cold },
+        mode: { size, vsync: !!opts.vsync, gamescope: useGamescope, headless: useGamescope && !opts.window, cold: !!opts.cold },
         env,
         clients: active.map(({ name, version, notes }) => ({ name, version, notes })),
       },
@@ -318,6 +326,7 @@ async function cmdRun(opts, out) {
   }
   const summary = await writeSummary(runDir, out);
   if (!out.json) process.stdout.write(`${await fs.readFile(path.join(runDir, 'summary.md'), 'utf8')}\n`);
+  if (Object.values(summary.clients).every((c) => c.passes_ok === 0)) throw new Error('no pass completed; see pass_failed above');
   await maybeSave(summary, opts, out);
 }
 
