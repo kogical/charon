@@ -112,18 +112,31 @@ function Config.withParams(launch: Launch, seed: number, warmupS: number, measur
 	}
 end
 
+-- Some clients hand the deep link's launchData over still percent-encoded (Sober does).
+const function percentDecode(s: string): string
+	return (
+		string.gsub(string.gsub(s, "%+", " "), "%%(%x%x)", function(hex: string): string
+			return string.char(tonumber(hex, 16) :: number)
+		end)
+	)
+end
+
+const function decodeObject(raw: string): { [string]: unknown }?
+	const ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	-- Type boundary: JSONDecode returns any; every field is checked by the caller.
+	return if ok and typeof(decoded) == "table" then decoded :: { [string]: unknown } else nil
+end
+
 -- Parse launchData. Anything missing or invalid falls back to the defaults (all scenes, auto).
 function Config.parseLaunch(raw: string): Launch
 	if raw == "" then
 		return defaults(false)
 	end
-	const ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not ok or typeof(decoded) ~= "table" then
-		warn("[Styx] launchData is not a JSON object; using defaults")
+	const data = decodeObject(raw) or decodeObject(percentDecode(raw))
+	if not data then
+		warn(`[Styx] launchData is not a JSON object; using defaults: {string.sub(raw, 1, 120)}`)
 		return defaults(true)
 	end
-	-- Type boundary: JSONDecode returns any; every field is checked below.
-	const data = decoded :: { [string]: unknown }
 	const scenes: { SceneId } = {}
 	const rawScenes = data.scenes
 	if typeof(rawScenes) == "table" then
