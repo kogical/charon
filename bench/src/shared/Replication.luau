@@ -25,7 +25,7 @@ export type Tier = {
 	-- Reliable RemoteEvent: small messages per tick, and a burst every BURST_EVERY_TICKS.
 	read reliablePerTick: number,
 	read burstSize: number,
-	-- UnreliableRemoteEvent: packed buffers, at most one per server frame.
+	-- UnreliableRemoteEvent: packed buffers at this rate (at most two per server frame).
 	read unreliableHz: number,
 	read unreliableBytes: number,
 	-- Unanchored server-owned parts kept moving by impulses (physics replication).

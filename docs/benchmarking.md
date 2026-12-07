@@ -107,7 +107,7 @@ Every write comes from one `Random` seeded with the run seed, in a fixed order p
 | Tags added on pool parts (oldest removed at the same rate) | 4 | 12 |
 | Reliable `Stream` messages (small mixed table) | 1 | 3 |
 | Reliable burst every 20 ticks (32-record table, 1 KiB string or 1 KiB buffer, cycling) | 4 | 8 |
-| `Fast` unreliable buffers, one per server frame at most (u32 sequence, f64 server clock, seeded bytes) | 30 Hz × 512 B | 60 Hz × 800 B |
+| `Fast` unreliable buffers, paced by elapsed time, at most two per server frame (u32 sequence, f64 server clock, seeded bytes) | 30 Hz × 512 B | 60 Hz × 800 B |
 | Server-owned unanchored balls in a walled box (`SetNetworkOwner(nil)`), impulses | 12, 1 | 36, 3 |
 
 Unreliable payloads stay under Roblox's 1,000-byte limit, and seeded bytes don't compress, so the size on the wire is close to the payload size. `light` targets roughly a busy game, about 40–50 KB/s received: Roblox's soft limit is about 50 KB/s per player, and going over it queues replication. `heavy` is meant to be the highest rate that still replicates cleanly, with no throttling, no unreliable drops and no growing send queue. Its numbers are provisional until they are calibrated on a live server: a Studio playtest runs the server locally, so it can't show throttling.
@@ -125,6 +125,8 @@ The result's `metrics` object covers the measured window only:
 | `property_changes_per_s`, `attribute_changes_per_s`, `tag_changes_per_s` | `Changed`, `AttributeChanged` and tag signals fired on the client |
 
 `info` has the tier, the pool sizes from the server, and `server`: what the server sent over the whole scene (`ticks`, `reliable_sent`, `unreliable_sent`, `property_writes`, `attribute_writes`, `tag_changes`, `spawned`). It has `error` when the server didn't start or didn't confirm the stop.
+
+In a Studio playtest (server and client in one process), `Stats.DataReceiveKbps` and `PhysicsReceiveKbps` read 0 on both sides, and the client's `DataSendKbps` tracks the incoming traffic instead. Read the `Stats` fields from live servers only. The scene's own counts (events, bytes, loss) are correct in Studio: on 2026-12-07 they matched the server's send counts, with 30 and 60 unreliable packets/s, 0 % loss, and about 20 KB/s (`light`) and 59 KB/s (`heavy`) of remote payload, before property replication.
 
 ### Metrics
 
@@ -186,6 +188,8 @@ just player run --window --cache .cache --cookie-file .secrets/roblosecurity --p
 ```
 
 ### Building and publishing
+
+For live editing, `just bench-rojo start` runs `rojo serve` for `bench/` in a supervised tmux session (restarted on crash; `status`, `watch`, `logs`, `events`, `stop`), then press Connect in Studio's Rojo plugin. Reconnect after any restart.
 
 `just bench-place` builds `.cache/styx/styx.rbxl`. Open it in Studio and publish it to its own experience. Rojo sets `Workspace.StreamingEnabled = false`, `HttpService.HttpEnabled = false` and `Lighting.Technology = Future`; check the rest by hand before every publish:
 

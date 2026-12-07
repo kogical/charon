@@ -356,8 +356,10 @@ const function start(player: Player, variant: string, seed: number, durationS: n
 		buffer.writeu8(payload, i, rng:NextInteger(0, 255))
 	end
 	local tickAcc = 0
-	local fastAcc = 0
-	const fastPeriod = 1 / tier.unreliableHz
+	-- Unreliable packets are paced by elapsed time (packets due since `fastStart`), not by an
+	-- accumulator, so frame jitter on the server doesn't lower the rate.
+	local fastStart = os.clock()
+	local fastBase = 0
 	const s: Session = {
 		player = player,
 		tier = tier,
@@ -385,9 +387,12 @@ const function start(player: Player, variant: string, seed: number, durationS: n
 			tickAcc -= TICK_S
 			step(s)
 		end
-		fastAcc = math.min(fastAcc + dt, fastPeriod)
-		if fastAcc >= fastPeriod then
-			fastAcc -= fastPeriod
+		const due = fastBase + math.floor((os.clock() - fastStart) * tier.unreliableHz)
+		if due - s.unreliableSent > MAX_CATCH_UP then
+			-- Too far behind (a long server stall): let the schedule slip.
+			fastBase = s.unreliableSent - math.floor((os.clock() - fastStart) * tier.unreliableHz)
+		end
+		for _ = 1, math.min(due - s.unreliableSent, 2) do
 			sendUnreliable(s)
 		end
 	end)
