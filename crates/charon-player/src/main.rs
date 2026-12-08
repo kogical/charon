@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -125,6 +124,9 @@ enum Command {
         /// Play silence (the engine's audio is still produced and consumed).
         #[arg(long)]
         mute: bool,
+        /// Forward WebGPU debug group markers (`pushDebugGroup`/`popDebugGroup`) to `wgpu`.
+        #[arg(long)]
+        gpu_debug_groups: bool,
     },
 }
 
@@ -155,6 +157,103 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
+enum LogMsg {
+    Bytes(Vec<u8>),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+static LOG_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<LogMsg>> =
+    std::sync::OnceLock::new();
+
+#[derive(Clone)]
+struct NonBlockingStdout {
+    tx: std::sync::mpsc::SyncSender<LogMsg>,
+}
+
+struct NonBlockingWriter {
+    tx: std::sync::mpsc::SyncSender<LogMsg>,
+    buf: Vec<u8>,
+}
+
+impl std::io::Write for NonBlockingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            let _ = self.tx.send(LogMsg::Bytes(chunk));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NonBlockingWriter {
+    fn drop(&mut self) {
+        let _ = std::io::Write::flush(self);
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for NonBlockingStdout {
+    type Writer = NonBlockingWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        NonBlockingWriter {
+            tx: self.tx.clone(),
+            buf: Vec::with_capacity(256),
+        }
+    }
+}
+
+/// Wait for the background stdout logger to drain before `_exit` bypasses `Drop`.
+fn flush_logs() {
+    if let Some(tx) = LOG_TX.get() {
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+        if tx.send(LogMsg::Flush(done_tx)).is_ok() {
+            let _ = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
+fn spawn_stdout_writer() -> NonBlockingStdout {
+    use std::io::Write as _;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<LogMsg>(4096);
+    let _ = LOG_TX.set(tx.clone());
+    let _ = std::thread::Builder::new()
+        .name("charon-log".into())
+        .spawn(move || {
+            let stdout = std::io::stdout();
+            let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    LogMsg::Bytes(bytes) => {
+                        let _ = out.write_all(&bytes);
+                        while let Ok(next) = rx.try_recv() {
+                            match next {
+                                LogMsg::Bytes(b) => {
+                                    let _ = out.write_all(&b);
+                                }
+                                LogMsg::Flush(done) => {
+                                    let _ = out.flush();
+                                    let _ = done.send(());
+                                }
+                            }
+                        }
+                        let _ = out.flush();
+                    }
+                    LogMsg::Flush(done) => {
+                        let _ = out.flush();
+                        let _ = done.send(());
+                    }
+                }
+            }
+            let _ = out.flush();
+        });
+    NonBlockingStdout { tx }
+}
+
 fn init_tracing(tracy: bool) -> anyhow::Result<()> {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
@@ -166,7 +265,7 @@ fn init_tracing(tracy: bool) -> anyhow::Result<()> {
         filter = filter.add_directive(format!("{}=trace", charon_host::prof::TARGET).parse()?);
     }
     let fmt = tracing_subscriber::fmt::layer()
-        .with_writer(std::io::stdout)
+        .with_writer(spawn_stdout_writer())
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()));
     let registry = tracing_subscriber::registry().with(filter).with(fmt);
     #[cfg(feature = "tracy")]
@@ -235,6 +334,7 @@ fn main() -> anyhow::Result<()> {
             wasm_profiler,
             tracy: _,
             mute,
+            gpu_debug_groups,
         } => {
             charon_host::audio::set_muted(mute);
             if status_json {
@@ -275,6 +375,7 @@ fn main() -> anyhow::Result<()> {
                 screenshot,
                 input,
                 window_size,
+                gpu_debug_groups,
             )
         }
     }
@@ -302,6 +403,7 @@ fn read_cookie(path: Option<&Path>, from_stdin: bool) -> anyhow::Result<Option<S
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     opts: &charon_host::LaunchOptions,
     cookie: Option<String>,
@@ -310,10 +412,13 @@ fn run(
     screenshot: Option<PathBuf>,
     input: Vec<script::Step>,
     window_size: Option<(u32, u32)>,
+    gpu_debug_groups: bool,
 ) -> anyhow::Result<()> {
     // The main thread is reserved for the window event loop, so tokio is built by hand and the
     // engine's main thread is a dedicated OS thread.
+    let io_workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
     let tokio = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(io_workers)
         .enable_all()
         .thread_name("charon-io")
         .build()?;
@@ -330,11 +435,11 @@ fn run(
         return Ok(());
     }
     let session = charon_host::Session::launch_blocking(opts, cookie, tokio.handle())?;
-    let rt = Arc::clone(session.runtime());
+    let rt = session.runtime();
     if instantiate_only {
         let t = std::time::Instant::now();
         let store = charon_host::runtime::instantiate(
-            &rt,
+            rt,
             rt.main_queue.clone(),
             true,
             std::sync::Arc::default(),
@@ -347,11 +452,14 @@ fn run(
         );
         return Ok(());
     }
+    if gpu_debug_groups {
+        rt.gpu.set_debug_groups(true);
+    }
     if let Some(path) = screenshot {
         rt.gpu.set_screenshot(path);
     }
     if !input.is_empty() {
-        script::spawn(&rt, input)?;
+        script::spawn(rt, input)?;
     }
     let result = if opts.gpu {
         window::run(session, tokio.handle(), window_size)?
@@ -362,9 +470,9 @@ fn run(
             .map_err(|_| anyhow::anyhow!("engine main thread panicked"))?
     };
     if opts.collect_stats || opts.import_timing {
-        tracing::info!("{}", charon_host::import_report(&rt));
+        tracing::info!("{}", charon_host::import_report(rt));
     }
-    charon_host::timeline::finish(&rt);
+    charon_host::timeline::finish(rt);
     match result {
         Ok(()) => {
             tracing::info!(
@@ -373,6 +481,7 @@ fn run(
             );
             // Engine pthreads are blocked inside wasm and the window is kept alive for the GPU
             // surface; exit immediately without running C atexit handlers that can deadlock.
+            flush_logs();
             charon_host::exit_process(0);
         }
         Err(e) => {
@@ -380,6 +489,7 @@ fn run(
                 "engine failed after {:.1}s: {e:?}",
                 rt.started.elapsed().as_secs_f64()
             );
+            flush_logs();
             charon_host::exit_process(1);
         }
     }

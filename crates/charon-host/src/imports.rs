@@ -79,22 +79,16 @@ impl<'a> Reg<'a> {
 #[macro_export]
 macro_rules! imp {
     ($r:expr, $name:literal, |$c:ident $(, $a:ident : $t:ty)* $(,)?| $(-> $ret:ty)? $body:block) => {{
-        let idx = $r.idx($name);
-        if idx.is_some() {
+        if let Some(idx) = $r.idx($name) {
             let module = $r.module_of($name);
             $r.linker.func_wrap(
                 module,
                 $name,
                 move |#[allow(unused_mut)] mut $c: ::wasmtime::Caller<'_, $crate::runtime::Ctx> $(, $a: $t)*|
                       -> ::wasmtime::Result<$crate::imp!(@ret $($ret)?)> {
-                    let _timer = match idx {
-                        Some(i) => {
-                            let rt = &$c.data().rt;
-                            rt.stats.hit(i);
-                            rt.stats.timer(rt, i)
-                        }
-                        None => None,
-                    };
+                    let rt = $c.data().rt;
+                    rt.stats.hit(idx);
+                    let _timer = rt.stats.timer(rt, idx);
                     $body
                 },
             )?;

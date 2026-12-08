@@ -17,11 +17,9 @@ pub static RESIZE_PENDING: AtomicBool = AtomicBool::new(true);
 static RAF_INTERVAL_US: AtomicU32 = AtomicU32::new(16_000);
 
 /// Pace `requestAnimationFrame` callbacks (`emscripten_async_call` with a negative delay) at
-/// `interval`, clamped to at least 1 ms.
+/// `interval`. Zero means uncapped (post directly to the task queue without sleeping).
 pub fn set_raf_interval(interval: std::time::Duration) {
-    let us = u32::try_from(interval.as_micros())
-        .unwrap_or(u32::MAX)
-        .max(1000);
+    let us = u32::try_from(interval.as_micros()).unwrap_or(u32::MAX);
     RAF_INTERVAL_US.store(us, Ordering::Relaxed);
 }
 

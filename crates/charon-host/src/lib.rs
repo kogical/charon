@@ -96,7 +96,7 @@ pub const REQUIRED_WASM_FEATURES: &[&str] = &[
 ];
 
 /// Compile (or load from cache) and link the engine. Rung 1 of the bring-up.
-pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<Arc<Runtime>> {
+pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<&'static Runtime> {
     let engine = module::engine(config.wasm_profiler)?;
     let module = module::load_or_compile(
         &engine,
@@ -121,15 +121,17 @@ pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<Arc<Runtime>>
     let memory = SharedMemory::new(&engine, MemoryType::shared(pages, pages)?)?;
     let mut linker = Linker::new(&engine);
     imports::register_all(&mut linker, &module)?;
-    Ok(Arc::new(Runtime::new(
+    // One Runtime per process (until `exit_process`); leaking avoids contended `Arc<Runtime>`
+    // refcount traffic on every hot host import across 20+ engine threads.
+    Ok(Box::leak(Box::new(Runtime::new(
         config, engine, module, memory, linker, net,
-    )))
+    ))))
 }
 
 /// Instantiate the main thread and run it the way the glue + `WasmPlayer.js` do: constructors,
 /// `onRuntimeInitialized` setup, `main`, then the event/main loop. Returns when the engine exits
 /// or `config.run_for` elapses.
-pub fn run_main_thread(rt: &Arc<Runtime>) -> wasmtime::Result<()> {
+pub fn run_main_thread(rt: &'static Runtime) -> wasmtime::Result<()> {
     let t = Instant::now();
     let mut store = runtime::instantiate(
         rt,

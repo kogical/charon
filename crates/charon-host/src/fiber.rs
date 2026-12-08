@@ -253,7 +253,7 @@ fn wait(slot: &Slot) -> wasmtime::Result<i32> {
 fn thread_globals(mut store: impl AsContextMut<Data = Ctx>) -> wasmtime::Result<Vec<(usize, Val)>> {
     let mut store = store.as_context_mut();
     let ex = store.data().ex()?;
-    let rt = store.data().rt.clone();
+    let rt = store.data().rt;
     let indices = rt.fibers.mutable_globals.get_or_init(|| {
         let mut out = Vec::new();
         for (i, g) in ex.globals.iter().enumerate() {
@@ -313,7 +313,7 @@ fn run_fiber(store: &mut Store<Ctx>, s: Spawn) -> wasmtime::Result<()> {
 /// complete state is its globals (copied in by every job) and its stack in linear memory, so a
 /// store whose fiber ended (returned, or unwound with [`FiberKilled`]) is as good as new. This
 /// replaces a thread spawn and an instantiation per fiber with a reusable slot handoff.
-fn worker(rt: &Arc<Runtime>, mut job: Job) {
+fn worker(rt: &'static Runtime, mut job: Job) {
     let mut store = match instantiate(
         rt,
         job.queue.clone(),
@@ -375,11 +375,11 @@ fn spawn_fiber(owner: &Ctx, spawn: Spawn) -> wasmtime::Result<()> {
             Err(j) => job = j,
         }
     }
-    let rt = d.rt.clone();
+    let rt = d.rt;
     std::thread::Builder::new()
         .name("em-fiber".into())
         .stack_size(THREAD_STACK)
-        .spawn(move || worker(&rt, job))?;
+        .spawn(move || worker(rt, job))?;
     Ok(())
 }
 
@@ -396,7 +396,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             c.data().name
         );
         let globals = thread_globals(&mut c)?;
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let rx = rt.fibers.park(id);
         spawn_fiber(
             c.data(),
@@ -418,7 +418,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         if from == to {
             return Ok(0);
         }
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         if from != 0 {
             let rx = rt.fibers.park_and_resume(from, to, Resume::Value(from))?;
             wait(&rx)

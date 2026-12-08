@@ -77,6 +77,24 @@ impl Mem {
         Ok(())
     }
 
+    /// Copy `len` bytes out of memory directly into the prefix of a mapped `wgpu::BufferViewMut`.
+    pub fn read_into_buffer_view(
+        &self,
+        addr: u32,
+        dst: &mut wgpu::BufferViewMut,
+        len: usize,
+    ) -> wasmtime::Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        let p = self.check(addr, len)?;
+        // SAFETY: `p..p+len` is in bounds of linear memory; `copy_from_slice` copies directly into
+        // write-only mapped GPU staging memory.
+        let src = unsafe { std::slice::from_raw_parts(p, len) };
+        dst.slice(..len).copy_from_slice(src);
+        Ok(())
+    }
+
     /// Copy `data` into memory at `addr`.
     pub fn write_bytes(&self, addr: u32, data: &[u8]) -> wasmtime::Result<()> {
         let p = self.check(addr, data.len())?;

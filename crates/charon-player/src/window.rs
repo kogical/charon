@@ -50,7 +50,7 @@ struct App {
 }
 
 impl App {
-    fn rt(&self) -> &Arc<charon_host::Runtime> {
+    fn rt(&self) -> &'static charon_host::Runtime {
         self.session.runtime()
     }
 
@@ -337,7 +337,7 @@ fn pace_animation_frames(
                 .max()
         });
     let interval = if mode.uncapped() {
-        std::time::Duration::from_millis(1)
+        std::time::Duration::ZERO
     } else {
         std::time::Duration::from_secs_f64(1000.0 / f64::from(mhz.unwrap_or(60_000)))
     };

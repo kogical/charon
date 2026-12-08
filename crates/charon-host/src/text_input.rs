@@ -292,7 +292,7 @@ fn notify_changed(
 }
 
 fn call_export(store: &mut Store<Ctx>, name: &str, args: &[Val]) -> wasmtime::Result<()> {
-    let rt = store.data().rt.clone();
+    let rt = store.data().rt;
     let inst = store
         .data()
         .instance
@@ -529,7 +529,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "choose_current_text_input",
         |c, kind: u32, multiline: i32, _show_suggestions: i32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let kind = rt.mem.cstr(kind)?;
             tracing::debug!("text_input: choose kind={kind:?} multiline={multiline}");
             let mut s = Runtime::lock(&rt.text_input.state);
@@ -539,7 +539,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         }
     );
     imp!(r, "focus_text_input", |c| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let active = {
             let mut s = Runtime::lock(&rt.text_input.state);
             if s.active {
@@ -554,7 +554,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         Ok(())
     });
     imp!(r, "blur_text_input", |c| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let active = {
             let mut s = Runtime::lock(&rt.text_input.state);
             let was = s.active;
@@ -571,7 +571,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         Ok(())
     });
     imp!(r, "reset_current_text_input", |c| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         tracing::debug!("text_input: reset");
         {
             let mut s = Runtime::lock(&rt.text_input.state);
@@ -588,7 +588,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "sync_text_and_pos",
         |c, text: u32, sel_start: i32, sel_end: i32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let text = rt.mem.cstr(text)?;
             let mut s = Runtime::lock(&rt.text_input.state);
             if !s.active {
@@ -617,7 +617,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         }
     );
     imp!(r, "copy_pending_text", |c, dst: u32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let bytes = Runtime::lock(&rt.text_input.state).pending_bytes.clone();
         if !bytes.is_empty() {
             rt.mem.write_bytes(dst, &bytes)?;
@@ -628,7 +628,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "update_text_box_rect",
         |c, x: f32, y: f32, w: f32, h: f32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let active = {
                 let mut s = Runtime::lock(&rt.text_input.state);
                 s.rect = [x, y, w, h];
@@ -650,12 +650,12 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         Ok(())
     });
     imp!(r, "set_text_box_horiz_alignment", |c, p: u32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         Runtime::lock(&rt.text_input.state).h_align = rt.mem.cstr(p)?;
         Ok(())
     });
     imp!(r, "set_text_box_vert_alignment", |c, p: u32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         Runtime::lock(&rt.text_input.state).v_align = rt.mem.cstr(p)?;
         Ok(())
     });
@@ -671,7 +671,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                            size: f32,
                            italic: i32,
                            _from_buf: i32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let name = if name != 0 {
             rt.mem.cstr(name)?
         } else {
@@ -695,7 +695,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             s.font_italic = is_italic;
         }
         if let Some(family) = family
-            && let Some((url, cache_path)) = font_url_and_cache(&rt, &path)
+            && let Some((url, cache_path)) = font_url_and_cache(rt, &path)
         {
             let key = format!("{family}\0{path}");
             let is_new = Runtime::lock(&rt.text_input.font_requests).insert(key);
@@ -703,15 +703,14 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                 tracing::debug!(
                     "text_input: setup_font family={family:?} weight={css_weight} italic={is_italic} size={size} url={url}"
                 );
-                let rt_bg = Arc::clone(&rt);
                 rt.net.handle().clone().spawn(async move {
-                    match rt_bg.net.get_cached(&url, cache_path).await {
+                    match rt.net.get_cached(&url, cache_path).await {
                         Ok(bytes) if !bytes.is_empty() => {
                             tracing::debug!(
                                 "text_input: loaded font {family:?} ({} bytes)",
                                 bytes.len()
                             );
-                            Runtime::lock(&rt_bg.text_input.pending_fonts).push(LoadedFont {
+                            Runtime::lock(&rt.text_input.pending_fonts).push(LoadedFont {
                                 family,
                                 weight: css_weight,
                                 italic: is_italic,

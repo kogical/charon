@@ -26,15 +26,14 @@ pub fn check_mailbox(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
     handle_call(store, "_emscripten_check_mailbox", r).map(|_| ())
 }
 
-fn spawn_pthread(rt: &Arc<Runtime>, ptr: u32, start: u32, arg: u32) -> wasmtime::Result<()> {
+fn spawn_pthread(rt: &'static Runtime, ptr: u32, start: u32, arg: u32) -> wasmtime::Result<()> {
     let queue = Arc::new(Queue::default());
     Runtime::lock(&rt.threads).insert(ptr, queue.clone());
-    let rt = rt.clone();
     std::thread::Builder::new()
         .name(format!("em-pthread-{ptr:x}"))
         .stack_size(THREAD_STACK)
         .spawn(move || {
-            if let Err(e) = run_pthread(&rt, queue, ptr, start, arg) {
+            if let Err(e) = run_pthread(rt, queue, ptr, start, arg) {
                 tracing::error!("pthread {ptr:#x} died: {e:?}");
             }
             Runtime::lock(&rt.threads).remove(&ptr);
@@ -43,7 +42,7 @@ fn spawn_pthread(rt: &Arc<Runtime>, ptr: u32, start: u32, arg: u32) -> wasmtime:
 }
 
 fn run_pthread(
-    rt: &Arc<Runtime>,
+    rt: &'static Runtime,
     queue: Arc<Queue>,
     ptr: u32,
     start: u32,
@@ -80,12 +79,12 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                     start: u32,
                                     arg: u32|
      -> i32 {
-        let rt = c.data().rt.clone();
-        spawn_pthread(&rt, ptr, start, arg)?;
+        let rt = c.data().rt;
+        spawn_pthread(rt, ptr, start, arg)?;
         Ok(0)
     });
     imp!(r, "_emscripten_init_main_thread_js", |c, tb: u32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         rt.main_ptr.store(tb, Ordering::SeqCst);
         let ex = c.data().ex()?;
         // Like the browser main thread: is_main, is_runtime, cannot block (it must keep
@@ -104,9 +103,9 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "_emscripten_notify_mailbox_postmessage",
         |c, target: u32, _curr: u32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             if let Some(q) = rt.queue_of(target) {
-                q.post(Box::new(check_mailbox));
+                q.post_mailbox(check_mailbox);
             } else {
                 tracing::debug!("mailbox notify for unknown thread {target:#x}");
             }
@@ -117,7 +116,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         Ok(())
     });
     imp!(r, "_emscripten_thread_cleanup", |c, ptr: u32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         if let Some(q) = Runtime::lock(&rt.threads).remove(&ptr) {
             q.terminate();
         }
@@ -176,20 +175,21 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         "emscripten_async_call",
         |c, f: u32, arg: u32, millis: i32| {
             c.data().keepalive_add(1);
-            // millis < 0 means requestAnimationFrame: one display refresh (see `platform.rs`).
-            let delay = if millis >= 0 {
-                Duration::from_millis(millis as u64)
+            let task: crate::runtime::Task = Box::new(move |store: &mut Store<Ctx>| {
+                store.data().keepalive_add(-1);
+                let r = call_indirect_typed::<u32, ()>(store, f, arg);
+                handle_call(store, "emscripten_async_call callback", r).map(|_| ())
+            });
+            // millis < 0 means requestAnimationFrame: fixed refresh grid or immediate when uncapped.
+            if millis < 0 {
+                c.data()
+                    .queue
+                    .post_raf(crate::platform::raf_interval(), task);
             } else {
-                crate::platform::raf_interval()
-            };
-            c.data().queue.post_after(
-                delay,
-                Box::new(move |store: &mut Store<Ctx>| {
-                    store.data().keepalive_add(-1);
-                    let r = call_indirect_typed::<u32, ()>(store, f, arg);
-                    handle_call(store, "emscripten_async_call callback", r).map(|_| ())
-                }),
-            );
+                c.data()
+                    .queue
+                    .post_after(Duration::from_millis(millis as u64), task);
+            }
             Ok(())
         }
     );

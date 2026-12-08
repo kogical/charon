@@ -208,7 +208,7 @@ enum Payload {
 }
 
 fn dispatch(store: &mut Store<Ctx>, ev: Event) -> wasmtime::Result<()> {
-    let rt = store.data().rt.clone();
+    let rt = store.data().rt;
     match ev {
         Event::ImeCommit(text) => return rt.text_input.handle_ime_commit(store, &text),
         Event::ImePreedit(text, cursor) => {
@@ -294,7 +294,7 @@ fn dispatch(store: &mut Store<Ctx>, ev: Event) -> wasmtime::Result<()> {
 }
 
 fn buffer(store: &mut Store<Ctx>, size: u32) -> wasmtime::Result<u32> {
-    let rt = store.data().rt.clone();
+    let rt = store.data().rt;
     if let Some((_, p)) = Runtime::lock(&rt.input.state)
         .buffers
         .iter()
@@ -309,7 +309,7 @@ fn buffer(store: &mut Store<Ctx>, size: u32) -> wasmtime::Result<u32> {
 }
 
 fn deliver(store: &mut Store<Ctx>, kind: u32, payload: &Payload) -> wasmtime::Result<bool> {
-    let rt = store.data().rt.clone();
+    let rt = store.data().rt;
     let (handlers, x, y, buttons, mods) = {
         let s = Runtime::lock(&rt.input.state);
         let h: Vec<Handler> = s
@@ -411,12 +411,11 @@ fn run_on_thread(
     p: u32,
     size: u32,
 ) -> wasmtime::Result<()> {
-    let inst = store
+    let f = store
         .data()
-        .instance
-        .ok_or_else(|| wasmtime::format_err!("no instance"))?;
-    let f = inst
-        .get_func(&mut *store, "_emscripten_run_callback_on_thread")
+        .ex
+        .as_ref()
+        .and_then(|ex| ex.run_callback_on_thread)
         .ok_or_else(|| wasmtime::format_err!("_emscripten_run_callback_on_thread not exported"))?;
     let args = [h.thread, h.cb, kind, p, size, h.user].map(|v| Val::I32(v as i32));
     let mut out: Vec<Val> = f.ty(&*store).results().map(|_| Val::I32(0)).collect();
@@ -431,7 +430,7 @@ fn register_handler(
     cb: u32,
     thread: u32,
 ) -> wasmtime::Result<i32> {
-    let rt = c.data().rt.clone();
+    let rt = c.data().rt;
     // The glue's `getTargetThreadForEventCallback`: 1 = main runtime thread, 2 = calling thread.
     let thread = match thread {
         1 => 0,

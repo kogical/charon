@@ -50,12 +50,13 @@ outdir() { # kind
   echo "$d"
 }
 
-# Common charon-player run arguments: fixed size, uncapped, timeline, import timing.
+# Common charon-player run arguments: fixed size, uncapped, timeline.
+# Pass `--import-timing` as an extra arg when diagnosing host-call overhead.
 player_args() { # out place seconds
   printf '%s\n' run --window --cache "$CACHE" --cookie-file "$COOKIE" \
     --place "$2" --seconds "$3" \
     --window-size 1920x1080 --present-mode immediate \
-    --import-timing --mute --timeline "$1/timeline.jsonl"
+    --mute --timeline "$1/timeline.jsonl"
 }
 
 run_player() { # out place seconds [extra...]
