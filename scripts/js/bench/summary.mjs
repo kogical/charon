@@ -3,6 +3,7 @@ import { geomean, median, round } from './util.mjs';
 
 // Scenes reported on their own, outside the overall score (as in the place itself).
 const UNSCORED = new Set(['replication', 'luau']);
+const SCORED_SCENES = ['town', 'geometry', 'effects', 'physics'];
 const FRAME_FIELDS = ['fps_avg', 'low1_fps', 'p50_ms', 'p99_ms', 'max_ms'];
 const REPLICATION_FIELDS = [
   'payload_kbps',
@@ -90,7 +91,7 @@ export function summarizeClient(passes) {
     warm_start_s: round(median(passes.map((p) => p.hello_s)), 1),
     scenes,
     scene_fps: sceneFps,
-    score: round(geomean(Object.values(sceneFps))),
+    score: SCORED_SCENES.every((s) => sceneFps[s] != null) ? round(geomean(SCORED_SCENES.map((s) => sceneFps[s]))) : null,
     luau,
   };
 }

@@ -65,14 +65,21 @@ Steady-state frame rate and start-up are different measurements, so they are rep
 | Client | Launch | launchData | Where STYX lines come from |
 |---|---|---|---|
 | charon | `charon-player run --window --launch-data … --timeline … --mute` (release build) | yes | `styx` events in its `--timeline` |
-| Chromium | a Chromium-based browser (`--chromium-bin`, else `chromium`/`google-chrome-stable` on `PATH`, else the `org.chromium.Chromium` Flatpak), as an app window (`--app`) with the bench profile in `~/.cache/charon/bench/chromium-profile` (a throwaway one per pass with `--cold`), navigated over CDP to `play.roblox.com/games/start?placeId=…&launchData=…` | yes | console messages of every target (page, iframes, workers) over CDP |
+| Chromium | a Chromium-based browser (`--chromium-bin`, else `chromium`/`google-chrome-stable` on `PATH`, else the `org.chromium.Chromium` Flatpak), as a chromeless app window (`--app=data:text/html, --test-type --ozone-platform=x11`) with the bench profile in `~/.cache/charon/bench/chromium-profile` (a throwaway one per pass with `--cold`), navigated over CDP to `play.roblox.com/games/start?placeId=…&launchData=…` | yes | console messages of every target (page, iframes, workers) over CDP |
 | Sober, Mocktail | `flatpak run <app> roblox://experiences/start?placeId=…&launchData=…` | yes | every log file the client writes after launch (Sober: `sober_logs/`; Mocktail: anything under `~/.var/app/<app>/`), plus the process output |
-| Cordial | `flatpak run io.github.luohoa97.Cordial --play --set present_mode=immediate --set frame_rate_limit=cap240 roblox://experiences/start?placeId=…&launchData=…` | yes | every log file under `~/.var/app/io.github.luohoa97.Cordial/`, plus the process output |
+| Cordial | `flatpak run io.github.luohoa97.Cordial --place-id … --set present_mode=immediate --set frame_rate_limit=cap240 --set title_bar=hidden` | **no** (`--place-id` only) | every log file under `~/.var/app/io.github.luohoa97.Cordial/data/cordial/profiles/`, plus the process output |
 | Weblox | `weblox --place-id …` with `WC_COOKIE_FILE`, `WC_WINDOW_SIZE`, `WEBLOX_PRESENT_MODE`, `WC_SETTINGS` (file path to live `WebClientApp` JSON + desktop-graphics overrides) | **no** (it never calls `set_launch_params`) | its stderr (`[log ] … STYX {…}`) |
 
-Without launchData, Styx waits out its 15 s menu countdown and then runs the full default suite. So Weblox always runs every scene (with the comparison variants, the default), and its events carry no run or client label; the harness labels them from its own records. Lines scraped twice (from the process output and a log file) are deduplicated.
+Without launchData, Styx waits out its 15 s menu countdown and then runs the full default suite. So Weblox and Cordial always run every scene (with the comparison variants, the default), and their events carry no run or client label; the harness labels them from its own records. Lines scraped twice (from the process output and a log file) are deduplicated.
 
 A pass fails when no `hello` arrives within `--hello-timeout` (300 s: not signed in, join failed, or the log wasn't found), when the client exits early, or when `done` doesn't arrive within `--run-timeout`. Failed passes are kept in the raw data and left out of the medians. The summary shows `passes_ok / passes_total`.
+
+### Known client notes (2026-12-08)
+
+- **Mocktail** (Flatpak `1.0.4`): excluded from the 2026-12-08 results because it disconnects with Error 280 (outdated engine `2.736`). The adapter remains in the harness.
+- **Chromium** (Google Chrome `158.0.8127.88`): reproducibly panics ~22 s into `physics 2k` (`FatalRuntimeError (RSL - panic: 4472ae0-Manager,23)`), even on a fresh heap. Measured with `--scenes town,geometry,effects,replication,luau`; overall `Score` is left as `–` when any scored scene is missing.
+- **Cordial** (Flatpak `0.34.2`, engine `2.742.0.1059`): `--place-id` can fire before login completes, landing on the home screen and requiring a manual click to join — so its warm-start time is not comparable to unattended clients.
+- **Weblox** (unmodified upstream `main` `5e7788b3af06`, `CMAKE_BUILD_TYPE=Release` with prebuilt static `-O3` engine and `ngtcp2`/`nghttp3`): when `replication` bursts complete, check `Worst frame ms` alongside `Stall ms` because bimodal idle frame pacing lowers its quiet median baseline relative to its average idle frame time. In the 2026-12-08 run, 3/6 attempts hung mid-run and completed passes timed out waiting for the server on `replication`.
 
 ## Output
 
