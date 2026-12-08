@@ -37,6 +37,18 @@ impl Mem {
         }
     }
 
+    /// View raw shared linear memory (`charon-llvm::LinearMemory`).
+    #[must_use]
+    pub fn from_raw(base: *mut u8, len: usize) -> Self {
+        Self { base, len }
+    }
+
+    /// Raw base pointer of linear memory.
+    #[must_use]
+    pub fn raw_base(&self) -> *mut u8 {
+        self.base
+    }
+
     /// Size in bytes.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -77,11 +89,13 @@ impl Mem {
         Ok(())
     }
 
-    /// Copy `len` bytes out of memory directly into the prefix of a mapped `wgpu::BufferViewMut`.
-    pub fn read_into_buffer_view(
+    /// Copy `len` bytes out of memory directly into `dst[dst_offset..dst_offset + len]` of a
+    /// mapped `wgpu::BufferViewMut`.
+    pub fn read_into_buffer_view_at(
         &self,
         addr: u32,
         dst: &mut wgpu::BufferViewMut,
+        dst_offset: usize,
         len: usize,
     ) -> wasmtime::Result<()> {
         if len == 0 {
@@ -91,8 +105,18 @@ impl Mem {
         // SAFETY: `p..p+len` is in bounds of linear memory; `copy_from_slice` copies directly into
         // write-only mapped GPU staging memory.
         let src = unsafe { std::slice::from_raw_parts(p, len) };
-        dst.slice(..len).copy_from_slice(src);
+        dst.slice(dst_offset..dst_offset + len).copy_from_slice(src);
         Ok(())
+    }
+
+    /// Copy `len` bytes out of memory directly into the prefix of a mapped `wgpu::BufferViewMut`.
+    pub fn read_into_buffer_view(
+        &self,
+        addr: u32,
+        dst: &mut wgpu::BufferViewMut,
+        len: usize,
+    ) -> wasmtime::Result<()> {
+        self.read_into_buffer_view_at(addr, dst, 0, len)
     }
 
     /// Copy `data` into memory at `addr`.

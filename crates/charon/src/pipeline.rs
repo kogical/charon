@@ -356,6 +356,7 @@ pub(crate) fn run_client_compile(
     player_bin: &Path,
     cache_dir: &Path,
     client_version: Option<&str>,
+    backend: crate::settings::Backend,
     cancel: &CancelHandle,
     mut send: impl FnMut(PipelineEvent),
 ) -> Result<(), String> {
@@ -363,7 +364,8 @@ pub(crate) fn run_client_compile(
         .map_err(|e| format!("Failed to create cache dir {}: {e}", cache_dir.display()))?;
     let mut cmd = Command::new(player_bin);
     cmd.args(["run", "--compile-only", "--status-json", "--cache"])
-        .arg(cache_dir);
+        .arg(cache_dir)
+        .args(["--backend", backend.as_arg()]);
     if let Some(v) = client_version {
         cmd.args(["--client-version", v]);
     }

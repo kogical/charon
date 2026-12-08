@@ -21,7 +21,7 @@ Before compiling, the build is checked against `compat/baseline.json` ([version-
 
 | Rung | State |
 |---|---|
-| 1. Instantiate | Done. Compile ~30 s, cached at `.cache/compiled/<version>-<hash>.cwasm` (403 MB), load 7 ms, instantiate 2 ms |
+| 1. Instantiate | Done. `--backend llvm` (default): compile ~140 s / ~1.6 GiB peak RSS, cached at `.cache/compiled/<version>-llvm-<key>.so` (~160 MB), load ~1 ms; needs x86-64, libLLVM >= 20 and `ld.lld`, otherwise falls back to Wasmtime. `--backend wasmtime`: compile ~30 s, cached at `.cache/compiled/<version>-<hash>.cwasm` (403 MB), load 7 ms, instantiate 2 ms |
 | 2. Survive | Done. Constructors, `WasmPlayer.js` setup, `main()`; `main_loop_iteration` runs ~950/s with no traps. The engine fetches the place, gets a server and connects over WebTransport |
 | 3. Pixel | Done (`just play`). wgpu (Vulkan) device in a winit window; ~55 presented frames/s, no validation errors |
 | 4. Loading screen | Done: the engine's own loading screen for the place (thumbnail, art, status text) |

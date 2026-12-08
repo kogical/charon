@@ -28,7 +28,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use tokio::sync::mpsc;
-use wasmtime::Store;
 use wtransport::endpoint::ConnectOptions;
 use wtransport::error::{ConnectionError, StreamReadError};
 use wtransport::tls::Sha256Digest;
@@ -38,7 +37,7 @@ use crate::embind::{self, Arg};
 use crate::imp;
 use crate::imports::Reg;
 use crate::net::{PAGE_ORIGIN, USER_AGENT, redact_url};
-use crate::runtime::{Ctx, Queue, Runtime, handle_call};
+use crate::runtime::{Queue, Runtime, handle_call};
 
 /// Receive kinds in the ring.
 const KIND_STREAM: u32 = 0;
@@ -162,7 +161,9 @@ impl Conn {
     /// Run `f` on the owner thread.
     fn post(
         self: &Arc<Self>,
-        f: impl FnOnce(&mut Store<Ctx>, &Arc<Self>) -> wasmtime::Result<()> + Send + 'static,
+        f: impl FnOnce(&mut crate::backend::HostStore, &Arc<Self>) -> wasmtime::Result<()>
+        + Send
+        + 'static,
     ) {
         let c = self.clone();
         self.queue.post(Box::new(move |store| f(store, &c)));
@@ -369,7 +370,11 @@ impl Conn {
 }
 
 /// Call engine callback `name`, logging (not propagating) failures like the glue's drain loop.
-fn callback(store: &mut Store<Ctx>, name: &str, args: &[Arg]) -> wasmtime::Result<()> {
+fn callback(
+    store: &mut crate::backend::HostStore,
+    name: &str,
+    args: &[Arg],
+) -> wasmtime::Result<()> {
     let r = embind::call(store, name, args);
     match handle_call(store, name, r) {
         Ok(_) => Ok(()),

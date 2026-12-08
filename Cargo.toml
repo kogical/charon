@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 charon-host = { path = "crates/charon-host" }
+charon-llvm = { path = "crates/charon-llvm" }
 charon-webclient = { path = "crates/charon-webclient" }
 
 # Zed's GPU UI framework. The standalone zed-industries/gpui repo is still a placeholder,
@@ -73,6 +74,10 @@ wasmtime = { version = "51.0.1", default-features = false, features = [
     "threads",
 ] }
 clap = { version = "4.6.10", features = ["derive"] }
+corosensei = "0.3"
+libc = "0.2"
+libloading = "0.8"
+rayon = "1.12"
 thiserror = "2.0.21"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

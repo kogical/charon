@@ -17,8 +17,36 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use wasmtime::SharedMemory;
 
+use crate::backend::EngineBackend;
 use crate::mem::Mem;
 use crate::runtime::Runtime;
+
+/// Backend-agnostic handle for waking FMOD's `memory.atomic.wait32` sync slot.
+#[derive(Clone)]
+enum AudioNotify {
+    Wasmtime(SharedMemory),
+    Llvm(Arc<charon_llvm::LoadedModule>),
+}
+
+impl AudioNotify {
+    fn from_rt(rt: &Runtime) -> Self {
+        match &rt.backend {
+            EngineBackend::Wasmtime { memory, .. } => Self::Wasmtime(memory.clone()),
+            EngineBackend::Llvm { module } => Self::Llvm(Arc::clone(module)),
+        }
+    }
+
+    fn notify_one(&self, addr: u32) {
+        match self {
+            Self::Wasmtime(m) => {
+                let _ = m.atomic_notify(u64::from(addr), 1);
+            }
+            Self::Llvm(m) => {
+                let _ = m.memory().atomic_notify(addr, 1);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Fastpath {
@@ -47,7 +75,7 @@ enum Cmd {
     Start {
         fp: Fastpath,
         mem: Mem,
-        memory: SharedMemory,
+        memory: AudioNotify,
         callbacks: Arc<AtomicU64>,
         nonzero: Arc<AtomicU64>,
     },
@@ -258,7 +286,7 @@ impl Audio {
         let _ = tx.send(Cmd::Start {
             fp,
             mem: rt.mem,
-            memory: rt.memory.clone(),
+            memory: AudioNotify::from_rt(rt),
             callbacks: Arc::clone(&self.callbacks),
             nonzero: Arc::clone(&self.nonzero),
         });
@@ -328,7 +356,7 @@ fn spawn_ctl() -> mpsc::Sender<Cmd> {
 struct Reader {
     fp: Fastpath,
     mem: Mem,
-    memory: SharedMemory,
+    memory: AudioNotify,
     buffer_flag: usize,
     frame_pos: usize,
     callbacks: Arc<AtomicU64>,
@@ -346,7 +374,7 @@ impl Reader {
             if self.frame_pos == 0 {
                 let next_half = ((self.buffer_flag ^ 1) + 1) as u32;
                 let _ = self.mem.atomic_store_u32(self.fp.sync_offset, next_half);
-                let _ = self.memory.atomic_notify(u64::from(self.fp.sync_offset), 1);
+                self.memory.notify_one(self.fp.sync_offset);
             }
             let n = (self.fp.buffer_size - self.frame_pos).min(total_frames - written);
             let half_base = self.buffer_flag * half_floats;
@@ -389,7 +417,7 @@ impl Reader {
 fn start_stream(
     fp: Fastpath,
     mem: Mem,
-    memory: SharedMemory,
+    memory: AudioNotify,
     callbacks: Arc<AtomicU64>,
     nonzero: Arc<AtomicU64>,
 ) -> wasmtime::Result<Stream> {

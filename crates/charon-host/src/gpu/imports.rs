@@ -11,17 +11,18 @@ use std::num::NonZeroU64;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use wasmtime::bail;
 use wasmtime::error::Context as _;
-use wasmtime::{AsContextMut, Caller, bail};
 
 use super::enums as e;
-use super::{Obj, Objects};
+use super::{DeferredCommandBuffer, Obj, Objects, SubmitJob};
+use crate::backend::{AsHostCx, HostCx, WasmFunc, get_export_typed};
 use crate::imports::Reg;
 use crate::mem::Mem;
-use crate::runtime::{Ctx, handle_call, host_alloc_cstr, host_free, host_malloc};
+use crate::runtime::{handle_call, host_alloc_cstr, host_free, host_malloc};
 
 type R<T> = wasmtime::Result<T>;
-type C<'a> = Caller<'a, Ctx>;
+type C<'a> = HostCx<'a>;
 
 const UNDEFINED_U32: u32 = u32::MAX;
 const WHOLE_SIZE: u64 = u64::MAX;
@@ -143,13 +144,10 @@ fn rt(c: &C<'_>) -> &'static crate::Runtime {
 
 /// A typed export of this thread's instance.
 fn export<P: wasmtime::WasmParams, Res: wasmtime::WasmResults>(
-    store: &mut impl AsContextMut<Data = Ctx>,
+    store: &mut impl AsHostCx,
     name: &str,
-) -> R<wasmtime::TypedFunc<P, Res>> {
-    let mut ctx = store.as_context_mut();
-    let inst = ctx.data().instance.context("no instance")?;
-    inst.get_typed_func::<P, Res>(&mut ctx, name)
-        .with_context(|| format!("export {name}"))
+) -> R<WasmFunc<P, Res>> {
+    get_export_typed::<P, Res>(store, name)
 }
 
 /// Allocate the wasm-side object for a new `kind` (`emwgpuCreate<kind>(0)`), using cached
@@ -420,17 +418,13 @@ fn buffer_get_size(c: &mut C<'_>, buf: u32) -> R<i64> {
 
 fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, size: u32) -> R<()> {
     let rt = rt(c);
+    let gpu = rt.gpu.gpu()?;
     let (b, pending_upload) = {
         let mut o = rt.gpu.lock();
         let b = obj!(o, buf, Buffer);
         o.mapped.insert(buf, Vec::new());
-        (b, o.upload.take_pending())
+        (b, o.upload.take_pending(&gpu.device))
     };
-    if let Some(pending) = pending_upload {
-        let (upload_cb, recycle) = pending.into_parts();
-        rt.gpu.gpu()?.queue.submit([upload_cb]);
-        recycle.recycle();
-    }
     let start = u64::from(off);
     let end = if size == UNDEFINED_U32 {
         b.size()
@@ -445,37 +439,44 @@ fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, s
     c.data().keepalive_add(1);
     let queue = c.data().queue.clone();
     rt.gpu.map_async_started();
-    b.slice(start..end).map_async(mode, move |res| {
-        rt.gpu.map_async_finished();
-        queue.post(Box::new(move |store| {
-            store.data().keepalive_add(-1);
-            let (status, msg) = match res {
-                Ok(()) => (1, None),
-                Err(e) => {
-                    store.data().rt.gpu.lock().mapped.remove(&buf);
-                    (3, Some(e.to_string()))
+    rt.gpu.send_submit(SubmitJob::MapAsync {
+        pending: pending_upload,
+        buf: b,
+        start,
+        end,
+        mode,
+        callback: Box::new(move |res| {
+            rt.gpu.map_async_finished();
+            queue.post(Box::new(move |store| {
+                store.data().keepalive_add(-1);
+                let (status, msg) = match res {
+                    Ok(()) => (1, None),
+                    Err(e) => {
+                        store.data().rt.gpu.lock().mapped.remove(&buf);
+                        (3, Some(e.to_string()))
+                    }
+                };
+                let msg_ptr = match &msg {
+                    Some(m) => host_alloc_cstr(store, m)?,
+                    None => 0,
+                };
+                let f = match store
+                    .data()
+                    .ex
+                    .as_ref()
+                    .and_then(|ex| ex.gpu.on_map_async_completed.clone())
+                {
+                    Some(f) => f,
+                    None => export::<(f64, u32, u32), ()>(store, "emwgpuOnMapAsyncCompleted")?,
+                };
+                let r = f.call(&mut *store, (future as f64, status, msg_ptr));
+                if msg_ptr != 0 {
+                    host_free(store, msg_ptr)?;
                 }
-            };
-            let msg_ptr = match &msg {
-                Some(m) => host_alloc_cstr(store, m)?,
-                None => 0,
-            };
-            let f = match store
-                .data()
-                .ex
-                .as_ref()
-                .and_then(|ex| ex.gpu.on_map_async_completed.clone())
-            {
-                Some(f) => f,
-                None => export::<(f64, u32, u32), ()>(store, "emwgpuOnMapAsyncCompleted")?,
-            };
-            let r = f.call(&mut *store, (future as f64, status, msg_ptr));
-            if msg_ptr != 0 {
-                host_free(store, msg_ptr)?;
-            }
-            handle_call(store, "emwgpuOnMapAsyncCompleted", r).map(|_| ())
-        }));
-    });
+                handle_call(store, "emwgpuOnMapAsyncCompleted", r).map(|_| ())
+            }));
+        }),
+    })?;
     Ok(())
 }
 
@@ -789,7 +790,7 @@ fn create_bind_group(c: &mut C<'_>, _dev: u32, desc: u32) -> R<u32> {
     let (layout, resources) = {
         let o = rt.gpu.lock();
         let layout = obj!(o, mem.u32(desc + 12)?, BindGroupLayout);
-        let mut res = Vec::new();
+        let mut res = Vec::with_capacity(n as usize);
         for i in 0..n {
             let en = base + 40 * i;
             let binding = mem.u32(en + 4)?;
@@ -1119,9 +1120,13 @@ fn encoder_finish(c: &mut C<'_>, enc: u32, _desc: u32) -> R<u32> {
         .encoders
         .remove(&enc)
         .with_context(|| format!("{enc:#x} is not an open CommandEncoder"))?;
-    let cb = e.finish();
+    // Defer `e.finish()` (Vulkan command validation + recording) to the `wgpu-submit` thread.
     let id = new_id(c, "CommandBuffer")?;
-    insert(c, id, Obj::CommandBuffer(Some(cb)));
+    insert(
+        c,
+        id,
+        Obj::CommandBuffer(Some(DeferredCommandBuffer::Encoder(e))),
+    );
     Ok(id)
 }
 
@@ -1592,10 +1597,11 @@ fn cp_end(c: &mut C<'_>, pass: u32) -> R<()> {
 fn queue_submit(c: &mut C<'_>, _queue: u32, n: u32, at: u32) -> R<()> {
     let rt = rt(c);
     let mem = rt.mem;
+    let gpu = rt.gpu.gpu()?;
     let (pending, bufs) = {
         let mut o = rt.gpu.lock();
-        let pending = o.upload.take_pending();
-        let mut v = Vec::with_capacity(n as usize + usize::from(pending.is_some()));
+        let pending = o.upload.take_pending(&gpu.device);
+        let mut v = Vec::with_capacity(n as usize);
         for i in 0..n {
             let id = mem.u32(at + 4 * i)?;
             if let Some(Obj::CommandBuffer(cb)) = o.map.get_mut(&id) {
@@ -1604,39 +1610,10 @@ fn queue_submit(c: &mut C<'_>, _queue: u32, n: u32, at: u32) -> R<()> {
         }
         (pending, v)
     };
-    let _span = tracing::trace_span!(target: "charon::prof", "queue_submit", n).entered();
-    let gpu = rt.gpu.gpu()?;
-    if let Some(pending) = pending {
-        let (upload_cb, recycle) = pending.into_parts();
-        let mut all = Vec::with_capacity(1 + bufs.len());
-        all.push(upload_cb);
-        all.extend(bufs);
-        gpu.queue.submit(all);
-        recycle.recycle();
-    } else {
-        gpu.queue.submit(bufs);
+    if pending.is_none() && bufs.is_empty() {
+        return Ok(());
     }
-    Ok(())
-}
-
-/// Copy `size` bytes from wasm memory into a reusable thread-local scratch buffer and pass the
-/// slice to `f`, used as the fallback for unaligned multi-row texture uploads.
-fn with_upload_bytes<T>(mem: Mem, addr: u32, size: u32, f: impl FnOnce(&[u8]) -> T) -> R<T> {
-    std::thread_local! {
-        static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    SCRATCH.with(|cell| {
-        let mut buf = cell.borrow_mut();
-        buf.resize(size as usize, 0);
-        mem.read_into(addr, &mut buf)?;
-        let out = f(&buf);
-        // Release oversized scratch buffers (> 8 MiB) so peak allocations don't stick around.
-        if buf.capacity() > 8 << 20 {
-            buf.clear();
-            buf.shrink_to(1 << 20);
-        }
-        Ok(out)
-    })
+    rt.gpu.send_submit(SubmitJob::QueueSubmit { pending, bufs })
 }
 
 fn queue_write_buffer(
@@ -1682,17 +1659,20 @@ fn queue_write_texture(
         {
             return Ok(());
         }
-        // Unaligned bytes_per_row or oversized texture: flush earlier ring uploads first so
-        // WebGPU queue-timeline order is preserved, then fall back to `queue.write_texture`.
-        (d, o.upload.take_pending())
+        // Unaligned bytes_per_row or oversized texture: send through `wgpu-submit` after any
+        // pending ring uploads so WebGPU queue-timeline order is preserved without stalling.
+        (d, o.upload.take_pending(&gpu.device))
     };
-    if let Some(pending) = pending {
-        let (upload_cb, recycle) = pending.into_parts();
-        gpu.queue.submit([upload_cb]);
-        recycle.recycle();
-    }
-    with_upload_bytes(mem, data, size, |bytes| {
-        gpu.queue.write_texture(d.info(), bytes, layout, ext);
+    let bytes = mem.read_bytes(data, size as usize)?;
+    rt.gpu.send_submit(SubmitJob::WriteTexture {
+        pending,
+        tex: d.texture,
+        mip_level: d.mip_level,
+        origin: d.origin,
+        aspect: d.aspect,
+        bytes,
+        layout,
+        ext,
     })
 }
 
@@ -1754,13 +1734,14 @@ fn surface_configure(c: &mut C<'_>, _surface: u32, cfg: u32) -> R<()> {
             "supported": caps.present_modes.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>(),
         }),
     );
+    rt.gpu.flush_submit();
     gpu.surface.configure(&gpu.device, &config);
     *crate::runtime::Runtime::lock(&gpu.surface_config) = Some(config);
     Ok(())
 }
 
-/// `presentBrowserFrame(device, texture, commandBuffer)`: submit the frame's commands, then copy
-/// `texture` into the window's current texture and present it.
+/// `presentBrowserFrame(device, texture, commandBuffer)`: hand off the frame's unfinished
+/// command buffer, upload ring, and presentation to the 1-frame-pipelined `wgpu-submit` thread.
 fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> {
     static FRAMES: AtomicU64 = AtomicU64::new(0);
     let rt = rt(c);
@@ -1772,136 +1753,27 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
             Some(Obj::CommandBuffer(cb)) => cb.take(),
             _ => None,
         };
-        let pending = o.upload.take_pending();
+        let pending = o.upload.take_pending(&gpu.device);
         (src, cb, pending)
     };
-    let frame = match gpu.surface.get_current_texture() {
-        wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-            if let Some(pending) = pending {
-                let (upload_cb, recycle) = pending.into_parts();
-                match cb {
-                    Some(cb) => gpu.queue.submit([upload_cb, cb]),
-                    None => gpu.queue.submit([upload_cb]),
-                };
-                recycle.recycle();
-            } else if let Some(cb) = cb {
-                gpu.queue.submit([cb]);
-            }
-            if let Some(cfg) = crate::runtime::Runtime::lock(&gpu.surface_config).as_ref() {
-                gpu.surface.configure(&gpu.device, cfg);
-            }
-            return Ok(());
-        }
-        other => {
-            if let Some(pending) = pending {
-                let (upload_cb, recycle) = pending.into_parts();
-                match cb {
-                    Some(cb) => gpu.queue.submit([upload_cb, cb]),
-                    None => gpu.queue.submit([upload_cb]),
-                };
-                recycle.recycle();
-            } else if let Some(cb) = cb {
-                gpu.queue.submit([cb]);
-            }
-            tracing::debug!("[WebGPU] no surface texture this frame: {other:?}");
-            return Ok(());
-        }
-    };
-    let mut enc = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let size = wgpu::Extent3d {
-        width: src.width().min(frame.texture.width()),
-        height: src.height().min(frame.texture.height()),
-        depth_or_array_layers: 1,
-    };
-    enc.copy_texture_to_texture(src.as_image_copy(), frame.texture.as_image_copy(), size);
-    let text_box = rt.text_input.overlay_snapshot();
-    let debug = rt.gpu.show_debug().then(|| {
-        super::overlay::DebugSnapshot::collect(
-            rt,
-            gpu,
-            FRAMES.load(Ordering::Relaxed) + 1,
-            (frame.texture.width(), frame.texture.height()),
-        )
-    });
-    if text_box.is_some() || debug.is_some() {
-        let mut guard = crate::runtime::Runtime::lock(&gpu.overlay);
-        let fmt = frame.texture.format();
-        let overlay = match guard.as_mut() {
-            Some(o) if o.format() == fmt => o,
-            _ => guard.insert(super::overlay::OverlayRenderer::new(&gpu.device, fmt)),
-        };
-        overlay.register_fonts(rt.text_input.take_loaded_fonts());
-        overlay.draw(
-            &gpu.device,
-            &gpu.queue,
-            &mut enc,
-            &frame.texture,
-            text_box.as_ref(),
-            debug.as_ref(),
-        );
-    }
-    let copy_cb = enc.finish();
-    // Submit any pending ring uploads, the engine's frame commands, and the surface copy in a
-    // single queue submission.
-    match (pending, cb) {
-        (Some(pending), Some(frame_cb)) => {
-            let (upload_cb, recycle) = pending.into_parts();
-            gpu.queue.submit([upload_cb, frame_cb, copy_cb]);
-            recycle.recycle();
-        }
-        (Some(pending), None) => {
-            let (upload_cb, recycle) = pending.into_parts();
-            gpu.queue.submit([upload_cb, copy_cb]);
-            recycle.recycle();
-        }
-        (None, Some(frame_cb)) => {
-            gpu.queue.submit([frame_cb, copy_cb]);
-        }
-        (None, None) => {
-            gpu.queue.submit([copy_cb]);
-        }
-    }
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
-    if let Some(path) = rt.gpu.screenshot_path()
-        && (n == 30 || (n > 0 && n.is_multiple_of(120)))
-    {
-        let cap_tex = if frame
-            .texture
-            .usage()
-            .contains(wgpu::TextureUsages::COPY_SRC)
-        {
-            &frame.texture
-        } else {
-            &src
-        };
-        match super::capture(gpu, cap_tex, path) {
-            Ok(()) => tracing::debug!("[WebGPU] frame {n} saved to {}", path.display()),
-            Err(e) => tracing::warn!("[WebGPU] screenshot failed: {e:#}"),
-        }
-    }
-    {
-        let _span = tracing::trace_span!(target: "charon::prof", "present").entered();
-        gpu.queue.present(frame);
-    }
-    // Poll once per frame on the engine thread to reclaim upload-ring chunks and drive wgpu
-    // cleanup without a background thread fighting the render thread for device locks.
-    let _ = gpu.device.poll(wgpu::PollType::Poll);
-    crate::timeline::frame();
-    crate::prof::frame_mark();
-    if n == 0 {
-        tracing::info!(
-            "[WebGPU] first frame presented ({}x{})",
-            size.width,
-            size.height
-        );
-        crate::status::record_first_frame(size.width, size.height);
-    } else if (n + 1).is_power_of_two() && n >= 63 {
-        tracing::info!("[WebGPU] {} frames presented", n + 1);
-    }
-    Ok(())
+    let screenshot = rt
+        .gpu
+        .screenshot_path()
+        .filter(|_| n == 30 || (n > 0 && n.is_multiple_of(120)))
+        .map(std::path::Path::to_path_buf);
+    let text_box = rt.text_input.overlay_snapshot();
+    let show_debug = rt.gpu.show_debug();
+    rt.gpu.send_present(SubmitJob::Present {
+        rt,
+        src,
+        cb,
+        pending,
+        frame_num: n,
+        text_box,
+        show_debug,
+        screenshot,
+    })
 }
 
 // ---- object lifetime ----------------------------------------------------------------------

@@ -11,9 +11,10 @@ mod overlay;
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 
 use wasmtime::error::Context as _;
 
@@ -220,47 +221,80 @@ fn uncaptured_error(e: wgpu::Error) {
 
 /// Size of each persistent host staging buffer chunk (4 MiB).
 const UPLOAD_CHUNK_SIZE: u64 = 4 * 1024 * 1024;
-/// Maximum number of idle mapped staging chunks retained between frames (32 MiB).
-const MAX_FREE_CHUNKS: usize = 8;
+/// Maximum number of idle mapped staging chunks retained between frames (64 MiB max).
+const MAX_FREE_CHUNKS: usize = 16;
 
-#[derive(Debug)]
+/// Persistently mapped 4 MiB host-visible staging chunk.
+///
+/// Mapping once on acquisition eliminates per-call `get_mapped_range_mut()` locking in `wgpu-core`
+/// (which was previously called >1.5M times in 34s on `town`), while writing straight into the
+/// mapped slice avoids an extra CPU copy and keeps `wgpu-submit` free of `wgpu-core` lock
+/// contention with `create_bind_group`.
 struct UploadChunk {
     buf: wgpu::Buffer,
+    view: Option<wgpu::BufferViewMut>,
     offset: u64,
 }
 
-/// Persistent host-owned staging ring for `queue.writeBuffer` / `queue.writeTexture`.
-///
-/// `wgpu-core`'s `Queue::write_buffer(_with)` allocates and destroys a fresh Vulkan staging
-/// buffer on every call. Sub-allocating from recycled `MAP_WRITE | COPY_SRC` chunks and
-/// prepending one copy `CommandBuffer` ahead of each `queue.submit` eliminates those per-call
-/// allocations while preserving WebGPU queue-timeline ordering.
+impl std::fmt::Debug for UploadChunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UploadChunk")
+            .field("offset", &self.offset)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Coalesced copy operation recorded on the render thread and encoded once per submit batch.
+#[derive(Debug)]
+enum UploadOp {
+    CopyBuf {
+        src: wgpu::Buffer,
+        src_off: u64,
+        dst: wgpu::Buffer,
+        dst_off: u64,
+        len: u64,
+    },
+    CopyTex {
+        src: wgpu::Buffer,
+        src_off: u64,
+        bytes_per_row: Option<u32>,
+        rows_per_image: Option<u32>,
+        dst_tex: wgpu::Texture,
+        mip_level: u32,
+        origin: wgpu::Origin3d,
+        aspect: wgpu::TextureAspect,
+        ext: wgpu::Extent3d,
+    },
+}
+
+/// Persistently mapped, write-coalescing staging ring for `queue.writeBuffer` / `writeTexture`.
 #[derive(Debug, Default)]
 pub(crate) struct UploadRing {
     active: Option<UploadChunk>,
     closed: Vec<wgpu::Buffer>,
-    encoder: Option<wgpu::CommandEncoder>,
-    free: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    ops: Vec<UploadOp>,
+    free_gpu: Arc<Mutex<Vec<wgpu::Buffer>>>,
 }
 
+/// Finished upload `CommandBuffer` + staging chunks to remap asynchronously after `queue.submit`.
 pub(crate) struct PendingUploads {
     cb: wgpu::CommandBuffer,
     chunks: Vec<wgpu::Buffer>,
-    free: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    free_gpu: Arc<Mutex<Vec<wgpu::Buffer>>>,
 }
 
 pub(crate) struct PendingRecycle {
     chunks: Vec<wgpu::Buffer>,
-    free: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    free_gpu: Arc<Mutex<Vec<wgpu::Buffer>>>,
 }
 
 impl PendingUploads {
-    pub(crate) fn into_parts(self) -> (wgpu::CommandBuffer, PendingRecycle) {
+    pub(crate) fn finish(self, _device: &wgpu::Device) -> (wgpu::CommandBuffer, PendingRecycle) {
         (
             self.cb,
             PendingRecycle {
                 chunks: self.chunks,
-                free: self.free,
+                free_gpu: self.free_gpu,
             },
         )
     }
@@ -271,7 +305,7 @@ impl PendingRecycle {
     /// on the next `device.poll`. Call immediately *after* `queue.submit`.
     pub(crate) fn recycle(self) {
         for buf in self.chunks {
-            let free = Arc::clone(&self.free);
+            let free = Arc::clone(&self.free_gpu);
             let b = buf.clone();
             buf.slice(..).map_async(wgpu::MapMode::Write, move |res| {
                 if res.is_ok() {
@@ -291,8 +325,8 @@ const fn align_up(v: u64, align: u64) -> u64 {
 }
 
 impl UploadRing {
-    fn acquire_chunk(&mut self, device: &wgpu::Device) -> UploadChunk {
-        let buf = crate::runtime::Runtime::lock(&self.free)
+    fn acquire_chunk(&self, device: &wgpu::Device) -> UploadChunk {
+        let buf = crate::runtime::Runtime::lock(&self.free_gpu)
             .pop()
             .unwrap_or_else(|| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -302,43 +336,31 @@ impl UploadRing {
                     mapped_at_creation: true,
                 })
             });
-        UploadChunk { buf, offset: 0 }
+        let view = buf.slice(..).get_mapped_range_mut().ok();
+        UploadChunk {
+            buf,
+            view,
+            offset: 0,
+        }
     }
 
-    fn alloc_in_ring(
-        &mut self,
-        device: &wgpu::Device,
-        size: u64,
-        align: u64,
-    ) -> (&wgpu::Buffer, u64) {
-        let need_new = match &self.active {
-            Some(c) => align_up(c.offset, align) + size > UPLOAD_CHUNK_SIZE,
-            None => true,
-        };
-        if need_new {
-            if let Some(prev) = self.active.take() {
-                if prev.offset > 0 {
-                    prev.buf.unmap();
-                    self.closed.push(prev.buf);
-                } else {
-                    let mut guard = crate::runtime::Runtime::lock(&self.free);
-                    if guard.len() < MAX_FREE_CHUNKS {
-                        guard.push(prev.buf);
-                    }
+    fn close_active(&mut self) {
+        if let Some(mut chunk) = self.active.take() {
+            drop(chunk.view.take());
+            if chunk.offset > 0 {
+                chunk.buf.unmap();
+                self.closed.push(chunk.buf);
+            } else {
+                let mut g = crate::runtime::Runtime::lock(&self.free_gpu);
+                if g.len() < MAX_FREE_CHUNKS {
+                    g.push(chunk.buf);
                 }
             }
-            self.active = Some(self.acquire_chunk(device));
         }
-        let chunk = self
-            .active
-            .as_mut()
-            .unwrap_or_else(|| unreachable!("active chunk just populated"));
-        let start = align_up(chunk.offset, align);
-        chunk.offset = start + size;
-        (&chunk.buf, start)
     }
 
-    /// Stage `size` bytes from wasm memory `src_addr` and record a `copy_buffer_to_buffer`.
+    /// Stage `size` bytes from wasm memory `src_addr` directly into the persistently mapped active
+    /// staging chunk and record (or coalesce) a `copy_buffer_to_buffer`.
     pub(crate) fn write_buffer(
         &mut self,
         device: &wgpu::Device,
@@ -349,58 +371,101 @@ impl UploadRing {
         size: u32,
     ) -> wasmtime::Result<()> {
         let len = u64::from(size);
-        let mapped_len = align_up(len, wgpu::COPY_BUFFER_ALIGNMENT);
-        let padded = align_up(len, wgpu::MAP_ALIGNMENT);
-        if padded > UPLOAD_CHUNK_SIZE {
-            // Oversized upload: one-shot mapped staging buffer on the same upload encoder so
-            // queue-timeline ordering with earlier ring writes is preserved.
+        let n = size as usize;
+        if len > UPLOAD_CHUNK_SIZE {
+            let padded = align_up(len, wgpu::MAP_ALIGNMENT);
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("charon-upload-oversize"),
                 size: padded,
                 usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: true,
             });
-            {
-                let mut view = buf
-                    .slice(..mapped_len)
-                    .get_mapped_range_mut()
-                    .context("mapping oversize upload buffer")?;
-                mem.read_into_buffer_view(src_addr, &mut view, size as usize)?;
+            let mapped_len = align_up(len, wgpu::COPY_BUFFER_ALIGNMENT);
+            if let Ok(mut view) = buf.slice(..mapped_len).get_mapped_range_mut() {
+                mem.read_into_buffer_view_at(src_addr, &mut view, 0, n)?;
             }
             buf.unmap();
-            let enc = self.encoder.get_or_insert_with(|| {
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("charon-upload"),
-                })
+            self.ops.push(UploadOp::CopyBuf {
+                src: buf,
+                src_off: 0,
+                dst: dst.clone(),
+                dst_off,
+                len,
             });
-            enc.copy_buffer_to_buffer(&buf, 0, dst, dst_off, len);
             return Ok(());
         }
-        let (buf, start) = self.alloc_in_ring(device, padded, wgpu::MAP_ALIGNMENT);
+
+        // Fast path: coalesce contiguous writes to the same destination buffer into a single span
+        // (avoids redundant Arc clones and Vulkan copy_buffer_to_buffer commands).
+        if let Some(chunk) = self.active.as_mut()
+            && chunk.offset + len <= UPLOAD_CHUNK_SIZE
+            && let Some(UploadOp::CopyBuf {
+                src: prev_src,
+                src_off: prev_src_off,
+                dst: prev_dst,
+                dst_off: prev_off,
+                len: prev_len,
+            }) = self.ops.last_mut()
+            && prev_dst == dst
+            && *prev_off + *prev_len == dst_off
+            && *prev_src == chunk.buf
+            && *prev_src_off + *prev_len == chunk.offset
         {
-            let mut view = buf
+            let start = chunk.offset;
+            if let Some(view) = chunk.view.as_mut() {
+                mem.read_into_buffer_view_at(src_addr, view, start as usize, n)?;
+            } else {
+                let mapped_len = align_up(len, wgpu::COPY_BUFFER_ALIGNMENT);
+                let mut view = chunk
+                    .buf
+                    .slice(start..start + mapped_len)
+                    .get_mapped_range_mut()
+                    .map_err(|e| wasmtime::format_err!("upload map range: {e}"))?;
+                mem.read_into_buffer_view_at(src_addr, &mut view, 0, n)?;
+            }
+            chunk.offset = start + len;
+            *prev_len += len;
+            return Ok(());
+        }
+
+        let need_new = match &self.active {
+            Some(c) => align_up(c.offset, wgpu::COPY_BUFFER_ALIGNMENT) + len > UPLOAD_CHUNK_SIZE,
+            None => true,
+        };
+        if need_new {
+            self.close_active();
+            self.active = Some(self.acquire_chunk(device));
+        }
+        let chunk = self
+            .active
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("active chunk exists"));
+        let start = align_up(chunk.offset, wgpu::COPY_BUFFER_ALIGNMENT);
+        if let Some(view) = chunk.view.as_mut() {
+            mem.read_into_buffer_view_at(src_addr, view, start as usize, n)?;
+        } else {
+            let mapped_len = align_up(len, wgpu::COPY_BUFFER_ALIGNMENT);
+            let mut view = chunk
+                .buf
                 .slice(start..start + mapped_len)
                 .get_mapped_range_mut()
-                .context("mapping upload ring slice")?;
-            mem.read_into_buffer_view(src_addr, &mut view, size as usize)?;
+                .map_err(|e| wasmtime::format_err!("upload map range: {e}"))?;
+            mem.read_into_buffer_view_at(src_addr, &mut view, 0, n)?;
         }
-        let enc = self.encoder.get_or_insert_with(|| {
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("charon-upload"),
-            })
+        chunk.offset = start + len;
+        self.ops.push(UploadOp::CopyBuf {
+            src: chunk.buf.clone(),
+            src_off: start,
+            dst: dst.clone(),
+            dst_off,
+            len,
         });
-        // Borrow `buf` again from `self.active` to avoid cloning `wgpu::Buffer`.
-        let active_buf = &self
-            .active
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("active chunk exists"))
-            .buf;
-        enc.copy_buffer_to_buffer(active_buf, start, dst, dst_off, len);
         Ok(())
     }
 
-    /// Stage an aligned texture upload into the ring. Returns `Ok(false)` when `bytes_per_row`
-    /// requires row padding (caller flushes pending uploads and falls back to `queue.write_texture`).
+    /// Stage an aligned texture upload directly into the persistently mapped staging chunk.
+    /// Returns `Ok(false)` when `bytes_per_row` requires row padding (caller falls back to
+    /// `SubmitJob::WriteTexture`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn try_write_texture(
         &mut self,
@@ -430,62 +495,127 @@ impl UploadRing {
         else {
             return Ok(false);
         };
-        let mapped_len = align_up(copy_len, wgpu::COPY_BUFFER_ALIGNMENT);
-        let padded = align_up(copy_len, 512);
-        if padded > UPLOAD_CHUNK_SIZE {
+        if copy_len > UPLOAD_CHUNK_SIZE {
             return Ok(false);
         }
-        let (buf, start) = self.alloc_in_ring(device, padded, 512);
-        {
-            let mut view = buf
+        let need_new = match &self.active {
+            Some(c) => align_up(c.offset, 512) + copy_len > UPLOAD_CHUNK_SIZE,
+            None => true,
+        };
+        if need_new {
+            self.close_active();
+            self.active = Some(self.acquire_chunk(device));
+        }
+        let chunk = self
+            .active
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("active chunk exists"));
+        let start = align_up(chunk.offset, 512);
+        let n = copy_len as usize;
+        if let Some(view) = chunk.view.as_mut() {
+            mem.read_into_buffer_view_at(src_start, view, start as usize, n)?;
+        } else {
+            let mapped_len = align_up(copy_len, wgpu::COPY_BUFFER_ALIGNMENT);
+            let mut view = chunk
+                .buf
                 .slice(start..start + mapped_len)
                 .get_mapped_range_mut()
-                .context("mapping upload ring texture slice")?;
-            mem.read_into_buffer_view(src_start, &mut view, copy_len as usize)?;
+                .map_err(|e| wasmtime::format_err!("upload tex map range: {e}"))?;
+            mem.read_into_buffer_view_at(src_start, &mut view, 0, n)?;
         }
-        let enc = self.encoder.get_or_insert_with(|| {
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("charon-upload"),
-            })
-        });
-        let active_buf = &self
-            .active
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("active chunk exists"))
-            .buf;
-        enc.copy_buffer_to_texture(
-            wgpu::TexelCopyBufferInfo {
-                buffer: active_buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: start,
-                    bytes_per_row: layout.bytes_per_row,
-                    rows_per_image: layout.rows_per_image,
-                },
-            },
-            dst,
+        chunk.offset = start + copy_len;
+        self.ops.push(UploadOp::CopyTex {
+            src: chunk.buf.clone(),
+            src_off: start,
+            bytes_per_row: layout.bytes_per_row,
+            rows_per_image: layout.rows_per_image,
+            dst_tex: dst.texture.clone(),
+            mip_level: dst.mip_level,
+            origin: dst.origin,
+            aspect: dst.aspect,
             ext,
-        );
+        });
         Ok(true)
     }
 
-    /// Finish the pending upload encoder and unmap active/closed chunks for submission.
-    pub(crate) fn take_pending(&mut self) -> Option<PendingUploads> {
-        let enc = self.encoder.take()?;
-        if let Some(active) = self.active.take() {
-            if active.offset > 0 {
-                active.buf.unmap();
-                self.closed.push(active.buf);
-            } else {
-                self.active = Some(active);
+    /// Unmap staged chunks, encode all coalesced copies into one `CommandBuffer` on the render
+    /// thread (avoiding `wgpu-core` lock contention with `create_bind_group` on `wgpu-submit`),
+    /// and return it for FIFO submission.
+    pub(crate) fn take_pending(&mut self, device: &wgpu::Device) -> Option<PendingUploads> {
+        if self.ops.is_empty() {
+            return None;
+        }
+        self.close_active();
+        let chunks = std::mem::take(&mut self.closed);
+        let ops = std::mem::take(&mut self.ops);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("charon-upload"),
+        });
+        for op in ops {
+            match op {
+                UploadOp::CopyBuf {
+                    src,
+                    src_off,
+                    dst,
+                    dst_off,
+                    len,
+                } => {
+                    enc.copy_buffer_to_buffer(&src, src_off, &dst, dst_off, len);
+                }
+                UploadOp::CopyTex {
+                    src,
+                    src_off,
+                    bytes_per_row,
+                    rows_per_image,
+                    dst_tex,
+                    mip_level,
+                    origin,
+                    aspect,
+                    ext,
+                } => {
+                    enc.copy_buffer_to_texture(
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &src,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: src_off,
+                                bytes_per_row,
+                                rows_per_image,
+                            },
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &dst_tex,
+                            mip_level,
+                            origin,
+                            aspect,
+                        },
+                        ext,
+                    );
+                }
             }
         }
-        let cb = enc.finish();
-        let chunks = std::mem::take(&mut self.closed);
         Some(PendingUploads {
-            cb,
+            cb: enc.finish(),
             chunks,
-            free: Arc::clone(&self.free),
+            free_gpu: Arc::clone(&self.free_gpu),
         })
+    }
+}
+
+/// Command buffer whose `CommandEncoder::finish()` is deferred to the `wgpu-submit` thread so the
+/// engine render thread does not pay synchronous Vulkan command-buffer recording overhead.
+#[derive(Debug)]
+pub(crate) enum DeferredCommandBuffer {
+    Encoder(wgpu::CommandEncoder),
+    #[allow(dead_code)]
+    Buffer(wgpu::CommandBuffer),
+}
+
+impl DeferredCommandBuffer {
+    pub(crate) fn finish(self) -> wgpu::CommandBuffer {
+        match self {
+            Self::Encoder(e) => e.finish(),
+            Self::Buffer(b) => b,
+        }
     }
 }
 
@@ -509,7 +639,7 @@ pub(crate) enum Obj {
     RenderPipeline(wgpu::RenderPipeline),
     ComputePipeline(wgpu::ComputePipeline),
     QuerySet(wgpu::QuerySet),
-    CommandBuffer(Option<wgpu::CommandBuffer>),
+    CommandBuffer(Option<DeferredCommandBuffer>),
 }
 
 /// Wasm object address → wgpu object (`WebGPU.Internals.jsObjects`).
@@ -585,11 +715,77 @@ impl PollWake {
     }
 }
 
+/// Work item executed in strict FIFO WebGPU queue order on the dedicated `wgpu-submit` thread.
+pub(crate) enum SubmitJob {
+    QueueSubmit {
+        pending: Option<PendingUploads>,
+        bufs: Vec<DeferredCommandBuffer>,
+    },
+    WriteTexture {
+        pending: Option<PendingUploads>,
+        tex: wgpu::Texture,
+        mip_level: u32,
+        origin: wgpu::Origin3d,
+        aspect: wgpu::TextureAspect,
+        bytes: Vec<u8>,
+        layout: wgpu::TexelCopyBufferLayout,
+        ext: wgpu::Extent3d,
+    },
+    MapAsync {
+        pending: Option<PendingUploads>,
+        buf: wgpu::Buffer,
+        start: u64,
+        end: u64,
+        mode: wgpu::MapMode,
+        callback: Box<dyn FnOnce(Result<(), wgpu::BufferAsyncError>) + Send>,
+    },
+    Present {
+        rt: &'static crate::Runtime,
+        src: wgpu::Texture,
+        cb: Option<DeferredCommandBuffer>,
+        pending: Option<PendingUploads>,
+        frame_num: u64,
+        text_box: Option<crate::text_input::OverlaySnapshot>,
+        show_debug: bool,
+        screenshot: Option<PathBuf>,
+    },
+    Barrier(mpsc::SyncSender<()>),
+}
+
+/// 1-frame-in-flight throttle for `Present` jobs so frame N+1 overlaps with frame N's
+/// `CommandEncoder::finish()` + `queue.submit()` + `queue.present()` without unbounded latency.
+#[derive(Debug, Default)]
+struct PresentThrottle {
+    in_flight: Mutex<u32>,
+    cv: Condvar,
+}
+
+impl PresentThrottle {
+    fn acquire(&self) {
+        let mut n = crate::runtime::Runtime::lock(&self.in_flight);
+        while *n >= 1 {
+            n = self
+                .cv
+                .wait(n)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *n += 1;
+    }
+
+    fn release(&self) {
+        let mut n = crate::runtime::Runtime::lock(&self.in_flight);
+        *n = n.saturating_sub(1);
+        self.cv.notify_one();
+    }
+}
+
 /// Renderer state shared by all threads.
 #[derive(Debug, Default)]
 pub struct GpuState {
     available: AtomicBool,
-    gpu: OnceLock<Gpu>,
+    gpu: OnceLock<Arc<Gpu>>,
+    submit_tx: OnceLock<mpsc::Sender<SubmitJob>>,
+    present_throttle: Arc<PresentThrottle>,
     pub(crate) objects: Mutex<Objects>,
     /// Where to save periodic captures of the presented frame (`--screenshot`).
     screenshot: OnceLock<PathBuf>,
@@ -603,6 +799,242 @@ pub struct GpuState {
     stopping: Arc<AtomicBool>,
     /// Wakes the poll thread when a `mapAsync` call starts or shutdown is requested.
     poll_wake: Arc<PollWake>,
+}
+
+fn run_submit_job(gpu: &Gpu, job: SubmitJob, throttle: &PresentThrottle) {
+    match job {
+        SubmitJob::QueueSubmit { pending, bufs } => {
+            let _span =
+                tracing::trace_span!(target: "charon::prof", "queue_submit", n = bufs.len())
+                    .entered();
+            let mut all = Vec::with_capacity(bufs.len() + usize::from(pending.is_some()));
+            let recycle = pending.map(|p| {
+                let (cb, rec) = p.finish(&gpu.device);
+                all.push(cb);
+                rec
+            });
+            for b in bufs {
+                all.push(b.finish());
+            }
+            gpu.queue.submit(all);
+            if let Some(rec) = recycle {
+                rec.recycle();
+            }
+        }
+        SubmitJob::WriteTexture {
+            pending,
+            tex,
+            mip_level,
+            origin,
+            aspect,
+            bytes,
+            layout,
+            ext,
+        } => {
+            if let Some(p) = pending {
+                let (cb, rec) = p.finish(&gpu.device);
+                gpu.queue.submit([cb]);
+                rec.recycle();
+            }
+            let dst = wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level,
+                origin,
+                aspect,
+            };
+            gpu.queue.write_texture(dst, &bytes, layout, ext);
+        }
+        SubmitJob::MapAsync {
+            pending,
+            buf,
+            start,
+            end,
+            mode,
+            callback,
+        } => {
+            if let Some(p) = pending {
+                let (cb, rec) = p.finish(&gpu.device);
+                gpu.queue.submit([cb]);
+                rec.recycle();
+            }
+            buf.slice(start..end).map_async(mode, callback);
+        }
+        SubmitJob::Present {
+            rt,
+            src,
+            cb,
+            pending,
+            frame_num,
+            text_box,
+            show_debug,
+            screenshot,
+        } => {
+            let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                run_present_job(
+                    gpu,
+                    rt,
+                    &src,
+                    cb,
+                    pending,
+                    frame_num,
+                    text_box.as_ref(),
+                    show_debug,
+                    screenshot.as_deref(),
+                );
+            }));
+            throttle.release();
+            if let Err(p) = res {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| p.downcast_ref::<&str>().copied())
+                    .unwrap_or("panic");
+                tracing::warn!("[WebGPU] async present panicked: {msg}");
+            }
+        }
+        SubmitJob::Barrier(ack) => {
+            let _ = ack.send(());
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_present_job(
+    gpu: &Gpu,
+    rt: &'static crate::Runtime,
+    src: &wgpu::Texture,
+    cb: Option<DeferredCommandBuffer>,
+    pending: Option<PendingUploads>,
+    n: u64,
+    text_box: Option<&crate::text_input::OverlaySnapshot>,
+    show_debug: bool,
+    screenshot: Option<&Path>,
+) {
+    let frame = match gpu.surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            submit_pending_and_cb(gpu, pending, cb);
+            if let Some(cfg) = crate::runtime::Runtime::lock(&gpu.surface_config).as_ref() {
+                gpu.surface.configure(&gpu.device, cfg);
+            }
+            return;
+        }
+        other => {
+            submit_pending_and_cb(gpu, pending, cb);
+            tracing::debug!("[WebGPU] no surface texture this frame: {other:?}");
+            return;
+        }
+    };
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let size = wgpu::Extent3d {
+        width: src.width().min(frame.texture.width()),
+        height: src.height().min(frame.texture.height()),
+        depth_or_array_layers: 1,
+    };
+    enc.copy_texture_to_texture(src.as_image_copy(), frame.texture.as_image_copy(), size);
+    let debug = show_debug.then(|| {
+        overlay::DebugSnapshot::collect(
+            rt,
+            gpu,
+            n + 1,
+            (frame.texture.width(), frame.texture.height()),
+        )
+    });
+    if text_box.is_some() || debug.is_some() {
+        let mut guard = crate::runtime::Runtime::lock(&gpu.overlay);
+        let fmt = frame.texture.format();
+        let ov = match guard.as_mut() {
+            Some(o) if o.format() == fmt => o,
+            _ => guard.insert(overlay::OverlayRenderer::new(&gpu.device, fmt)),
+        };
+        ov.register_fonts(rt.text_input.take_loaded_fonts());
+        ov.draw(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &frame.texture,
+            text_box,
+            debug.as_ref(),
+        );
+    }
+    let copy_cb = enc.finish();
+    match (pending, cb) {
+        (Some(pending), Some(frame_cb)) => {
+            let (upload_cb, recycle) = pending.finish(&gpu.device);
+            let frame_cb = frame_cb.finish();
+            gpu.queue.submit([upload_cb, frame_cb, copy_cb]);
+            recycle.recycle();
+        }
+        (Some(pending), None) => {
+            let (upload_cb, recycle) = pending.finish(&gpu.device);
+            gpu.queue.submit([upload_cb, copy_cb]);
+            recycle.recycle();
+        }
+        (None, Some(frame_cb)) => {
+            let frame_cb = frame_cb.finish();
+            gpu.queue.submit([frame_cb, copy_cb]);
+        }
+        (None, None) => {
+            gpu.queue.submit([copy_cb]);
+        }
+    }
+    if let Some(path) = screenshot {
+        let cap_tex = if frame
+            .texture
+            .usage()
+            .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            &frame.texture
+        } else {
+            src
+        };
+        match capture(gpu, cap_tex, path) {
+            Ok(()) => tracing::debug!("[WebGPU] frame {n} saved to {}", path.display()),
+            Err(e) => tracing::warn!("[WebGPU] screenshot failed: {e:#}"),
+        }
+    }
+    {
+        let _span = tracing::trace_span!(target: "charon::prof", "present").entered();
+        gpu.queue.present(frame);
+    }
+    let _ = gpu.device.poll(wgpu::PollType::Poll);
+    crate::timeline::frame();
+    crate::prof::frame_mark();
+    if n == 0 {
+        tracing::info!(
+            "[WebGPU] first frame presented ({}x{})",
+            size.width,
+            size.height
+        );
+        crate::status::record_first_frame(size.width, size.height);
+    } else if (n + 1).is_power_of_two() && n >= 63 {
+        tracing::info!("[WebGPU] {} frames presented", n + 1);
+    }
+}
+
+fn submit_pending_and_cb(
+    gpu: &Gpu,
+    pending: Option<PendingUploads>,
+    cb: Option<DeferredCommandBuffer>,
+) {
+    match (pending, cb) {
+        (Some(pending), Some(cb)) => {
+            let (upload_cb, recycle) = pending.finish(&gpu.device);
+            gpu.queue.submit([upload_cb, cb.finish()]);
+            recycle.recycle();
+        }
+        (Some(pending), None) => {
+            let (upload_cb, recycle) = pending.finish(&gpu.device);
+            gpu.queue.submit([upload_cb]);
+            recycle.recycle();
+        }
+        (None, Some(cb)) => {
+            gpu.queue.submit([cb.finish()]);
+        }
+        (None, None) => {}
+    }
 }
 
 impl GpuState {
@@ -638,43 +1070,98 @@ impl GpuState {
         self.pending_maps.fetch_sub(1, Ordering::Release);
     }
 
+    /// Enqueue a FIFO job onto the `wgpu-submit` thread.
+    pub(crate) fn send_submit(&self, job: SubmitJob) -> wasmtime::Result<()> {
+        let tx = self
+            .submit_tx
+            .get()
+            .context("wgpu-submit worker not started")?;
+        tx.send(job)
+            .map_err(|_| wasmtime::format_err!("wgpu-submit worker exited"))
+    }
+
+    /// Enqueue a `Present` job, throttling to at most 1 frame in flight on `wgpu-submit`.
+    pub(crate) fn send_present(&self, job: SubmitJob) -> wasmtime::Result<()> {
+        self.present_throttle.acquire();
+        if let Err(e) = self.send_submit(job) {
+            self.present_throttle.release();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Wait until all previously queued `wgpu-submit` jobs have completed.
+    pub(crate) fn flush_submit(&self) {
+        if let Some(tx) = self.submit_tx.get() {
+            let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+            if tx.send(SubmitJob::Barrier(ack_tx)).is_ok() {
+                let _ = ack_rx.recv();
+            }
+        }
+    }
+
     /// Offer `gpu` to the engine. Call before the engine starts.
     pub fn install(&self, gpu: Gpu) {
-        if self.gpu.set(gpu).is_ok() {
-            let device = self.gpu.get().map(|g| g.device.clone());
-            // Routine resource/upload-ring polling happens once per frame in `present_browser_frame`
-            // on the engine thread. This background thread stays asleep unless a `buffer.mapAsync`
-            // is in flight, then blocks on `PollType::Wait` instead of spinning every 1 ms.
-            if let Some(device) = device {
-                let stopping = Arc::clone(&self.stopping);
-                let wake = Arc::clone(&self.poll_wake);
-                let pending_maps = Arc::clone(&self.pending_maps);
-                let _ = std::thread::Builder::new()
-                    .name("wgpu-poll".into())
-                    .spawn(move || {
-                        let mut seen = 0u64;
-                        while !stopping.load(Ordering::Relaxed) {
-                            if pending_maps.load(Ordering::Acquire) > 0 {
-                                let _ = device.poll(wgpu::PollType::Wait {
-                                    submission_index: None,
-                                    timeout: Some(std::time::Duration::from_millis(50)),
-                                });
-                                continue;
+        let gpu = Arc::new(gpu);
+        if self.gpu.set(Arc::clone(&gpu)).is_ok() {
+            let (tx, rx) = mpsc::channel::<SubmitJob>();
+            let _ = self.submit_tx.set(tx);
+            let submit_gpu = Arc::clone(&gpu);
+            let throttle = Arc::clone(&self.present_throttle);
+            let _ = std::thread::Builder::new()
+                .name("wgpu-submit".into())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let is_present = matches!(job, SubmitJob::Present { .. });
+                        let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                            run_submit_job(&submit_gpu, job, &throttle);
+                        }));
+                        if let Err(p) = res {
+                            if is_present {
+                                throttle.release();
                             }
-                            let mut s = crate::runtime::Runtime::lock(&wake.seq);
-                            while *s == seen
-                                && pending_maps.load(Ordering::Acquire) == 0
-                                && !stopping.load(Ordering::Relaxed)
-                            {
-                                s = wake
-                                    .cv
-                                    .wait(s)
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            }
-                            seen = *s;
+                            let msg = p
+                                .downcast_ref::<String>()
+                                .map(String::as_str)
+                                .or_else(|| p.downcast_ref::<&str>().copied())
+                                .unwrap_or("panic");
+                            tracing::warn!("[WebGPU] wgpu-submit job panicked: {msg}");
                         }
-                    });
-            }
+                    }
+                });
+
+            let device = gpu.device.clone();
+            // Routine resource/upload-ring polling happens once per frame on `wgpu-submit` right
+            // after `queue.present`. This background thread stays asleep unless a `buffer.mapAsync`
+            // is in flight, then blocks on `PollType::Wait` instead of spinning every 1 ms.
+            let stopping = Arc::clone(&self.stopping);
+            let wake = Arc::clone(&self.poll_wake);
+            let pending_maps = Arc::clone(&self.pending_maps);
+            let _ = std::thread::Builder::new()
+                .name("wgpu-poll".into())
+                .spawn(move || {
+                    let mut seen = 0u64;
+                    while !stopping.load(Ordering::Relaxed) {
+                        if pending_maps.load(Ordering::Acquire) > 0 {
+                            let _ = device.poll(wgpu::PollType::Wait {
+                                submission_index: None,
+                                timeout: Some(std::time::Duration::from_millis(50)),
+                            });
+                            continue;
+                        }
+                        let mut s = crate::runtime::Runtime::lock(&wake.seq);
+                        while *s == seen
+                            && pending_maps.load(Ordering::Acquire) == 0
+                            && !stopping.load(Ordering::Relaxed)
+                        {
+                            s = wake
+                                .cv
+                                .wait(s)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                        seen = *s;
+                    }
+                });
             self.available.store(true, Ordering::SeqCst);
         }
     }
@@ -700,12 +1187,16 @@ impl GpuState {
 
     /// Stop background GPU work before the process exits.
     pub fn shutdown(&self) {
+        self.flush_submit();
         self.stopping.store(true, Ordering::SeqCst);
         self.poll_wake.notify();
     }
 
     pub(crate) fn gpu(&self) -> wasmtime::Result<&Gpu> {
-        self.gpu.get().context("WebGPU used without a device")
+        self.gpu
+            .get()
+            .map(Arc::as_ref)
+            .context("WebGPU used without a device")
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, Objects> {

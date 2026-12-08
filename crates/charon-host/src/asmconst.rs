@@ -9,13 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use wasmtime::Caller;
-
+use crate::backend::HostCx;
 use crate::gpu::FastMap;
 use crate::imp;
 use crate::imports::Reg;
 use crate::mem::Mem;
-use crate::runtime::{Ctx, Runtime};
+use crate::runtime::Runtime;
 use crate::sys::{Level, log_line};
 
 /// Pre-classified `EM_ASM` block kind, resolved once at `Runtime::new` instead of scanning the
@@ -228,7 +227,7 @@ fn str_arg(mem: Mem, a: Option<&Arg>) -> String {
     })
 }
 
-fn finish_game_exit(c: &Caller<'_, Ctx>, reason: &str) {
+fn finish_game_exit(c: &HostCx<'_>, reason: &str) {
     log_line(c, Level::Info, &format!("[game-exit] {reason}"));
     let rt = c.data().rt;
     rt.exiting.store(true, Ordering::SeqCst);
@@ -236,7 +235,7 @@ fn finish_game_exit(c: &Caller<'_, Ctx>, reason: &str) {
 }
 
 /// Run one block; returns its numeric result.
-fn run(c: &mut Caller<'_, Ctx>, code: u32, sig: u32, buf: u32) -> wasmtime::Result<f64> {
+fn run(c: &mut HostCx<'_>, code: u32, sig: u32, buf: u32) -> wasmtime::Result<f64> {
     let rt = c.data().rt;
     let mem = rt.mem;
     let kind = if let Some(&k) = rt.asm_consts.get(&code) {

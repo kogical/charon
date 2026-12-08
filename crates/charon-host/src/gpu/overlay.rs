@@ -179,7 +179,7 @@ impl DebugSnapshot {
             resolution: size,
             adapter: gpu.adapter_name.clone(),
             backend: gpu.adapter_backend.clone(),
-            wasm_mem_mib: rt.memory.data_size() as u64 / (1024 * 1024),
+            wasm_mem_mib: rt.mem.len() as u64 / (1024 * 1024),
             rss_mib,
             threads: Runtime::lock(&rt.threads).len(),
             gpu_objects: rt.gpu.lock().map.len(),

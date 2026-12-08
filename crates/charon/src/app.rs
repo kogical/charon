@@ -1,6 +1,7 @@
 //! The manager window: state, actions, install/update pipeline orchestration, and shared chrome.
 
 mod home;
+mod llvm_notice;
 mod quick_login;
 mod settings_view;
 mod sidebar;
@@ -164,6 +165,8 @@ pub(crate) struct Manager {
     login_cancel: Option<Arc<AtomicBool>>,
     /// Active Quick Login modal state, if open.
     quick_login: Option<QuickLoginModal>,
+    /// "LLVM unavailable, using Wasmtime" notice, if open.
+    llvm_notice: Option<llvm_notice::LlvmNotice>,
     /// True while verifying `.ROBLOSECURITY` right before launching `charon-player run`.
     verifying_launch: bool,
     /// Whether `com.kogical.charon.desktop` is registered for `roblox-player:`.
@@ -198,6 +201,7 @@ impl std::fmt::Debug for Manager {
 
 // State changes.
 impl Manager {
+    #[expect(clippy::too_many_lines, reason = "one field per piece of window state")]
     pub(crate) fn new(
         initial_view: View,
         initial_section: Section,
@@ -288,6 +292,7 @@ impl Manager {
             active_pipeline: None,
             login_cancel: None,
             quick_login: None,
+            llvm_notice: None,
             verifying_launch: false,
             protocol_registered: false,
             status: None,
@@ -302,6 +307,7 @@ impl Manager {
         if let Some(demo) = demo_step {
             manager.apply_demo(demo);
         } else {
+            manager.sync_llvm_notice();
             manager.check_remote_latest(cx);
             Self::check_protocol_registration(cx);
             if let Some(uri) = launch_uri {
@@ -609,6 +615,7 @@ impl Manager {
             remote,
         );
         self.readiness.auth = auth;
+        self.sync_llvm_notice();
         if self.settings.versions == before {
             cx.notify();
         } else {
@@ -629,6 +636,7 @@ impl Manager {
             self.readiness.remote_latest.clone(),
         );
         self.readiness.auth = auth;
+        self.sync_llvm_notice();
         cx.notify();
         self.check_remote_latest(cx);
     }
@@ -1268,6 +1276,7 @@ impl Manager {
         let workspace_dir = self.workspace_dir.clone();
         let cache_dir = self.cache_dir.clone();
         let pinned = self.settings.pinned_build().map(ToOwned::to_owned);
+        let backend = self.settings.backend;
         let initial_bin = self.readiness.player_bin();
         let (tx, rx) = mpsc::channel::<PipelineEvent>();
 
@@ -1299,7 +1308,14 @@ impl Manager {
                         } else {
                             initial_bin.clone()
                         };
-                        run_client_compile(&bin, &cache_dir, pinned.as_deref(), &cancel, send)
+                        run_client_compile(
+                            &bin,
+                            &cache_dir,
+                            pinned.as_deref(),
+                            backend,
+                            &cancel,
+                            send,
+                        )
                     }
                     PipelineStep::WarmShaders => Ok(()),
                 };
@@ -1918,6 +1934,9 @@ impl Render for Manager {
             )
             .when_some(self.quick_login.as_ref(), |d, modal| {
                 d.child(Self::quick_login_modal(modal, window, cx))
+            })
+            .when_some(self.llvm_notice.as_ref(), |d, notice| {
+                d.child(Self::llvm_notice_modal(notice, window, cx))
             })
     }
 }
