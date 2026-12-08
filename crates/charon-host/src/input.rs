@@ -18,12 +18,13 @@
 
 use std::sync::Mutex;
 
-use wasmtime::{Store, Val};
+use wasmtime::Val;
 use winit::event::{KeyEvent, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key as WKey, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
+use crate::backend::{HostCx, HostStore};
 use crate::imports::Reg;
-use crate::runtime::{Ctx, Runtime, call_indirect_typed, globals, handle_call, host_malloc};
+use crate::runtime::{Runtime, call_indirect_typed, globals, handle_call, host_malloc};
 
 // DOM event type ids, as the glue passes them to callbacks.
 const KEYDOWN: u32 = 2;
@@ -207,7 +208,7 @@ enum Payload {
     Focus,
 }
 
-fn dispatch(store: &mut Store<Ctx>, ev: Event) -> wasmtime::Result<()> {
+fn dispatch(store: &mut HostStore, ev: Event) -> wasmtime::Result<()> {
     let rt = store.data().rt;
     match ev {
         Event::ImeCommit(text) => return rt.text_input.handle_ime_commit(store, &text),
@@ -293,7 +294,7 @@ fn dispatch(store: &mut Store<Ctx>, ev: Event) -> wasmtime::Result<()> {
     Ok(())
 }
 
-fn buffer(store: &mut Store<Ctx>, size: u32) -> wasmtime::Result<u32> {
+fn buffer(store: &mut HostStore, size: u32) -> wasmtime::Result<u32> {
     let rt = store.data().rt;
     if let Some((_, p)) = Runtime::lock(&rt.input.state)
         .buffers
@@ -308,7 +309,7 @@ fn buffer(store: &mut Store<Ctx>, size: u32) -> wasmtime::Result<u32> {
     Ok(p)
 }
 
-fn deliver(store: &mut Store<Ctx>, kind: u32, payload: &Payload) -> wasmtime::Result<bool> {
+fn deliver(store: &mut HostStore, kind: u32, payload: &Payload) -> wasmtime::Result<bool> {
     let rt = store.data().rt;
     let (handlers, x, y, buttons, mods) = {
         let s = Runtime::lock(&rt.input.state);
@@ -405,7 +406,7 @@ fn deliver(store: &mut Store<Ctx>, kind: u32, payload: &Payload) -> wasmtime::Re
 
 /// `_emscripten_run_callback_on_thread(thread, cb, type, data, size, userData)`.
 fn run_on_thread(
-    store: &mut Store<Ctx>,
+    store: &mut HostStore,
     h: &Handler,
     kind: u32,
     p: u32,
@@ -415,15 +416,15 @@ fn run_on_thread(
         .data()
         .ex
         .as_ref()
-        .and_then(|ex| ex.run_callback_on_thread)
+        .and_then(|ex| ex.run_callback_on_thread.clone())
         .ok_or_else(|| wasmtime::format_err!("_emscripten_run_callback_on_thread not exported"))?;
     let args = [h.thread, h.cb, kind, p, size, h.user].map(|v| Val::I32(v as i32));
-    let mut out: Vec<Val> = f.ty(&*store).results().map(|_| Val::I32(0)).collect();
-    f.call(store, &args, &mut out)
+    let mut out: Vec<Val> = vec![Val::I32(0); f.result_count(&store.as_cx())];
+    f.call_vals(store, &args, &mut out)
 }
 
 fn register_handler(
-    c: &mut wasmtime::Caller<'_, Ctx>,
+    c: &mut HostCx<'_>,
     event: u32,
     target: u32,
     user: u32,
@@ -435,13 +436,7 @@ fn register_handler(
     let thread = match thread {
         1 => 0,
         2 if c.data().is_main => 0,
-        2 => {
-            let ex = c.data().ex()?;
-            match ex.globals[globals::THREAD_PTR].get(&mut *c) {
-                Val::I32(p) => p as u32,
-                _ => 0,
-            }
-        }
+        2 => c.get_global_i32(globals::THREAD_PTR).unwrap_or(0) as u32,
         t => t,
     };
     let what = match target {
@@ -471,57 +466,45 @@ fn register_handler(
 }
 
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
-    for (name, event) in [
-        ("emscripten_set_keydown_callback_on_thread", KEYDOWN),
-        ("emscripten_set_keyup_callback_on_thread", KEYUP),
-        ("emscripten_set_mousedown_callback_on_thread", MOUSEDOWN),
-        ("emscripten_set_mouseup_callback_on_thread", MOUSEUP),
-        ("emscripten_set_mousemove_callback_on_thread", MOUSEMOVE),
-        ("emscripten_set_wheel_callback_on_thread", WHEEL),
-        ("emscripten_set_blur_callback_on_thread", BLUR),
-        ("emscripten_set_focus_callback_on_thread", FOCUS),
-        ("emscripten_set_mouseenter_callback_on_thread", MOUSEENTER),
-        ("emscripten_set_mouseleave_callback_on_thread", MOUSELEAVE),
-    ] {
-        if !r.wants(name) {
-            continue;
-        }
-        let idx = r.idx(name);
-        r.linker.func_wrap(
-            "env",
-            name,
-            move |mut c: wasmtime::Caller<'_, Ctx>,
-                  target: u32,
-                  user: u32,
-                  _capture: i32,
-                  cb: u32,
-                  thread: u32|
-                  -> wasmtime::Result<i32> {
-                if let Some(i) = idx {
-                    c.data().rt.stats.hit(i);
-                }
-                register_handler(&mut c, event, target, user, cb, thread)
-            },
-        )?;
-        r.done(name);
+    macro_rules! reg_event {
+        ($name:literal, $ev:expr) => {
+            crate::imp!(r, $name, |c,
+                                   target: u32,
+                                   user: u32,
+                                   _capture: i32,
+                                   cb: u32,
+                                   thread: u32|
+             -> i32 {
+                register_handler(&mut c, $ev, target, user, cb, thread)
+            });
+        };
     }
-    // Touch and pointer-lock errors: accepted, never fired.
-    for n in [
-        "emscripten_set_touchstart_callback_on_thread",
-        "emscripten_set_touchend_callback_on_thread",
-        "emscripten_set_touchmove_callback_on_thread",
-        "emscripten_set_touchcancel_callback_on_thread",
-        "emscripten_set_pointerlockerror_callback_on_thread",
-    ] {
-        if r.wants(n) {
-            r.linker.func_wrap(
-                "env",
-                n,
-                |_t: u32, _u: u32, _cap: i32, _f: u32, _th: u32| 0i32,
-            )?;
-            r.done(n);
-        }
+    reg_event!("emscripten_set_keydown_callback_on_thread", KEYDOWN);
+    reg_event!("emscripten_set_keyup_callback_on_thread", KEYUP);
+    reg_event!("emscripten_set_mousedown_callback_on_thread", MOUSEDOWN);
+    reg_event!("emscripten_set_mouseup_callback_on_thread", MOUSEUP);
+    reg_event!("emscripten_set_mousemove_callback_on_thread", MOUSEMOVE);
+    reg_event!("emscripten_set_wheel_callback_on_thread", WHEEL);
+    reg_event!("emscripten_set_blur_callback_on_thread", BLUR);
+    reg_event!("emscripten_set_focus_callback_on_thread", FOCUS);
+    reg_event!("emscripten_set_mouseenter_callback_on_thread", MOUSEENTER);
+    reg_event!("emscripten_set_mouseleave_callback_on_thread", MOUSELEAVE);
+    macro_rules! noop_cb {
+        ($name:literal) => {
+            crate::imp!(r, $name, |_c,
+                                   _t: u32,
+                                   _u: u32,
+                                   _cap: i32,
+                                   _f: u32,
+                                   _th: u32|
+             -> i32 { Ok(0) });
+        };
     }
+    noop_cb!("emscripten_set_touchstart_callback_on_thread");
+    noop_cb!("emscripten_set_touchend_callback_on_thread");
+    noop_cb!("emscripten_set_touchmove_callback_on_thread");
+    noop_cb!("emscripten_set_touchcancel_callback_on_thread");
+    noop_cb!("emscripten_set_pointerlockerror_callback_on_thread");
     crate::imp!(r, "emscripten_request_pointerlock", |c,
                                                       _target: u32,
                                                       _defer: i32|

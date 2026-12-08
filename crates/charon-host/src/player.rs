@@ -8,12 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use wasmtime::Store;
 use wasmtime::error::Context as _;
 
 use crate::embind::{self, Arg};
 use crate::net::Net;
-use crate::runtime::{Ctx, handle_call, host_alloc_bytes, host_alloc_cstr, host_free};
+use crate::runtime::{handle_call, host_alloc_bytes, host_alloc_cstr, host_free};
 
 /// What the user (or a GUI frontend) asked for.
 #[allow(clippy::struct_excessive_bools)] // independent launch switches
@@ -55,6 +54,8 @@ pub struct LaunchOptions {
     pub present_mode: crate::gpu::PresentMode,
     /// Profiling agent that describes JIT code to `perf`/`samply`.
     pub wasm_profiler: crate::prof::WasmProfiler,
+    /// Execution backend (`wasmtime` or `llvm`).
+    pub backend: crate::backend::BackendKind,
 }
 
 impl Default for LaunchOptions {
@@ -76,6 +77,7 @@ impl Default for LaunchOptions {
             import_timing: false,
             present_mode: crate::gpu::PresentMode::default(),
             wasm_profiler: crate::prof::WasmProfiler::default(),
+            backend: crate::backend::BackendKind::default(),
         }
     }
 }
@@ -109,6 +111,7 @@ pub struct HostConfig {
     pub import_timing: bool,
     pub present_mode: crate::gpu::PresentMode,
     pub wasm_profiler: crate::prof::WasmProfiler,
+    pub backend: crate::backend::BackendKind,
 }
 
 const WEBSITE_HOST: &str = "www.roblox.com";
@@ -310,6 +313,7 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
         import_timing: opts.import_timing,
         present_mode: opts.present_mode,
         wasm_profiler: opts.wasm_profiler,
+        backend: opts.backend,
     };
     // The page only passes the user id when realtime-on-startup is enabled.
     if cfg.fflag("WebClientStartRealtimeOnStartup") {
@@ -319,31 +323,30 @@ pub async fn prepare(net: &Net, opts: &LaunchOptions) -> wasmtime::Result<HostCo
 }
 
 /// `cwrap(name, ..., ["string"])`: call an export taking one C string.
-fn call_with_cstr(store: &mut Store<Ctx>, name: &str, s: &str) -> wasmtime::Result<i32> {
+fn call_with_cstr(
+    store: &mut crate::backend::HostStore,
+    name: &str,
+    s: &str,
+) -> wasmtime::Result<i32> {
     let p = host_alloc_cstr(store, s)?;
-    let inst_fn = export_fn(store, name)?;
+    let inst_fn =
+        crate::backend::get_export_dyn(store, name)?.with_context(|| format!("export {name}"))?;
     let mut out = [wasmtime::Val::I32(0)];
-    let n = inst_fn.ty(&*store).results().len();
-    let r = inst_fn.call(&mut *store, &[wasmtime::Val::I32(p as i32)], &mut out[..n]);
+    let n = inst_fn.result_count(&store.as_cx());
+    let r = inst_fn.call_vals(store, &[wasmtime::Val::I32(p as i32)], &mut out[..n]);
     host_free(store, p)?;
     r?;
     Ok(out[0].i32().unwrap_or(0))
 }
 
-fn export_fn(store: &mut Store<Ctx>, name: &str) -> wasmtime::Result<wasmtime::Func> {
-    let inst = store.data().instance.context("no instance")?;
-    inst.get_func(&mut *store, name)
-        .with_context(|| format!("export {name}"))
-}
-
 /// `onRuntimeInitialized`: load the fsindex, write `appStorage.json`, call the embind setters.
-pub fn on_runtime_initialized(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
+pub fn on_runtime_initialized(store: &mut crate::backend::HostStore) -> wasmtime::Result<()> {
     let cfg = store.data().rt.config.clone();
     call_with_cstr(store, "rbx_fs_set_base_url", &cfg.engine_base_url)?;
 
     let p = host_alloc_bytes(store, &cfg.fsindex)?;
-    let load = export_fn(store, "rbx_fs_load_index")?.typed::<(u32, u32), i32>(&*store)?;
-    let n = load.call(&mut *store, (p, u32::try_from(cfg.fsindex.len())?))?;
+    let load = crate::backend::get_export_typed::<(u32, u32), i32>(store, "rbx_fs_load_index")?;
+    let n = load.call(store, (p, u32::try_from(cfg.fsindex.len())?))?;
     host_free(store, p)?;
     wasmtime::ensure!(n >= 0, "WebClient.fsindex.txt is malformed");
     tracing::info!("Indexed {n} assets");
@@ -354,7 +357,8 @@ pub fn on_runtime_initialized(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
         "GameLocaleId": cfg.game_locale,
     })
     .to_string();
-    let add_file = export_fn(store, "rbx_fs_add_file")?.typed::<(u32, u32, u32), i32>(&*store)?;
+    let add_file =
+        crate::backend::get_export_typed::<(u32, u32, u32), i32>(store, "rbx_fs_add_file")?;
     for path in [
         "/appData/LocalStorage/appStorage.json",
         "/appData/LocalStorage/sitetest1.robloxlabs.com_appStorage.json",
@@ -363,7 +367,7 @@ pub fn on_runtime_initialized(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
     ] {
         let pp = host_alloc_cstr(store, path)?;
         let dp = host_alloc_bytes(store, app_storage.as_bytes())?;
-        add_file.call(&mut *store, (pp, dp, u32::try_from(app_storage.len())?))?;
+        add_file.call(store, (pp, dp, u32::try_from(app_storage.len())?))?;
         host_free(store, pp)?;
         host_free(store, dp)?;
     }
@@ -416,18 +420,16 @@ pub fn on_runtime_initialized(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
 }
 
 /// `callMain()`: `main(1, ["./this.program"])` with argv on the wasm stack.
-pub fn call_main(store: &mut Store<Ctx>) -> wasmtime::Result<Option<i32>> {
+pub fn call_main(store: &mut crate::backend::HostStore) -> wasmtime::Result<Option<i32>> {
     let ex = store.data().ex()?;
     let mem = store.data().rt.mem;
     let prog = b"./this.program\0";
-    let s = ex
-        .stack_alloc
-        .call(&mut *store, u32::try_from(prog.len())?)?;
+    let s = ex.stack_alloc.call(store, u32::try_from(prog.len())?)?;
     mem.write_bytes(s, prog)?;
-    let argv = ex.stack_alloc.call(&mut *store, 8)?;
+    let argv = ex.stack_alloc.call(store, 8)?;
     mem.set_u32(argv, s)?;
     mem.set_u32(argv + 4, 0)?;
-    let r = ex.main.call(&mut *store, (1, argv));
+    let r = ex.main.call(store, (1, argv));
     handle_call(store, "main", r)
 }
 

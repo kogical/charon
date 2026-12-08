@@ -25,8 +25,15 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 #[expect(clippy::large_enum_variant, reason = "parsed once at start-up")]
 enum Command {
-    /// Print the wasmtime compatibility hash used for `.cwasm` cache filenames.
-    CompatHash,
+    /// Print the compiled-engine cache file suffix (after `<version>-`): `<hash>.cwasm` for
+    /// Wasmtime or `llvm-<key>.so` for LLVM (after falling back when LLVM is unusable).
+    CompatHash {
+        /// Backend to report for.
+        #[arg(long, default_value = "llvm")]
+        backend: charon_host::BackendKind,
+    },
+    /// Exit 0 if the LLVM backend can run here; otherwise print why and exit 1.
+    LlvmCheck,
     /// Print the latest production `clientVersionUpload` string.
     LatestVersion,
     /// Summarise a downloaded `WebClient.fsindex.txt`.
@@ -127,6 +134,10 @@ enum Command {
         /// Forward WebGPU debug group markers (`pushDebugGroup`/`popDebugGroup`) to `wgpu`.
         #[arg(long)]
         gpu_debug_groups: bool,
+        /// Wasm execution backend: `llvm` (direct LLVM AOT, falls back to Wasmtime when LLVM
+        /// isn't usable here) or `wasmtime` (Cranelift).
+        #[arg(long, default_value = "llvm")]
+        backend: charon_host::BackendKind,
     },
 }
 
@@ -225,31 +236,32 @@ fn spawn_stdout_writer() -> NonBlockingStdout {
         .name("charon-log".into())
         .spawn(move || {
             let stdout = std::io::stdout();
-            let mut out = std::io::BufWriter::with_capacity(64 * 1024, stdout.lock());
+            let mut scratch = Vec::with_capacity(64 * 1024);
+            let mut flush_waiters = Vec::new();
             while let Ok(msg) = rx.recv() {
+                scratch.clear();
+                flush_waiters.clear();
                 match msg {
-                    LogMsg::Bytes(bytes) => {
-                        let _ = out.write_all(&bytes);
-                        while let Ok(next) = rx.try_recv() {
-                            match next {
-                                LogMsg::Bytes(b) => {
-                                    let _ = out.write_all(&b);
-                                }
-                                LogMsg::Flush(done) => {
-                                    let _ = out.flush();
-                                    let _ = done.send(());
-                                }
-                            }
-                        }
-                        let _ = out.flush();
-                    }
-                    LogMsg::Flush(done) => {
-                        let _ = out.flush();
-                        let _ = done.send(());
+                    LogMsg::Bytes(bytes) => scratch.extend_from_slice(&bytes),
+                    LogMsg::Flush(done) => flush_waiters.push(done),
+                }
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        LogMsg::Bytes(b) => scratch.extend_from_slice(&b),
+                        LogMsg::Flush(done) => flush_waiters.push(done),
                     }
                 }
+                if !scratch.is_empty() || !flush_waiters.is_empty() {
+                    let mut out = stdout.lock();
+                    if !scratch.is_empty() {
+                        let _ = out.write_all(&scratch);
+                    }
+                    let _ = out.flush();
+                }
+                for done in flush_waiters.drain(..) {
+                    let _ = done.send(());
+                }
             }
-            let _ = out.flush();
         });
     NonBlockingStdout { tx }
 }
@@ -281,6 +293,28 @@ fn init_tracing(tracy: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn compat_hash(backend: charon_host::BackendKind) -> anyhow::Result<()> {
+    let suffix = charon_host::compiled_suffix(backend)?;
+    #[expect(
+        clippy::print_stdout,
+        reason = "CLI command outputs the suffix to stdout"
+    )]
+    {
+        println!("{suffix}");
+    }
+    Ok(())
+}
+
+fn llvm_check() {
+    if let Some(reason) = charon_host::llvm_unavailable_reason() {
+        #[expect(clippy::print_stdout, reason = "CLI command outputs the reason")]
+        {
+            println!("{reason}");
+        }
+        std::process::exit(1);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let (tracy, timeline) = match &cli.command {
@@ -296,12 +330,9 @@ fn main() -> anyhow::Result<()> {
     }
 
     match cli.command {
-        Command::CompatHash => {
-            let engine = charon_host::module::engine(charon_host::prof::WasmProfiler::None)?;
-            #[expect(clippy::print_stdout, reason = "CLI command outputs hash to stdout")]
-            {
-                println!("{:016x}", charon_host::module::compatibility_hash(&engine));
-            }
+        Command::CompatHash { backend } => compat_hash(backend),
+        Command::LlvmCheck => {
+            llvm_check();
             Ok(())
         }
         Command::LatestVersion => latest_version(),
@@ -335,6 +366,7 @@ fn main() -> anyhow::Result<()> {
             tracy: _,
             mute,
             gpu_debug_groups,
+            backend,
         } => {
             charon_host::audio::set_muted(mute);
             if status_json {
@@ -365,6 +397,7 @@ fn main() -> anyhow::Result<()> {
                 import_timing,
                 present_mode,
                 wasm_profiler,
+                backend,
             };
             let cookie = read_cookie(cookie_file.as_deref(), cookie_stdin)?;
             run(
@@ -425,13 +458,21 @@ fn run(
     if compile_only {
         let net = charon_host::net::Net::new(tokio.handle().clone(), cookie)?;
         let config = tokio.block_on(charon_host::prepare(&net, opts))?;
-        let engine = charon_host::module::engine(opts.wasm_profiler)?;
-        let _module = charon_host::module::load_or_compile(
-            &engine,
-            &config.wasm_path,
-            &config.version,
-            &config.cache_dir.join("compiled"),
-        )?;
+        match charon_host::effective_backend(opts.backend) {
+            charon_host::BackendKind::Wasmtime => {
+                let engine = charon_host::module::engine(opts.wasm_profiler)?;
+                let _module = charon_host::module::load_or_compile(
+                    &engine,
+                    &config.wasm_path,
+                    &config.version,
+                    &config.cache_dir.join("compiled"),
+                )?;
+            }
+            charon_host::BackendKind::Llvm => {
+                let _so = charon_host::compile_llvm_aot(&config)?;
+            }
+        }
+        flush_logs();
         return Ok(());
     }
     let session = charon_host::Session::launch_blocking(opts, cookie, tokio.handle())?;

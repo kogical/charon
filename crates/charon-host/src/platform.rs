@@ -165,17 +165,21 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     );
 
     // Input lives in `input.rs`; visibility and gamepads: accepted, never fired.
-    for n in [
+    imp!(
+        r,
         "emscripten_set_visibilitychange_callback_on_thread",
+        |_c, _u: u32, _cap: i32, _f: u32, _th: u32| -> i32 { Ok(0) }
+    );
+    imp!(
+        r,
         "emscripten_set_gamepadconnected_callback_on_thread",
+        |_c, _u: u32, _cap: i32, _f: u32, _th: u32| -> i32 { Ok(0) }
+    );
+    imp!(
+        r,
         "emscripten_set_gamepaddisconnected_callback_on_thread",
-    ] {
-        if r.wants(n) {
-            r.linker
-                .func_wrap("env", n, |_u: u32, _cap: i32, _f: u32, _th: u32| 0i32)?;
-            r.done(n);
-        }
-    }
+        |_c, _u: u32, _cap: i32, _f: u32, _th: u32| -> i32 { Ok(0) }
+    );
     imp!(r, "install_pointer_source_tracking", |_c| { Ok(()) });
     imp!(
         r,

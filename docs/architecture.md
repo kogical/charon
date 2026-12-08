@@ -6,7 +6,7 @@ charon runs Roblox's official web client (`WebClient.wasm`) outside the browser.
 
 | Browser piece | Native replacement | Notes |
 |---|---|---|
-| `WebAssembly` (V8) | [wasmtime](https://docs.wasmtime.dev) (Cranelift) | Needs simd, threads, exception-handling (exnref), bulk-memory, reference-types, multi-value: all Tier 1 except threads (Tier 2, shared memory not supported by the pooling allocator) |
+| `WebAssembly` (V8) | `charon-llvm` (direct Wasm → LLVM AOT, default; see [FINDINGS.md](FINDINGS.md)) or [wasmtime](https://docs.wasmtime.dev) (Cranelift, fallback) | Needs simd, threads, exception-handling (exnref), bulk-memory, reference-types, multi-value: all Tier 1 except threads (Tier 2, shared memory not supported by the pooling allocator) |
 | Web Workers (pthreads) | OS threads, one `Store` + `Instance` each, sharing one `Module` and `SharedMemory` | Same pattern as wasi-threads. TLS/stack setup follows the glue's `cmd: 1/2` worker messages |
 | JSPI (`__asyncjs__*`) | Plain blocking calls for I/O and futex | Native threads can block, so most async imports become sync |
 | JSPI fibers (`*_fiber_*`) | Pooled OS threads + instances, handing off a baton | Every scheduler worker uses them. See [host.md](host.md#fibers) |

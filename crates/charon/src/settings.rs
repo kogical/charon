@@ -40,6 +40,27 @@ pub(crate) enum Channel {
     Previous,
 }
 
+/// Engine that runs `WebClient.wasm` (`charon-player run --backend`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Backend {
+    /// Compiled ahead of time with LLVM: roughly twice the frame rate. The first launch of each
+    /// client build compiles for a couple of minutes. Falls back to Wasmtime when unavailable.
+    #[default]
+    Llvm,
+    /// Wasmtime (Cranelift): compiles in seconds with less memory; slower in game.
+    Wasmtime,
+}
+
+impl Backend {
+    pub(crate) fn as_arg(self) -> &'static str {
+        match self {
+            Self::Llvm => "llvm",
+            Self::Wasmtime => "wasmtime",
+        }
+    }
+}
+
 /// Frame-rate targets offered in the UI (`None` = the client's default, which the in-game
 /// Maximum Frame Rate setting still changes). The web client stops at 240.
 pub(crate) const MAX_FPS_CHOICES: &[Option<u32>] =
@@ -59,6 +80,9 @@ pub(crate) struct Settings {
     /// `--max-fps`; `None` leaves the frame-rate target to the client.
     pub(crate) max_fps: Option<u32>,
     pub(crate) show_debug: bool,
+    pub(crate) backend: Backend,
+    /// LLVM-unavailable reason the user acknowledged; the notice stays hidden until it changes.
+    pub(crate) llvm_notice_dismissed: Option<String>,
     pub(crate) versions: VersionStore,
 }
 
@@ -71,6 +95,8 @@ impl Default for Settings {
             memory_mb: 4096,
             max_fps: None,
             show_debug: false,
+            backend: Backend::default(),
+            llvm_notice_dismissed: None,
             versions: VersionStore::default(),
         }
     }
@@ -108,6 +134,8 @@ impl Settings {
             self.place.to_string(),
             "--memory-mb".into(),
             self.memory_mb.to_string(),
+            "--backend".into(),
+            self.backend.as_arg().into(),
         ];
         if cookie_stdin {
             args.push("--cookie-stdin".into());

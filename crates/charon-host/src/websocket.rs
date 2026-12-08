@@ -8,6 +8,14 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use crate::backend::HostStore;
+use crate::imp;
+use crate::imports::Reg;
+use crate::net::{PAGE_ORIGIN, USER_AGENT};
+use crate::runtime::{
+    Runtime, call_indirect_typed, handle_call, host_alloc_bytes, host_alloc_cstr, host_free,
+    host_malloc,
+};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -15,15 +23,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use wasmtime::Store;
-
-use crate::imp;
-use crate::imports::Reg;
-use crate::net::{PAGE_ORIGIN, USER_AGENT};
-use crate::runtime::{
-    Ctx, Runtime, call_indirect_typed, handle_call, host_alloc_bytes, host_alloc_cstr, host_free,
-    host_malloc,
-};
 
 const EMSCRIPTEN_RESULT_INVALID_TARGET: i32 = -3;
 const EMSCRIPTEN_RESULT_INVALID_PARAM: i32 = -5;
@@ -77,7 +76,7 @@ fn redacted_url(url: &str) -> &str {
     url.split('?').next().unwrap_or(url)
 }
 
-fn event_buf(store: &mut Store<Ctx>, rt: &Runtime, id: i32) -> wasmtime::Result<u32> {
+fn event_buf(store: &mut HostStore, rt: &Runtime, id: i32) -> wasmtime::Result<u32> {
     let existing = Runtime::lock(&rt.websockets.state).event_buf;
     let p = if existing != 0 {
         existing
@@ -92,7 +91,7 @@ fn event_buf(store: &mut Store<Ctx>, rt: &Runtime, id: i32) -> wasmtime::Result<
 }
 
 fn invoke_cb(
-    store: &mut Store<Ctx>,
+    store: &mut HostStore,
     rt: &Runtime,
     label: &str,
     cb: Callback,

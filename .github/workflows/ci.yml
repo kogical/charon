@@ -103,7 +103,16 @@ jobs:
         with:
           cache: "true"
 
+      # The LLVM backend loads libLLVM at runtime; its differential tests need LLVM + lld
+      # (CHARON_REQUIRE_LLVM makes them fail instead of skipping when the toolchain is missing).
+      - name: Install LLVM 21 and lld
+        run: |
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm.sh -o "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" 21
+
       - name: Run just ci
+        env:
+          CHARON_REQUIRE_LLVM: "1"
         run: just ci
 
   # Stage 2b: Compile release binaries once per architecture and hand off via compressed artifact.

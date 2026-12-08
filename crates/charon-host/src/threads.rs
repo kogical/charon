@@ -7,22 +7,22 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use wasmtime::Store;
 use wasmtime::error::Context as _;
 
+use crate::backend::{EngineBackend, HostStore};
 use crate::imp;
 use crate::imports::Reg;
 use crate::runtime::{
-    Ctx, Queue, Runtime, Unwind, call_indirect_typed, event_loop, handle_call, instantiate,
+    Queue, Runtime, Unwind, call_indirect_typed, event_loop, handle_call, instantiate,
 };
 
 /// OS stack for engine threads. Generous: wasm frames live here (see `MAX_WASM_STACK`).
 pub const THREAD_STACK: usize = 64 << 20;
 
 /// The glue's `nr()` / `checkMailbox`: process this thread's proxied work.
-pub fn check_mailbox(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
+pub fn check_mailbox(store: &mut HostStore) -> wasmtime::Result<()> {
     let ex = store.data().ex()?;
-    let r = ex.check_mailbox.call(&mut *store, ());
+    let r = ex.check_mailbox.call(store, ());
     handle_call(store, "_emscripten_check_mailbox", r).map(|_| ())
 }
 
@@ -120,9 +120,9 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         if let Some(q) = Runtime::lock(&rt.threads).remove(&ptr) {
             q.terminate();
         }
-        rt.main_queue.post(Box::new(move |store: &mut Store<Ctx>| {
+        rt.main_queue.post(Box::new(move |store: &mut HostStore| {
             let ex = store.data().ex()?;
-            let r = ex.thread_free_data.call(&mut *store, ptr);
+            let r = ex.thread_free_data.call(store, ptr);
             handle_call(store, "_emscripten_thread_free_data", r).map(|_| ())
         }));
         Ok(())
@@ -175,7 +175,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         "emscripten_async_call",
         |c, f: u32, arg: u32, millis: i32| {
             c.data().keepalive_add(1);
-            let task: crate::runtime::Task = Box::new(move |store: &mut Store<Ctx>| {
+            let task: crate::runtime::Task = Box::new(move |store: &mut HostStore| {
                 store.data().keepalive_add(-1);
                 let r = call_indirect_typed::<u32, ()>(store, f, arg);
                 handle_call(store, "emscripten_async_call callback", r).map(|_| ())
@@ -202,15 +202,22 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
      -> i32 {
         let timeout = (timeout_ms.is_finite() && timeout_ms >= 0.0)
             .then(|| Duration::from_secs_f64(timeout_ms / 1000.0));
-        let mem = &c.data().rt.memory;
-        let r = mem
-            .atomic_wait32(u64::from(addr), val as u32, timeout)
-            .context("rbxFutexWaitMainJspi")?;
-        Ok(match r {
-            wasmtime::WaitResult::Ok => 0,
-            wasmtime::WaitResult::Mismatch => 1,
-            wasmtime::WaitResult::TimedOut => 2,
-        })
+        match &c.data().rt.backend {
+            EngineBackend::Wasmtime { memory, .. } => {
+                let r = memory
+                    .atomic_wait32(u64::from(addr), val as u32, timeout)
+                    .context("rbxFutexWaitMainJspi")?;
+                Ok(match r {
+                    wasmtime::WaitResult::Ok => 0,
+                    wasmtime::WaitResult::Mismatch => 1,
+                    wasmtime::WaitResult::TimedOut => 2,
+                })
+            }
+            EngineBackend::Llvm { module } => module
+                .memory()
+                .atomic_wait32(addr, val as u32, timeout)
+                .map_err(|e| wasmtime::format_err!("{e:#}")),
+        }
     });
     Ok(())
 }
