@@ -1,0 +1,686 @@
+{
+  "date": "2026-12-08",
+  "place": "88977160148247",
+  "mode": {
+    "size": {
+      "w": 1920,
+      "h": 1080
+    },
+    "vsync": false,
+    "window_rule": true,
+    "cold": false
+  },
+  "passes": 3,
+  "warmup": true,
+  "suite_version": 3,
+  "standard": true,
+  "env": {
+    "cpu": {
+      "model": "AMD Ryzen 7 7700 8-Core Processor",
+      "threads": 16
+    },
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 5060 Ti",
+        "type": "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+        "driver": "NVIDIA",
+        "driver_info": "620.73.04",
+        "api": "1.4.357"
+      }
+    ],
+    "memory_gib": 31,
+    "kernel": "7.3.5-2-cachyos-eac",
+    "distro": "CachyOS",
+    "session": {
+      "desktop": "KDE",
+      "type": "wayland"
+    },
+    "kwin": "kwin 6.8.3",
+    "node": "v26.13.1",
+    "charon_commit": "ecb98de63854"
+  },
+  "clients": {
+    "charon": {
+      "passes_ok": 3,
+      "passes_total": 3,
+      "client_version": "0.749.0.7491426",
+      "quality": "QualityLevel10",
+      "resolution": [
+        1920,
+        1080
+      ],
+      "standard": true,
+      "suite_version": 3,
+      "warm_start_s": 6,
+      "scenes": {
+        "town": {
+          "passes": 3,
+          "fps_avg": 72.42,
+          "low1_fps": 45.92,
+          "p50_ms": 13.774,
+          "p99_ms": 18.053,
+          "max_ms": 52.604,
+          "draw_calls": 1559
+        },
+        "geometry 200k": {
+          "passes": 3,
+          "fps_avg": 77.41,
+          "low1_fps": 46.89,
+          "p50_ms": 12.504,
+          "p99_ms": 20.671,
+          "max_ms": 23.257,
+          "draw_calls": 7582
+        },
+        "effects": {
+          "passes": 3,
+          "fps_avg": 52.77,
+          "low1_fps": 46.75,
+          "p50_ms": 18.902,
+          "p99_ms": 20.876,
+          "max_ms": 23.171,
+          "draw_calls": 281
+        },
+        "physics 2k": {
+          "passes": 3,
+          "fps_avg": 26.72,
+          "low1_fps": 21.2,
+          "p50_ms": 37.464,
+          "p99_ms": 42.846,
+          "max_ms": 60.833,
+          "draw_calls": 55
+        },
+        "replication parts": {
+          "passes": 3,
+          "fps_avg": 237.8,
+          "low1_fps": 113.15,
+          "p50_ms": 4.165,
+          "p99_ms": 4.406,
+          "max_ms": 23.825,
+          "draw_calls": 50,
+          "metrics": {
+            "excess_ms": 2,
+            "hitch_ms": 4.63,
+            "apply_ms": 199.83,
+            "total_ms": 331.37,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 0
+          }
+        },
+        "replication events": {
+          "passes": 3,
+          "fps_avg": 239.81,
+          "low1_fps": 209.02,
+          "p50_ms": 4.165,
+          "p99_ms": 4.29,
+          "max_ms": 36.272,
+          "draw_calls": 50,
+          "metrics": {
+            "excess_ms": 1.51,
+            "hitch_ms": 4.23,
+            "apply_ms": 387.55,
+            "total_ms": 492.11,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 524.62
+          }
+        }
+      },
+      "scene_fps": {
+        "town": 72.42,
+        "geometry": 77.41,
+        "effects": 52.77,
+        "physics": 26.72
+      },
+      "score": 53.02,
+      "luau": {
+        "alloc.table_small": 15434840,
+        "alloc.table_array16": 10669428,
+        "alloc.closure": 30053058,
+        "alloc.string_concat": 5617049,
+        "alloc.string_format": 2596498,
+        "alloc.string_builder_100": 185045,
+        "alloc.buffer_rw_u32": 32509425,
+        "sched.coroutine_create_resume": 2368684,
+        "sched.coroutine_yield_resume": 14515831,
+        "sched.coroutine_wrap": 2056892,
+        "sched.task_spawn": 845885,
+        "sched.task_defer": 702830,
+        "sched.task_delay0": 326773,
+        "sched.task_wait_churn": 327055,
+        "bridge.property_get": 10061206,
+        "bridge.property_set": 5919541,
+        "bridge.instance_new_destroy": 284024,
+        "bridge.bindable_fire": 641416,
+        "bridge.cframe_math": 4988478,
+        "bridge.vector3_math": 9283424,
+        "compute.numeric_loop": 33590129,
+        "compute.metatable_oop": 6444785,
+        "compute.function_calls_fib20": 2276,
+        "compute.table_sort_1000": 20383
+      },
+      "host_version": "v0.1.1-26-gecb98de63854-dirty",
+      "capped": false,
+      "notes": []
+    },
+    "chromium": {
+      "passes_ok": 2,
+      "passes_total": 3,
+      "client_version": "0.749.0.7491426",
+      "quality": "QualityLevel10",
+      "resolution": [
+        1920,
+        1080
+      ],
+      "standard": true,
+      "suite_version": 3,
+      "warm_start_s": 8.6,
+      "scenes": {
+        "town": {
+          "passes": 1,
+          "fps_avg": 84.51,
+          "low1_fps": 44.97,
+          "p50_ms": 11.78,
+          "p99_ms": 16.85,
+          "max_ms": 56.735,
+          "draw_calls": 1328
+        },
+        "geometry 200k": {
+          "passes": 1,
+          "fps_avg": 64.52,
+          "low1_fps": 38.27,
+          "p50_ms": 15.29,
+          "p99_ms": 24.835,
+          "max_ms": 36.585,
+          "draw_calls": 7844
+        },
+        "effects": {
+          "passes": 1,
+          "fps_avg": 60.38,
+          "low1_fps": 34.05,
+          "p50_ms": 16.405,
+          "p99_ms": 18.48,
+          "max_ms": 206.535,
+          "draw_calls": 318
+        },
+        "replication parts": {
+          "passes": 2,
+          "fps_avg": 237.82,
+          "low1_fps": 108.92,
+          "p50_ms": 4.165,
+          "p99_ms": 4.973,
+          "max_ms": 31.313,
+          "draw_calls": 50,
+          "metrics": {
+            "excess_ms": 4.96,
+            "hitch_ms": 5.38,
+            "apply_ms": 193.58,
+            "total_ms": 322.16,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 0
+          }
+        },
+        "replication events": {
+          "passes": 2,
+          "fps_avg": 239.44,
+          "low1_fps": 173.14,
+          "p50_ms": 4.165,
+          "p99_ms": 4.36,
+          "max_ms": 13.905,
+          "draw_calls": 50,
+          "metrics": {
+            "excess_ms": 2.27,
+            "hitch_ms": 4.36,
+            "apply_ms": 383.82,
+            "total_ms": 493.86,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 498.76
+          }
+        }
+      },
+      "scene_fps": {
+        "town": 84.51,
+        "geometry": 64.52,
+        "effects": 60.38
+      },
+      "score": null,
+      "luau": {
+        "alloc.table_small": 14810969,
+        "alloc.table_array16": 10790696,
+        "alloc.closure": 30347371,
+        "alloc.string_concat": 6444672,
+        "alloc.string_format": 3223041,
+        "alloc.string_builder_100": 214619,
+        "alloc.buffer_rw_u32": 39272428,
+        "sched.coroutine_create_resume": 2663079,
+        "sched.coroutine_yield_resume": 17813097,
+        "sched.coroutine_wrap": 2503434,
+        "sched.task_spawn": 1075928,
+        "sched.task_defer": 556598,
+        "sched.task_delay0": 292735,
+        "sched.task_wait_churn": 276313,
+        "bridge.property_get": 14354253,
+        "bridge.property_set": 8737931,
+        "bridge.instance_new_destroy": 478865,
+        "bridge.bindable_fire": 619394,
+        "bridge.cframe_math": 5603740,
+        "bridge.vector3_math": 10010253,
+        "compute.numeric_loop": 35981802,
+        "compute.metatable_oop": 5815926,
+        "compute.function_calls_fib20": 2151,
+        "compute.table_sort_1000": 27185
+      },
+      "host_version": "Google Chrome 158.0.8127.88",
+      "capped": false,
+      "notes": [
+        "physics 2k skipped (panics ~22 s in with FatalRuntimeError RSL - panic: 4472ae0-Manager,23)",
+        "other full-suite attempts disconnected with Error 277 around the ~3 min mark; pass-2 ran replication,luau only"
+      ]
+    },
+    "weblox": {
+      "passes_ok": 3,
+      "passes_total": 6,
+      "client_version": "0.749.0.7491426",
+      "quality": "QualityLevel10",
+      "resolution": [
+        1920,
+        1080
+      ],
+      "standard": true,
+      "suite_version": 3,
+      "warm_start_s": 7.4,
+      "scenes": {
+        "town": {
+          "passes": 3,
+          "fps_avg": 31.65,
+          "low1_fps": 19.18,
+          "p50_ms": 32.701,
+          "p99_ms": 50.42,
+          "max_ms": 57.254,
+          "draw_calls": 1540
+        },
+        "geometry 200k": {
+          "passes": 3,
+          "fps_avg": 26.26,
+          "low1_fps": 17.15,
+          "p50_ms": 38.387,
+          "p99_ms": 57.305,
+          "max_ms": 59.557,
+          "draw_calls": 5053
+        },
+        "effects": {
+          "passes": 3,
+          "fps_avg": 31.62,
+          "low1_fps": 25.83,
+          "p50_ms": 30.401,
+          "p99_ms": 38.009,
+          "max_ms": 39.891,
+          "draw_calls": 283
+        },
+        "physics 2k": {
+          "passes": 3,
+          "fps_avg": 37.32,
+          "low1_fps": 25.59,
+          "p50_ms": 26.36,
+          "p99_ms": 35.075,
+          "max_ms": 47.416,
+          "draw_calls": 56
+        },
+        "replication parts": {
+          "passes": 3,
+          "fps_avg": 236.45,
+          "low1_fps": 126.55,
+          "p50_ms": 3.562,
+          "p99_ms": 6.833,
+          "max_ms": 52.285,
+          "draw_calls": 17,
+          "metrics": {
+            "bursts": 0,
+            "timed_out": 0,
+            "server_acked": 0,
+            "stray_events": 0,
+            "latest_event_ms": 0
+          }
+        },
+        "replication events": {
+          "passes": 3,
+          "fps_avg": 234.85,
+          "low1_fps": 136.07,
+          "p50_ms": 3.593,
+          "p99_ms": 6.921,
+          "max_ms": 9.906,
+          "draw_calls": 23,
+          "metrics": {
+            "bursts": 0,
+            "timed_out": 0,
+            "server_acked": 0,
+            "stray_events": 0,
+            "latest_event_ms": 0
+          }
+        }
+      },
+      "scene_fps": {
+        "town": 31.65,
+        "geometry": 26.26,
+        "effects": 31.62,
+        "physics": 37.32
+      },
+      "score": 31.47,
+      "luau": {
+        "alloc.table_small": 8585924,
+        "alloc.table_array16": 6069642,
+        "alloc.closure": 16757702,
+        "alloc.string_concat": 4785256,
+        "alloc.string_format": 2513842,
+        "alloc.string_builder_100": 145833,
+        "alloc.buffer_rw_u32": 24782010,
+        "sched.coroutine_create_resume": 1468257,
+        "sched.coroutine_yield_resume": 9149939,
+        "sched.coroutine_wrap": 1354139,
+        "sched.task_spawn": 617053,
+        "sched.task_defer": 342385,
+        "sched.task_delay0": 194721,
+        "sched.task_wait_churn": 169832,
+        "bridge.property_get": 6233994,
+        "bridge.property_set": 3152350,
+        "bridge.instance_new_destroy": 217181,
+        "bridge.bindable_fire": 307259,
+        "bridge.cframe_math": 3366249,
+        "bridge.vector3_math": 5802012,
+        "compute.numeric_loop": 26362246,
+        "compute.metatable_oop": 2956191,
+        "compute.function_calls_fib20": 985,
+        "compute.table_sort_1000": 15677
+      },
+      "host_version": "5e7788b3af06",
+      "capped": false,
+      "notes": [
+        "no launchData: runs the full default suite after the menu countdown",
+        "3/6 attempts hung mid-run (render thread froze on town, geometry 200k, physics 2k); all 3 completed passes timed out waiting for server on replication"
+      ]
+    },
+    "sober": {
+      "passes_ok": 3,
+      "passes_total": 3,
+      "client_version": "2.748.1527",
+      "quality": "QualityLevel10",
+      "resolution": [
+        1920,
+        1080
+      ],
+      "standard": true,
+      "suite_version": 3,
+      "warm_start_s": 6,
+      "scenes": {
+        "town": {
+          "passes": 3,
+          "fps_avg": 175.25,
+          "low1_fps": 110.89,
+          "p50_ms": 5.691,
+          "p99_ms": 7.6,
+          "max_ms": 37.986,
+          "draw_calls": 1670
+        },
+        "geometry 200k": {
+          "passes": 3,
+          "fps_avg": 130.19,
+          "low1_fps": 65.43,
+          "p50_ms": 6.951,
+          "p99_ms": 13.675,
+          "max_ms": 31.775,
+          "draw_calls": 7353
+        },
+        "effects": {
+          "passes": 3,
+          "fps_avg": 136.67,
+          "low1_fps": 106.29,
+          "p50_ms": 7.249,
+          "p99_ms": 8.491,
+          "max_ms": 25.041,
+          "draw_calls": 238
+        },
+        "physics 2k": {
+          "passes": 3,
+          "fps_avg": 79.83,
+          "low1_fps": 56.07,
+          "p50_ms": 12.385,
+          "p99_ms": 15.851,
+          "max_ms": 21.226,
+          "draw_calls": 119
+        },
+        "replication parts": {
+          "passes": 3,
+          "fps_avg": 239.04,
+          "low1_fps": 122.7,
+          "p50_ms": 4.166,
+          "p99_ms": 5.65,
+          "max_ms": 16.966,
+          "draw_calls": 50,
+          "metrics": {
+            "excess_ms": 23.85,
+            "hitch_ms": 6.5,
+            "apply_ms": 230.95,
+            "total_ms": 369.68,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 0
+          }
+        },
+        "replication events": {
+          "passes": 3,
+          "fps_avg": 240.01,
+          "low1_fps": 216,
+          "p50_ms": 4.166,
+          "p99_ms": 4.414,
+          "max_ms": 12.232,
+          "draw_calls": 50,
+          "metrics": {
+            "excess_ms": 6.81,
+            "hitch_ms": 4.53,
+            "apply_ms": 333.3,
+            "total_ms": 441.59,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 599.9
+          }
+        }
+      },
+      "scene_fps": {
+        "town": 175.25,
+        "geometry": 130.19,
+        "effects": 136.67,
+        "physics": 79.83
+      },
+      "score": 125.61,
+      "luau": {
+        "alloc.table_small": 26733893,
+        "alloc.table_array16": 15510056,
+        "alloc.closure": 49952468,
+        "alloc.string_concat": 7926027,
+        "alloc.string_format": 4175802,
+        "alloc.string_builder_100": 292850,
+        "alloc.buffer_rw_u32": 55821888,
+        "sched.coroutine_create_resume": 3967584,
+        "sched.coroutine_yield_resume": 36783002,
+        "sched.coroutine_wrap": 3748719,
+        "sched.task_spawn": 1208924,
+        "sched.task_defer": 1054717,
+        "sched.task_delay0": 405946,
+        "sched.task_wait_churn": 406686,
+        "bridge.property_get": 32418371,
+        "bridge.property_set": 13213433,
+        "bridge.instance_new_destroy": 469230,
+        "bridge.bindable_fire": 1559469,
+        "bridge.cframe_math": 10758730,
+        "bridge.vector3_math": 21784357,
+        "compute.numeric_loop": 71533998,
+        "compute.metatable_oop": 9594004,
+        "compute.function_calls_fib20": 3786,
+        "compute.table_sort_1000": 48677
+      },
+      "host_version": "1.8.0",
+      "capped": false,
+      "notes": []
+    },
+    "cordial": {
+      "passes_ok": 3,
+      "passes_total": 3,
+      "client_version": "2.742.0.1059",
+      "quality": "QualityLevel10",
+      "resolution": [
+        1920,
+        1079
+      ],
+      "standard": true,
+      "suite_version": 3,
+      "warm_start_s": 35.1,
+      "scenes": {
+        "town": {
+          "passes": 3,
+          "fps_avg": 144.55,
+          "low1_fps": 8.72,
+          "p50_ms": 5.715,
+          "p99_ms": 19.048,
+          "max_ms": 2710.244,
+          "draw_calls": 1660
+        },
+        "geometry 200k": {
+          "passes": 3,
+          "fps_avg": 129.02,
+          "low1_fps": 64.08,
+          "p50_ms": 6.896,
+          "p99_ms": 13.068,
+          "max_ms": 32.953,
+          "draw_calls": 7432
+        },
+        "effects": {
+          "passes": 3,
+          "fps_avg": 123,
+          "low1_fps": 74.15,
+          "p50_ms": 7.997,
+          "p99_ms": 9.906,
+          "max_ms": 28.69,
+          "draw_calls": 248
+        },
+        "physics 2k": {
+          "passes": 3,
+          "fps_avg": 76.49,
+          "low1_fps": 52.98,
+          "p50_ms": 12.724,
+          "p99_ms": 17.064,
+          "max_ms": 30.744,
+          "draw_calls": 115
+        },
+        "replication parts": {
+          "passes": 3,
+          "fps_avg": 238.27,
+          "low1_fps": 107.21,
+          "p50_ms": 4.166,
+          "p99_ms": 5.632,
+          "max_ms": 86.156,
+          "draw_calls": 13,
+          "metrics": {
+            "excess_ms": 24.87,
+            "hitch_ms": 6.51,
+            "apply_ms": 231,
+            "total_ms": 370.8,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 0
+          }
+        },
+        "replication events": {
+          "passes": 3,
+          "fps_avg": 239.3,
+          "low1_fps": 169.37,
+          "p50_ms": 4.165,
+          "p99_ms": 4.462,
+          "max_ms": 17.394,
+          "draw_calls": 13,
+          "metrics": {
+            "excess_ms": 7.05,
+            "hitch_ms": 4.55,
+            "apply_ms": 329.06,
+            "total_ms": 443.64,
+            "baseline_ms": 4.17,
+            "bursts": 14,
+            "timed_out": 0,
+            "arrived_pct": 100,
+            "server_acked": 14,
+            "stray_events": 0,
+            "latest_event_ms": 579.07
+          }
+        }
+      },
+      "scene_fps": {
+        "town": 144.55,
+        "geometry": 129.02,
+        "effects": 123,
+        "physics": 76.49
+      },
+      "score": 115.09,
+      "luau": {
+        "alloc.table_small": 25639860,
+        "alloc.table_array16": 13389006,
+        "alloc.closure": 46279649,
+        "alloc.string_concat": 8132361,
+        "alloc.string_format": 4036213,
+        "alloc.string_builder_100": 317653,
+        "alloc.buffer_rw_u32": 57122812,
+        "sched.coroutine_create_resume": 4091668,
+        "sched.coroutine_yield_resume": 35576739,
+        "sched.coroutine_wrap": 3835394,
+        "sched.task_spawn": 1194181,
+        "sched.task_defer": 1085078,
+        "sched.task_delay0": 404786,
+        "sched.task_wait_churn": 406813,
+        "bridge.property_get": 26193317,
+        "bridge.property_set": 11396644,
+        "bridge.instance_new_destroy": 464402,
+        "bridge.bindable_fire": 1531857,
+        "bridge.cframe_math": 10296280,
+        "bridge.vector3_math": 20360959,
+        "compute.numeric_loop": 67961706,
+        "compute.metatable_oop": 9343486,
+        "compute.function_calls_fib20": 3818,
+        "compute.table_sort_1000": 44643
+      },
+      "host_version": "0.34.2",
+      "capped": false,
+      "notes": [
+        "no launchData: runs the full default suite after the menu countdown",
+        "warm start includes manual click on STYX (not comparable); run after the unattended batch"
+      ]
+    }
+  }
+}

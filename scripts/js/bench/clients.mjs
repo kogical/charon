@@ -275,6 +275,9 @@ const chromium = {
     // The bench profile, or a throwaway one per pass with --cold. Never the user's own profile.
     const profile = ctx.cold ? path.join(ctx.passDir, 'profile') : chromiumProfile();
     await fs.mkdir(profile, { recursive: true });
+    for (const lock of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+      await fs.rm(path.join(profile, lock), { force: true }).catch(() => {});
+    }
     const port = 9300 + Math.floor(Math.random() * 500);
     const flags = [
       `--remote-debugging-port=${port}`,
@@ -288,13 +291,14 @@ const chromium = {
       '--window-position=0,0',
       '--mute-audio',
       '--enable-unsafe-webgpu',
+      '--test-type',
       '--enable-features=Vulkan',
       // Chromium rejects --enable-features=Vulkan under ozone/wayland (no window appears);
       // x11 (XWayland) allows Vulkan + WebGPU and also honors --class and --window-position.
       '--ozone-platform=x11',
       ...(ctx.vsync ? [] : ['--disable-frame-rate-limit', '--disable-gpu-vsync']),
       ...[].concat(ctx.opts['chromium-flag'] ?? []),
-      '--app=about:blank',
+      '--app=data:text/html,',
     ];
     const pre = b.kind === 'flatpak' ? [...b.prefix, `--filesystem=${profile}`, b.appId] : [];
     const [cmd, argv] = [b.cmd, [...pre, ...flags]];
