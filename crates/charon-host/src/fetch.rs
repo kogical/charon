@@ -26,14 +26,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use wasmtime::{AsContextMut, Store};
+use crate::backend::{AsHostCx, HostStore};
 
 use crate::imp;
 use crate::imports::Reg;
 use crate::net::{Request, Response, redact_url};
-use crate::runtime::{
-    Ctx, Runtime, call_indirect_typed, handle_call, host_alloc_cstr, host_realloc,
-};
+use crate::runtime::{Runtime, call_indirect_typed, handle_call, host_alloc_cstr, host_realloc};
 
 const LOAD_TO_MEMORY: u32 = 1;
 const STREAM_DATA: u32 = 2;
@@ -124,13 +122,13 @@ fn set_u64(mem: crate::mem::Mem, addr: u32, v: u64) -> wasmtime::Result<()> {
 
 /// The glue's `pr()`: copy the response into the fetch struct.
 fn write_response(
-    store: &mut impl AsContextMut<Data = Ctx>,
+    store: &mut impl AsHostCx,
     f: u32,
     flags: u32,
     resp: &Response,
     sync: bool,
 ) -> wasmtime::Result<()> {
-    let mem = store.as_context_mut().data().rt.mem;
+    let mem = store.as_host_cx().data().rt.mem;
     let mut ptr = 0;
     let mut n = 0u64;
     if flags & LOAD_TO_MEMORY != 0 && mem.u32(f + 12)? == 0 && !resp.body.is_empty() {
@@ -156,12 +154,7 @@ fn write_response(
     Ok(())
 }
 
-fn callback(
-    store: &mut impl AsContextMut<Data = Ctx>,
-    fp: u32,
-    f: u32,
-    what: &str,
-) -> wasmtime::Result<()> {
+fn callback(store: &mut impl AsHostCx, fp: u32, f: u32, what: &str) -> wasmtime::Result<()> {
     if fp == 0 {
         return Ok(());
     }
@@ -171,13 +164,13 @@ fn callback(
 
 /// Deliver a finished request: the XHR `readystatechange`/`progress`/`load`|`error` sequence.
 fn complete(
-    store: &mut impl AsContextMut<Data = Ctx>,
+    store: &mut impl AsHostCx,
     id: u32,
     f: u32,
     attrs: &Attrs,
     result: wasmtime::Result<Response>,
 ) -> wasmtime::Result<()> {
-    let rt = store.as_context_mut().data().rt;
+    let rt = store.as_host_cx().data().rt;
     if !rt.fetches.alive(id) {
         return Ok(()); // freed (aborted) while in flight
     }
@@ -273,7 +266,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         c.data().keepalive_add(1);
         let queue = c.data().queue.clone();
         rt.net.fetch_async(req, move |res| {
-            queue.post(Box::new(move |store: &mut Store<Ctx>| {
+            queue.post(Box::new(move |store: &mut HostStore| {
                 store.data().keepalive_add(-1);
                 complete(store, id, f, &attrs, res)
             }));

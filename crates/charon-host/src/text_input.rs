@@ -11,12 +11,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use wasmtime::{Store, Val};
+use wasmtime::Val;
+
+use crate::backend::{HostStore, get_export_dyn};
 
 use crate::imp;
 use crate::imports::Reg;
 use crate::input::{Key, Modifiers};
-use crate::runtime::{Ctx, Runtime, handle_call};
+use crate::runtime::{Runtime, handle_call};
 
 /// Commands from the engine to the window's IME.
 #[derive(Debug, Clone, Copy)]
@@ -189,14 +191,14 @@ impl TextInput {
     }
 
     /// Notify the engine that Return/Enter was pressed on a single-line input.
-    pub(crate) fn on_return(store: &mut Store<Ctx>) -> wasmtime::Result<()> {
+    pub(crate) fn on_return(store: &mut HostStore) -> wasmtime::Result<()> {
         call_export(store, "on_return_pressed", &[])
     }
 
     /// Apply a `keydown` event to the focused text input buffer and notify the engine if it changed.
     pub(crate) fn handle_key(
         &self,
-        store: &mut Store<Ctx>,
+        store: &mut HostStore,
         k: &Key,
         mods: Modifiers,
     ) -> wasmtime::Result<()> {
@@ -216,7 +218,7 @@ impl TextInput {
     /// Apply an IME commit string to the focused text input buffer.
     pub(crate) fn handle_ime_commit(
         &self,
-        store: &mut Store<Ctx>,
+        store: &mut HostStore,
         text: &str,
     ) -> wasmtime::Result<()> {
         let update = {
@@ -237,7 +239,7 @@ impl TextInput {
     /// Apply an IME preedit update to the focused text input buffer.
     pub(crate) fn handle_ime_preedit(
         &self,
-        store: &mut Store<Ctx>,
+        store: &mut HostStore,
         text: &str,
         cursor: Option<(usize, usize)>,
     ) -> wasmtime::Result<()> {
@@ -281,7 +283,7 @@ fn snapshot_pending(s: &mut State) -> (i32, i32, i32) {
 }
 
 fn notify_changed(
-    store: &mut Store<Ctx>,
+    store: &mut HostStore,
     (len, start, end): (i32, i32, i32),
 ) -> wasmtime::Result<()> {
     call_export(
@@ -291,18 +293,14 @@ fn notify_changed(
     )
 }
 
-fn call_export(store: &mut Store<Ctx>, name: &str, args: &[Val]) -> wasmtime::Result<()> {
+fn call_export(store: &mut HostStore, name: &str, args: &[Val]) -> wasmtime::Result<()> {
     let rt = store.data().rt;
-    let inst = store
-        .data()
-        .instance
-        .ok_or_else(|| wasmtime::format_err!("no instance"))?;
-    let Some(f) = inst.get_func(&mut *store, name) else {
+    let Some(f) = get_export_dyn(store, name)? else {
         tracing::warn!("text input export {name} not found");
         return Ok(());
     };
-    let mut out: Vec<Val> = f.ty(&*store).results().map(|_| Val::I32(0)).collect();
-    let r = f.call(&mut *store, args, &mut out);
+    let mut out: Vec<Val> = vec![Val::I32(0); f.result_count(&store.as_cx())];
+    let r = f.call_vals(store, args, &mut out);
     if let Err(e) = handle_call(store, name, r) {
         if rt.exiting.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(e);

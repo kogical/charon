@@ -21,8 +21,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::Thread;
 
 use wasmtime::error::Context as _;
-use wasmtime::{AsContextMut, Mutability, Store, Val};
+use wasmtime::{AsContextMut, Mutability, Val};
 
+use crate::backend::{AsHostCx, EngineBackend, HostCx, HostStore};
 use crate::gpu::FastMap;
 use crate::imp;
 use crate::imports::Reg;
@@ -192,6 +193,8 @@ pub struct Fibers {
     idle: Mutex<Vec<Arc<IdleSlot>>>,
     /// Cached indices of mutable non-stack numeric globals inherited by fibers.
     mutable_globals: OnceLock<Vec<usize>>,
+    /// Same-thread user-space `corosensei` fibers (used by the LLVM backend).
+    pub(crate) user: crate::fiber_user::UserFibers,
 }
 
 impl Drop for Fibers {
@@ -249,33 +252,59 @@ fn wait(slot: &Slot) -> wasmtime::Result<i32> {
     slot.wait()
 }
 
+#[derive(Clone)]
+enum SavedGlobals {
+    Wasmtime(Vec<(usize, Val)>),
+    Llvm(Vec<(usize, u64)>),
+}
+
 /// Plain values of every mutable global the fiber inherits from its thread.
-fn thread_globals(mut store: impl AsContextMut<Data = Ctx>) -> wasmtime::Result<Vec<(usize, Val)>> {
-    let mut store = store.as_context_mut();
-    let ex = store.data().ex()?;
-    let rt = store.data().rt;
-    let indices = rt.fibers.mutable_globals.get_or_init(|| {
-        let mut out = Vec::new();
-        for (i, g) in ex.globals.iter().enumerate() {
-            if matches!(
-                i,
-                globals::STACK_POINTER | globals::STACK_END | globals::STACK_BASE
-            ) || g.ty(&store).mutability() != Mutability::Var
-            {
-                continue;
+fn thread_globals(store: &mut impl AsHostCx) -> wasmtime::Result<SavedGlobals> {
+    match store.as_host_cx() {
+        HostCx::Wasmtime(mut s) => {
+            let ex = s.data().ex()?;
+            let rt = s.data().rt;
+            let indices = rt.fibers.mutable_globals.get_or_init(|| {
+                let mut out = Vec::new();
+                for (i, g) in ex.globals.iter().enumerate() {
+                    if matches!(
+                        i,
+                        globals::STACK_POINTER | globals::STACK_END | globals::STACK_BASE
+                    ) || g.ty(&s).mutability() != Mutability::Var
+                    {
+                        continue;
+                    }
+                    let v = g.get(s.as_context_mut());
+                    if matches!(v, Val::I32(_) | Val::I64(_) | Val::F32(_) | Val::F64(_)) {
+                        out.push(i);
+                    }
+                }
+                out
+            });
+            let mut out = Vec::with_capacity(indices.len());
+            for &i in indices {
+                out.push((i, ex.globals[i].get(s.as_context_mut())));
             }
-            let v = g.get(&mut store);
-            if matches!(v, Val::I32(_) | Val::I64(_) | Val::F32(_) | Val::F64(_)) {
-                out.push(i);
-            }
+            Ok(SavedGlobals::Wasmtime(out))
         }
-        out
-    });
-    let mut out = Vec::with_capacity(indices.len());
-    for &i in indices {
-        out.push((i, ex.globals[i].get(&mut store)));
+        HostCx::Llvm(c) => {
+            let EngineBackend::Llvm { module } = &c.rt.backend else {
+                wasmtime::bail!("backend mismatch");
+            };
+            let n = module.num_globals();
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                if matches!(
+                    i,
+                    globals::STACK_POINTER | globals::STACK_END | globals::STACK_BASE
+                ) {
+                    continue;
+                }
+                out.push((i, module.get_global_u64(i)));
+            }
+            Ok(SavedGlobals::Llvm(out))
+        }
     }
-    Ok(out)
 }
 
 struct Spawn {
@@ -284,7 +313,7 @@ struct Spawn {
     limit: u32,
     func: u32,
     arg: u32,
-    globals: Vec<(usize, Val)>,
+    globals: SavedGlobals,
 }
 
 /// A fiber to run, with the owning engine thread's context.
@@ -296,14 +325,26 @@ struct Job {
     spawn: Spawn,
 }
 
-fn run_fiber(store: &mut Store<Ctx>, s: Spawn) -> wasmtime::Result<()> {
+fn run_fiber(store: &mut HostStore, s: Spawn) -> wasmtime::Result<()> {
     let ex = store.data().ex()?;
-    for (i, v) in s.globals {
-        ex.globals[i].set(&mut *store, v)?;
+    match (store.as_cx(), s.globals) {
+        (HostCx::Wasmtime(mut sc), SavedGlobals::Wasmtime(vals)) => {
+            for (i, v) in vals {
+                ex.globals[i].set(sc.as_context_mut(), v)?;
+            }
+        }
+        (HostCx::Llvm(c), SavedGlobals::Llvm(vals)) => {
+            if let EngineBackend::Llvm { module } = &c.rt.backend {
+                for (i, v) in vals {
+                    module.set_global_u64(i, v);
+                }
+            }
+        }
+        _ => wasmtime::bail!("backend mismatch in run_fiber"),
     }
-    ex.set_stack_limits.call(&mut *store, (s.stack, s.limit))?;
-    ex.set_stack_ptr.call(&mut *store, s.stack)?;
-    let r = ex.fiber_entry.call(&mut *store, (s.id, s.func, s.arg));
+    ex.set_stack_limits.call(store, (s.stack, s.limit))?;
+    ex.set_stack_ptr.call(store, s.stack)?;
+    let r = ex.fiber_entry.call(store, (s.id, s.func, s.arg));
     handle_call(store, "fiber_entry", r)?;
     tracing::debug!("[{}] fiber returned", store.data().name);
     Ok(())
@@ -391,6 +432,9 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                                      func: u32,
                                                      arg: u32|
      -> i32 {
+        if matches!(c.data().rt.backend, EngineBackend::Llvm { .. }) {
+            return crate::fiber_user::create_suspended(&mut c, id, stack, limit, func, arg);
+        }
         tracing::debug!(
             "[{}] fiber create (id={id:#x} stack={stack:#x} limit={limit:#x} fn={func} arg={arg:#x})",
             c.data().name
@@ -415,6 +459,9 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                              from: u32,
                                              to: u32|
      -> i32 {
+        if matches!(c.data().rt.backend, EngineBackend::Llvm { .. }) {
+            return crate::fiber_user::transfer(&mut c, from, to);
+        }
         if from == to {
             return Ok(0);
         }
@@ -429,6 +476,9 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         }
     });
     imp!(r, "fiber_destroy_js", |c, id: u32| {
+        if matches!(c.data().rt.backend, EngineBackend::Llvm { .. }) {
+            return crate::fiber_user::destroy(&mut c, id);
+        }
         c.data().rt.fibers.resume(id, Resume::Die)
     });
     Ok(())

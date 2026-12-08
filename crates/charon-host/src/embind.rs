@@ -6,10 +6,12 @@ use std::collections::HashMap;
 
 use wasmtime::bail;
 use wasmtime::error::Context as _;
-use wasmtime::{AsContextMut, Caller, Func, Linker, TypedFunc, Val, ValType};
+use wasmtime::{Val, ValType};
 
+use crate::backend::{AsHostCx, DynWasmFunc, EngineBackend, HostCx, WasmFunc};
+use crate::imp;
 use crate::imports::Reg;
-use crate::runtime::{Ctx, Runtime, host_free, host_malloc};
+use crate::runtime::{Runtime, host_free, host_malloc};
 
 /// What a registered type id is.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,10 +70,10 @@ impl From<&str> for Arg {
 /// Fast-path typed invoker for common all-i32 embind callbacks (e.g. WebTransport RNA).
 #[derive(Clone)]
 enum FastInvoker {
-    I32_2(TypedFunc<(i32, i32), ()>),
-    I32_3(TypedFunc<(i32, i32, i32), ()>),
-    I32_4(TypedFunc<(i32, i32, i32, i32), ()>),
-    Generic(Func),
+    I32_2(WasmFunc<(i32, i32), ()>),
+    I32_3(WasmFunc<(i32, i32, i32), ()>),
+    I32_4(WasmFunc<(i32, i32, i32, i32), ()>),
+    Generic,
 }
 
 /// Per-store cached resolution of an embind function (`1.7`): avoids locking `rt.embind`,
@@ -80,17 +82,15 @@ enum FastInvoker {
 pub(crate) struct PreparedEmbind {
     fptr: i32,
     invoker: FastInvoker,
+    dyn_invoker: DynWasmFunc,
     arg_kinds: Vec<TypeKind>,
     param_types: Vec<ValType>,
     result_count: usize,
 }
 
-fn prepare(
-    store: &mut impl AsContextMut<Data = Ctx>,
-    name: &str,
-) -> wasmtime::Result<PreparedEmbind> {
+fn prepare(store: &mut impl AsHostCx, name: &str) -> wasmtime::Result<PreparedEmbind> {
     let (info, arg_kinds) = {
-        let ctx = store.as_context_mut();
+        let ctx = store.as_host_cx();
         let rt = ctx.data().rt;
         let reg = Runtime::lock(&rt.embind);
         let info = reg
@@ -109,34 +109,85 @@ fn prepare(
             .collect::<wasmtime::Result<_>>()?;
         (info, arg_kinds)
     };
-    let ex = store.as_context_mut().data().ex()?;
-    let invoker_func = ex
-        .table
-        .get(&mut *store, u64::from(info.invoker))
-        .and_then(|r| r.as_func().flatten().copied())
-        .with_context(|| format!("{name}: bad invoker"))?;
-    let fty = invoker_func.ty(&*store);
-    let param_types: Vec<ValType> = fty.params().collect();
-    let result_count = fty.results().len();
-    let invoker = if result_count == 0 && param_types.iter().all(|t| matches!(t, ValType::I32)) {
-        match param_types.len() {
-            2 => invoker_func
-                .typed::<(i32, i32), ()>(&*store)
-                .map_or(FastInvoker::Generic(invoker_func), FastInvoker::I32_2),
-            3 => invoker_func
-                .typed::<(i32, i32, i32), ()>(&*store)
-                .map_or(FastInvoker::Generic(invoker_func), FastInvoker::I32_3),
-            4 => invoker_func
-                .typed::<(i32, i32, i32, i32), ()>(&*store)
-                .map_or(FastInvoker::Generic(invoker_func), FastInvoker::I32_4),
-            _ => FastInvoker::Generic(invoker_func),
+    let (dyn_invoker, invoker, param_types, result_count) = match store.as_host_cx() {
+        HostCx::Wasmtime(mut s) => {
+            let ex = s.data().ex()?;
+            let tbl = ex.table.context("no table")?;
+            let invoker_func = tbl
+                .get(&mut s, u64::from(info.invoker))
+                .and_then(|r| r.as_func().flatten().copied())
+                .with_context(|| format!("{name}: bad invoker"))?;
+            let fty = invoker_func.ty(&s);
+            let param_types: Vec<ValType> = fty.params().collect();
+            let result_count = fty.results().len();
+            let dyn_f = DynWasmFunc::Wasmtime(invoker_func);
+            let fast = if result_count == 0 && param_types.iter().all(|t| matches!(t, ValType::I32))
+            {
+                match param_types.len() {
+                    2 => invoker_func
+                        .typed::<(i32, i32), ()>(&s)
+                        .map_or(FastInvoker::Generic, |f| {
+                            FastInvoker::I32_2(WasmFunc::Wasmtime(f))
+                        }),
+                    3 => invoker_func
+                        .typed::<(i32, i32, i32), ()>(&s)
+                        .map_or(FastInvoker::Generic, |f| {
+                            FastInvoker::I32_3(WasmFunc::Wasmtime(f))
+                        }),
+                    4 => invoker_func
+                        .typed::<(i32, i32, i32, i32), ()>(&s)
+                        .map_or(FastInvoker::Generic, |f| {
+                            FastInvoker::I32_4(WasmFunc::Wasmtime(f))
+                        }),
+                    _ => FastInvoker::Generic,
+                }
+            } else {
+                FastInvoker::Generic
+            };
+            (dyn_f, fast, param_types, result_count)
         }
-    } else {
-        FastInvoker::Generic(invoker_func)
+        HostCx::Llvm(c) => {
+            let EngineBackend::Llvm { module } = &c.rt.backend else {
+                bail!("backend mismatch");
+            };
+            let (ptr, sig) = module
+                .table_entry_sig(info.invoker)
+                .with_context(|| format!("{name}: bad invoker"))?;
+            let dyn_f = DynWasmFunc::Llvm {
+                ptr,
+                sig: sig.clone(),
+            };
+            let param_types: Vec<ValType> = sig
+                .params
+                .iter()
+                .map(|t| match t {
+                    charon_llvm::WValType::I32 => ValType::I32,
+                    charon_llvm::WValType::I64 => ValType::I64,
+                    charon_llvm::WValType::F32 => ValType::F32,
+                    charon_llvm::WValType::F64 => ValType::F64,
+                    charon_llvm::WValType::V128 => ValType::V128,
+                    charon_llvm::WValType::Ref => ValType::EXTERNREF,
+                })
+                .collect();
+            let result_count = sig.results.len();
+            let fast = if result_count == 0 && param_types.iter().all(|t| matches!(t, ValType::I32))
+            {
+                match param_types.len() {
+                    2 => FastInvoker::I32_2(WasmFunc::from_llvm(ptr)),
+                    3 => FastInvoker::I32_3(WasmFunc::from_llvm(ptr)),
+                    4 => FastInvoker::I32_4(WasmFunc::from_llvm(ptr)),
+                    _ => FastInvoker::Generic,
+                }
+            } else {
+                FastInvoker::Generic
+            };
+            (dyn_f, fast, param_types, result_count)
+        }
     };
     Ok(PreparedEmbind {
         fptr: info.fptr as i32,
         invoker,
+        dyn_invoker,
         arg_kinds,
         param_types,
         result_count,
@@ -166,17 +217,13 @@ fn convert_i32(kind: &TypeKind, arg: &Arg) -> Option<i32> {
 }
 
 /// Call embind function `name` with `args`, converting each to its wire type.
-pub fn call(
-    store: &mut impl AsContextMut<Data = Ctx>,
-    name: &str,
-    args: &[Arg],
-) -> wasmtime::Result<()> {
-    let prep = if let Some(p) = store.as_context_mut().data().embind_cache.get(name) {
+pub fn call(store: &mut impl AsHostCx, name: &str, args: &[Arg]) -> wasmtime::Result<()> {
+    let prep = if let Some(p) = store.as_host_cx().data().embind_cache.get(name) {
         p.clone()
     } else {
         let p = prepare(store, name)?;
         store
-            .as_context_mut()
+            .as_host_cx()
             .data_mut()
             .embind_cache
             .insert(name.to_owned(), p.clone());
@@ -234,7 +281,7 @@ pub fn call(
             (TypeKind::StdString, Arg::Str(s)) => {
                 let len = u32::try_from(s.len())?;
                 let p = host_malloc(store, 4 + len + 1)?;
-                let mem = store.as_context_mut().data().rt.mem;
+                let mem = store.as_host_cx().data().rt.mem;
                 mem.set_u32(p, len)?;
                 mem.write_bytes(p + 4, s.as_bytes())?;
                 mem.set_u8(p + 4 + len, 0)?;
@@ -273,24 +320,18 @@ pub fn call(
         vals.push(v);
     }
     let mut results: Vec<Val> = vec![Val::I32(0); prep.result_count];
-    let invoker_func = match &prep.invoker {
-        FastInvoker::Generic(f) => *f,
-        FastInvoker::I32_2(tf) => *tf.func(),
-        FastInvoker::I32_3(tf) => *tf.func(),
-        FastInvoker::I32_4(tf) => *tf.func(),
-    };
-    let r = invoker_func.call(&mut *store, &vals, &mut results);
+    let r = prep.dyn_invoker.call_vals(store, &vals, &mut results);
     for p in to_free {
         host_free(store, p)?;
     }
     r.with_context(|| format!("calling embind {name}"))
 }
 
-fn read_name(c: &mut Caller<'_, Ctx>, p: u32) -> wasmtime::Result<String> {
+fn read_name(c: &HostCx<'_>, p: u32) -> wasmtime::Result<String> {
     c.data().rt.mem.cstr(p)
 }
 
-fn add_type(c: &mut Caller<'_, Ctx>, id: u32, name: String, kind: TypeKind) {
+fn add_type(c: &HostCx<'_>, id: u32, name: String, kind: TypeKind) {
     if !c.data().is_main {
         return; // worker re-registrations (`_embind_initialize_bindings`) repeat the main thread's
     }
@@ -302,23 +343,18 @@ fn add_type(c: &mut Caller<'_, Ctx>, id: u32, name: String, kind: TypeKind) {
 
 /// Register the `_embind_register_*` imports.
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
-    let l: &mut Linker<Ctx> = r.linker;
-    l.func_wrap(
-        "env",
-        "_embind_register_void",
-        |mut c: Caller<'_, Ctx>, id: u32, name: u32| {
-            let n = read_name(&mut c, name)?;
-            add_type(&mut c, id, n, TypeKind::Void);
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+    imp!(r, "_embind_register_void", |c, id: u32, name: u32| {
+        let n = read_name(&c, name)?;
+        add_type(&c, id, n, TypeKind::Void);
+        Ok(())
+    });
+    imp!(
+        r,
         "_embind_register_bool",
-        |mut c: Caller<'_, Ctx>, id: u32, name: u32, t: i32, f: i32| {
-            let n = read_name(&mut c, name)?;
+        |c, id: u32, name: u32, t: i32, f: i32| {
+            let n = read_name(&c, name)?;
             add_type(
-                &mut c,
+                &c,
                 id,
                 n,
                 TypeKind::Bool {
@@ -326,16 +362,16 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                     false_value: f,
                 },
             );
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+            Ok(())
+        }
+    );
+    imp!(
+        r,
         "_embind_register_integer",
-        |mut c: Caller<'_, Ctx>, id: u32, name: u32, size: u32, min: i32, _max: i32| {
-            let n = read_name(&mut c, name)?;
+        |c, id: u32, name: u32, size: u32, min: i32, _max: i32| {
+            let n = read_name(&c, name)?;
             add_type(
-                &mut c,
+                &c,
                 id,
                 n,
                 TypeKind::Integer {
@@ -343,66 +379,58 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                     signed: min != 0,
                 },
             );
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+            Ok(())
+        }
+    );
+    imp!(
+        r,
         "_embind_register_bigint",
-        |mut c: Caller<'_, Ctx>, id: u32, name: u32, _size: u32, _min: i64, _max: i64| {
-            let n = read_name(&mut c, name)?;
-            add_type(&mut c, id, n, TypeKind::BigInt);
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+        |c, id: u32, name: u32, _size: u32, _min: i64, _max: i64| {
+            let n = read_name(&c, name)?;
+            add_type(&c, id, n, TypeKind::BigInt);
+            Ok(())
+        }
+    );
+    imp!(
+        r,
         "_embind_register_float",
-        |mut c: Caller<'_, Ctx>, id: u32, name: u32, size: u32| {
-            let n = read_name(&mut c, name)?;
-            add_type(&mut c, id, n, TypeKind::Float { size });
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
-        "_embind_register_std_string",
-        |mut c: Caller<'_, Ctx>, id: u32, name: u32| {
-            let n = read_name(&mut c, name)?;
-            add_type(&mut c, id, n, TypeKind::StdString);
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+        |c, id: u32, name: u32, size: u32| {
+            let n = read_name(&c, name)?;
+            add_type(&c, id, n, TypeKind::Float { size });
+            Ok(())
+        }
+    );
+    imp!(r, "_embind_register_std_string", |c, id: u32, name: u32| {
+        let n = read_name(&c, name)?;
+        add_type(&c, id, n, TypeKind::StdString);
+        Ok(())
+    });
+    imp!(
+        r,
         "_embind_register_std_wstring",
-        |mut c: Caller<'_, Ctx>, id: u32, size: u32, name: u32| {
-            let n = read_name(&mut c, name)?;
-            add_type(&mut c, id, n, TypeKind::StdWString { char_size: size });
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
-        "_embind_register_emval",
-        |mut c: Caller<'_, Ctx>, id: u32| {
-            add_type(&mut c, id, "emscripten::val".into(), TypeKind::Emval);
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+        |c, id: u32, size: u32, name: u32| {
+            let n = read_name(&c, name)?;
+            add_type(&c, id, n, TypeKind::StdWString { char_size: size });
+            Ok(())
+        }
+    );
+    imp!(r, "_embind_register_emval", |c, id: u32| {
+        add_type(&c, id, "emscripten::val".into(), TypeKind::Emval);
+        Ok(())
+    });
+    imp!(
+        r,
         "_embind_register_memory_view",
-        |mut c: Caller<'_, Ctx>, id: u32, _kind: u32, name: u32| {
-            let n = read_name(&mut c, name)?;
-            add_type(&mut c, id, n, TypeKind::MemoryView);
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    l.func_wrap(
-        "env",
+        |c, id: u32, _kind: u32, name: u32| {
+            let n = read_name(&c, name)?;
+            add_type(&c, id, n, TypeKind::MemoryView);
+            Ok(())
+        }
+    );
+    imp!(
+        r,
         "_embind_register_function",
-        |c: Caller<'_, Ctx>,
+        |c,
          name: u32,
          argc: u32,
          types: u32,
@@ -412,7 +440,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
          is_async: i32,
          _nonnull: i32| {
             if !c.data().is_main {
-                return Ok::<_, wasmtime::Error>(());
+                return Ok(());
             }
             let mem = c.data().rt.mem;
             let mut name = mem.cstr(name)?;
@@ -436,22 +464,8 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                     is_async: is_async != 0,
                 },
             );
-            Ok::<_, wasmtime::Error>(())
-        },
-    )?;
-    for n in [
-        "_embind_register_void",
-        "_embind_register_bool",
-        "_embind_register_integer",
-        "_embind_register_bigint",
-        "_embind_register_float",
-        "_embind_register_std_string",
-        "_embind_register_std_wstring",
-        "_embind_register_emval",
-        "_embind_register_memory_view",
-        "_embind_register_function",
-    ] {
-        r.done(n);
-    }
+            Ok(())
+        }
+    );
     Ok(())
 }

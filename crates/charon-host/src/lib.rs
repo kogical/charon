@@ -33,9 +33,11 @@
 pub mod abi;
 mod asmconst;
 pub mod audio;
+pub mod backend;
 pub mod embind;
 mod fetch;
 mod fiber;
+mod fiber_user;
 pub mod gpu;
 mod imports;
 pub mod input;
@@ -64,6 +66,7 @@ use std::time::Instant;
 use wasmtime::error::Context as _;
 use wasmtime::{Linker, MemoryType, SharedMemory};
 
+pub use backend::{BackendKind, EngineBackend, HostCx, HostStore};
 pub use player::{HostConfig, LaunchOptions, prepare};
 pub use runtime::Runtime;
 pub use session::{EngineResult, Session, SessionHandle};
@@ -95,15 +98,181 @@ pub const REQUIRED_WASM_FEATURES: &[&str] = &[
     "sign-extension",
 ];
 
+/// Compile settings for the LLVM backend. The `CHARON_LLVM_*` variables are development knobs
+/// (profile-guided hot set, worker count); defaults need no profile and work on any build.
+fn llvm_compile_config() -> charon_llvm::CompileConfig {
+    let hot_funcs = std::env::var("CHARON_LLVM_HOT_PROFILE").ok().and_then(|p| {
+        let max = std::env::var("CHARON_LLVM_HOT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(5_000);
+        charon_llvm::load_hot_profile(std::path::Path::new(&p))
+            .ok()
+            .map(|all| {
+                // `load_hot_profile` is a HashSet; reload ordered lines to take top `max`.
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                let top: std::collections::HashSet<usize> = text
+                    .lines()
+                    .filter_map(|l| {
+                        let l = l.trim();
+                        if l.is_empty() || l.starts_with('#') {
+                            return None;
+                        }
+                        l.split_whitespace().next()?.parse::<usize>().ok()
+                    })
+                    .take(max)
+                    .collect();
+                if top.is_empty() { all } else { top }
+            })
+    });
+    let mut llvm_cfg = charon_llvm::CompileConfig {
+        opt_all: false,
+        hot_funcs,
+        max_hot_funcs: 4_000,
+        contract_f32: std::env::var("CHARON_LLVM_CONTRACT").map_or(true, |v| v != "0"),
+        fast_math_f32: false,
+        explicit_bounds_checks: false,
+        initial_exec_tls: true,
+        verify_ir: false,
+        ..charon_llvm::CompileConfig::default()
+    };
+    if let Ok(w) = std::env::var("CHARON_LLVM_WORKERS")
+        && let Ok(n) = w.parse::<usize>()
+        && n > 0
+    {
+        llvm_cfg.workers = n;
+    }
+    if let Ok(h) = std::env::var("CHARON_LLVM_HOT")
+        && let Ok(n) = h.parse::<usize>()
+    {
+        llvm_cfg.max_hot_funcs = n;
+    }
+    llvm_cfg
+}
+
+/// Why the LLVM backend can't run on this machine, or `None` when it can.
+pub fn llvm_unavailable_reason() -> Option<String> {
+    charon_llvm::check_available()
+        .err()
+        .map(|e| format!("{e:#}"))
+}
+
+/// The backend that will actually run: `requested`, unless it is LLVM and this machine can't
+/// run it (non-x86-64, no libLLVM, no `ld.lld`), in which case Wasmtime.
+pub fn effective_backend(requested: BackendKind) -> BackendKind {
+    match requested {
+        BackendKind::Llvm => match charon_llvm::check_available() {
+            Ok(()) => BackendKind::Llvm,
+            Err(e) => {
+                tracing::warn!("LLVM backend unavailable ({e:#}); using Wasmtime");
+                BackendKind::Wasmtime
+            }
+        },
+        BackendKind::Wasmtime => BackendKind::Wasmtime,
+    }
+}
+
+/// File name suffix (after `<version>-`) of the compiled engine `backend` caches in
+/// `<cache>/compiled/`, after falling back as [`effective_backend`] does.
+pub fn compiled_suffix(backend: BackendKind) -> wasmtime::Result<String> {
+    match effective_backend(backend) {
+        BackendKind::Llvm => {
+            let key = charon_llvm::cache_key(&llvm_compile_config())
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            Ok(format!("llvm-{key}.so"))
+        }
+        BackendKind::Wasmtime => {
+            let engine = module::engine(prof::WasmProfiler::None)?;
+            Ok(format!(
+                "{:016x}.cwasm",
+                module::compatibility_hash(&engine)
+            ))
+        }
+    }
+}
+
+/// Compile (or find cached) the LLVM AOT shared object for `config`.
+pub fn compile_llvm_aot(
+    config: &HostConfig,
+) -> wasmtime::Result<(std::path::PathBuf, charon_llvm::ParsedModule)> {
+    let t = Instant::now();
+    let wasm_bytes = std::fs::read(&config.wasm_path)
+        .with_context(|| format!("reading {}", config.wasm_path.display()))?;
+    let parsed =
+        charon_llvm::ParsedModule::parse(wasm_bytes).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    let llvm_cfg = llvm_compile_config();
+    let key = charon_llvm::cache_key(&llvm_cfg).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    let so_dir = config.cache_dir.join("compiled");
+    std::fs::create_dir_all(&so_dir)?;
+    let so_path = so_dir.join(format!("{}-llvm-{key}.so", config.version));
+    if so_path.exists() {
+        crate::status::emit(&crate::status::StatusEvent::WasmReady {
+            elapsed_ms: t.elapsed().as_millis() as u64,
+            cached: true,
+        });
+        tracing::info!(
+            "loaded cached LLVM AOT {} in {:?}",
+            so_path.display(),
+            t.elapsed()
+        );
+    } else {
+        let wasm_bytes_len = parsed.wasm_bytes.len() as u64;
+        crate::status::emit(&crate::status::StatusEvent::CompilingWasm {
+            wasm_bytes: wasm_bytes_len,
+            threads: llvm_cfg.workers,
+        });
+        let report = charon_llvm::compile_module_to_so(&parsed, &so_path, &llvm_cfg)
+            .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+        crate::status::emit(&crate::status::StatusEvent::WasmReady {
+            elapsed_ms: report.elapsed_ms as u64,
+            cached: false,
+        });
+        tracing::info!(
+            "compiled LLVM AOT {} ({} hot, {} cold, {} chunks) in {} ms",
+            so_path.display(),
+            report.hot_funcs,
+            report.cold_funcs,
+            report.chunks,
+            report.elapsed_ms
+        );
+        remove_stale_llvm_objects(&so_dir, &so_path);
+    }
+    Ok((so_path, parsed))
+}
+
+/// Shared objects are ~160 MB each; drop ones built by an older compiler, LLVM or CPU.
+fn remove_stale_llvm_objects(dir: &std::path::Path, keep: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        let same_build = keep
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.split_once("-llvm-"))
+            .map(|(version, _)| format!("{version}-llvm-"));
+        let is_llvm_so = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .zip(same_build)
+            .is_some_and(|(n, prefix)| {
+                n.starts_with(&prefix)
+                    && std::path::Path::new(n)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("so"))
+            });
+        if is_llvm_so && path != keep {
+            match std::fs::remove_file(&path) {
+                Ok(()) => tracing::info!("removed stale LLVM AOT {}", path.display()),
+                Err(e) => tracing::warn!("couldn't remove {}: {e}", path.display()),
+            }
+        }
+    }
+}
+
 /// Compile (or load from cache) and link the engine. Rung 1 of the bring-up.
-pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<&'static Runtime> {
-    let engine = module::engine(config.wasm_profiler)?;
-    let module = module::load_or_compile(
-        &engine,
-        &config.wasm_path,
-        &config.version,
-        &config.cache_dir.join("compiled"),
-    )?;
+pub fn load(mut config: HostConfig, net: net::Net) -> wasmtime::Result<&'static Runtime> {
+    config.backend = effective_backend(config.backend);
     let pages = config
         .memory_mb
         .map(memory_pages_from_mb)
@@ -114,18 +283,88 @@ pub fn load(config: HostConfig, net: net::Net) -> wasmtime::Result<&'static Runt
         })
         .unwrap_or(DEFAULT_MEMORY_PAGES)
         .min(MAX_WASM32_MEMORY_PAGES);
-    tracing::info!(
-        "Wasm Memory Bytes = {} Pages = {pages}",
-        u64::from(pages) << 16
-    );
+
+    if config.backend == BackendKind::Llvm {
+        match load_llvm(&config, pages) {
+            Ok((backend, exports, mem, stats)) => {
+                log_backend(&config, pages);
+                let rt = Box::leak(Box::new(Runtime::new(
+                    config,
+                    backend,
+                    Some(exports),
+                    mem,
+                    stats,
+                    net,
+                )));
+                sys::init_fast_clock(rt.epoch_ms_at_start, rt.started, rt.mem);
+                return Ok(rt);
+            }
+            Err(e) => {
+                tracing::warn!("LLVM backend failed ({e:#}); falling back to Wasmtime");
+                config.backend = BackendKind::Wasmtime;
+            }
+        }
+    }
+
+    log_backend(&config, pages);
+    let engine = module::engine(config.wasm_profiler)?;
+    let module = module::load_or_compile(
+        &engine,
+        &config.wasm_path,
+        &config.version,
+        &config.cache_dir.join("compiled"),
+    )?;
     let memory = SharedMemory::new(&engine, MemoryType::shared(pages, pages)?)?;
     let mut linker = Linker::new(&engine);
     imports::register_all(&mut linker, &module)?;
+    let mem = mem::Mem::new(&memory);
+    let stats = stats::ImportStats::new(&module, config.collect_stats, config.import_timing);
+    let backend = EngineBackend::Wasmtime {
+        engine,
+        module,
+        memory,
+        linker,
+    };
     // One Runtime per process (until `exit_process`); leaking avoids contended `Arc<Runtime>`
     // refcount traffic on every hot host import across 20+ engine threads.
     Ok(Box::leak(Box::new(Runtime::new(
-        config, engine, module, memory, linker, net,
+        config, backend, None, mem, stats, net,
     ))))
+}
+
+fn log_backend(config: &HostConfig, pages: u32) {
+    tracing::info!(
+        "Wasm Memory Bytes = {} Pages = {pages} Backend = {}",
+        u64::from(pages) << 16,
+        config.backend
+    );
+}
+
+/// Compile (or load cached) and map the LLVM AOT engine.
+fn load_llvm(
+    config: &HostConfig,
+    pages: u32,
+) -> wasmtime::Result<(
+    EngineBackend,
+    Arc<runtime::Exports>,
+    mem::Mem,
+    stats::ImportStats,
+)> {
+    let (so_path, parsed) = compile_llvm_aot(config)?;
+    let import_names: Vec<String> = parsed.func_imports.iter().map(|i| i.name.clone()).collect();
+    let stats =
+        stats::ImportStats::from_names(import_names, config.collect_stats, config.import_timing);
+    let fast_timers = !config.collect_stats && !config.import_timing;
+    let import_ptrs = imports::build_llvm_imports(&parsed, fast_timers)?;
+    let linear_mem =
+        charon_llvm::LinearMemory::new(pages).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    let mem = mem::Mem::from_raw(linear_mem.base_ptr(), linear_mem.len_bytes());
+    let loaded = Arc::new(
+        charon_llvm::LoadedModule::load(&so_path, &parsed, linear_mem, import_ptrs)
+            .map_err(|e| wasmtime::format_err!("{e:#}"))?,
+    );
+    let exports = Arc::new(runtime::Exports::from_llvm(&loaded)?);
+    Ok((EngineBackend::Llvm { module: loaded }, exports, mem, stats))
 }
 
 /// Instantiate the main thread and run it the way the glue + `WasmPlayer.js` do: constructors,

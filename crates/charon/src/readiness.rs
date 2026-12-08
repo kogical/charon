@@ -4,15 +4,15 @@
 //! 1. `git` and `cargo` on `PATH` (when building from a local Cargo workspace)
 //! 2. Whether the `charon-player` engine binary is built and matches the current workspace
 //! 3. Whether the active channel's `WebClient.wasm` is downloaded and has a matching compiled
-//!    `.cwasm` in `<cache_dir>/compiled/` (using `charon-player compat-hash`, the exact
-//!    compatibility hash from `charon_host::module::load_or_compile`).
+//!    compiled engine in `<cache_dir>/compiled/` for the chosen backend (`charon-player
+//!    compat-hash --backend <b>` prints the exact file suffix: `<hash>.cwasm` or `llvm-<key>.so`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
 use crate::auth::{AuthenticatedUser, has_account_cookie};
-use crate::settings::{Channel, Settings};
+use crate::settings::{Backend, Channel, Settings};
 
 /// Status of the stored `.ROBLOSECURITY` session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +92,8 @@ pub(crate) struct Readiness {
     pub(crate) auth: AuthStatus,
     pub(crate) compat_hash: Option<String>,
     pub(crate) remote_latest: Option<String>,
+    /// Why the selected LLVM engine can't run here (Charon then uses Wasmtime).
+    pub(crate) llvm_missing: Option<String>,
 }
 
 impl Default for Readiness {
@@ -104,6 +106,7 @@ impl Default for Readiness {
             auth: AuthStatus::Missing,
             compat_hash: None,
             remote_latest: None,
+            llvm_missing: None,
         }
     }
 }
@@ -121,13 +124,20 @@ impl Readiness {
         let has_git = tool_on_path("git");
         let has_cargo = tool_on_path("cargo");
         let engine = probe_engine(workspace_dir);
-        let compat_hash = engine.path().and_then(query_compat_hash);
+        let compat_hash = engine
+            .path()
+            .and_then(|bin| query_compat_hash(bin, settings.backend));
         let client = probe_client(
             settings,
             cache_dir,
             compat_hash.as_deref(),
             remote_latest.as_deref(),
         );
+        let llvm_missing = if settings.backend == Backend::Llvm {
+            engine.path().and_then(query_llvm_missing)
+        } else {
+            None
+        };
         let auth = match active_account_id {
             Some(uid) if has_account_cookie(secrets_dir, uid) => AuthStatus::Checking,
             _ => AuthStatus::Missing,
@@ -140,6 +150,7 @@ impl Readiness {
             auth,
             compat_hash,
             remote_latest,
+            llvm_missing,
         }
     }
 
@@ -308,7 +319,12 @@ fn newest_engine_source_mtime(workspace: &Path) -> Option<SystemTime> {
     };
     consider(&workspace.join("Cargo.toml"));
     consider(&workspace.join("Cargo.lock"));
-    for crate_name in ["charon-player", "charon-host", "charon-webclient"] {
+    for crate_name in [
+        "charon-player",
+        "charon-host",
+        "charon-llvm",
+        "charon-webclient",
+    ] {
         let dir = workspace.join("crates").join(crate_name);
         consider(&dir.join("Cargo.toml"));
         visit_rs_files(&dir.join("src"), &mut consider);
@@ -330,14 +346,41 @@ fn visit_rs_files(dir: &Path, f: &mut impl FnMut(&Path)) {
     }
 }
 
-/// Calls `<charon> compat-hash` to get the exact 16-hex-char `.cwasm` compatibility hash.
-fn query_compat_hash(charon_bin: &Path) -> Option<String> {
-    let output = Command::new(charon_bin).arg("compat-hash").output().ok()?;
+/// Calls `<charon-player> compat-hash --backend <b>` to get the compiled engine's file suffix
+/// (`<hash>.cwasm` or `llvm-<key>.so`).
+fn query_compat_hash(charon_bin: &Path, backend: Backend) -> Option<String> {
+    let output = Command::new(charon_bin)
+        .args(["compat-hash", "--backend", backend.as_arg()])
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
-    let hash = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    (hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit())).then_some(hash)
+    let suffix = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let ext = Path::new(&suffix)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let valid = matches!(ext, "cwasm" | "so")
+        && suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    valid.then_some(suffix)
+}
+
+/// Calls `<charon-player> llvm-check`: exit 1 prints why LLVM can't run. Anything else (success,
+/// an older player without the command) counts as available.
+fn query_llvm_missing(charon_bin: &Path) -> Option<String> {
+    let output = Command::new(charon_bin).arg("llvm-check").output().ok()?;
+    if output.status.code() != Some(1) {
+        return None;
+    }
+    let reason = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Some(if reason.is_empty() {
+        "unknown reason".to_owned()
+    } else {
+        reason
+    })
 }
 
 /// Calls `<charon> latest-version` to check whether a newer production build exists.
@@ -377,8 +420,8 @@ fn probe_client(
 
     let compiled_dir = cache_dir.join("compiled");
     let has_cwasm = match compat_hash {
-        Some(hash) => compiled_dir
-            .join(format!("{}-{hash}.cwasm", build.upload))
+        Some(suffix) => compiled_dir
+            .join(format!("{}-{suffix}", build.upload))
             .is_file(),
         None => has_any_cwasm_for(&compiled_dir, &build.upload),
     };
@@ -414,7 +457,7 @@ fn has_any_cwasm_for(compiled_dir: &Path, version: &str) -> bool {
         name.starts_with(&prefix)
             && Path::new(name)
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("cwasm"))
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cwasm") || ext == "so")
     })
 }
 
@@ -431,6 +474,7 @@ mod tests {
             client: ClientStatus::NeedsCompile,
             auth: AuthStatus::Missing,
             compat_hash: None,
+            llvm_missing: None,
             remote_latest: None,
         };
         assert_eq!(
@@ -450,6 +494,7 @@ mod tests {
             client: ClientStatus::NeedsCompile,
             auth: AuthStatus::Missing,
             compat_hash: Some("0123456789abcdef".into()),
+            llvm_missing: None,
             remote_latest: None,
         };
         assert_eq!(
@@ -476,6 +521,7 @@ mod tests {
                 display_name: "Tester".into(),
             }),
             compat_hash: Some("0123456789abcdef".into()),
+            llvm_missing: None,
             remote_latest: Some("version-abc".into()),
         };
         assert_eq!(r.action(), LaunchAction::Play);
@@ -492,6 +538,7 @@ mod tests {
             },
             auth: AuthStatus::Missing,
             compat_hash: Some("0123456789abcdef".into()),
+            llvm_missing: None,
             remote_latest: Some("version-abc".into()),
         };
         assert_eq!(r.action(), LaunchAction::SignIn { expired: false });
@@ -509,6 +556,7 @@ mod tests {
             },
             auth: AuthStatus::Missing,
             compat_hash: Some("0123456789abcdef".into()),
+            llvm_missing: None,
             remote_latest: Some("version-new".into()),
         };
         assert!(matches!(

@@ -119,7 +119,7 @@ impl ImportStats {
         Self::from_names(names, enabled, timing)
     }
 
-    fn from_names(names: Vec<String>, enabled: bool, timing: bool) -> Self {
+    pub(crate) fn from_names(names: Vec<String>, enabled: bool, timing: bool) -> Self {
         let index = names
             .iter()
             .enumerate()

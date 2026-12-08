@@ -1,11 +1,64 @@
 //! Basic runtime imports: logging, time, environment, randomness, WASI bits, aborts.
 
-use wasmtime::Caller;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use crate::backend::HostCx;
 use wasmtime::bail;
 
 use crate::imp;
 use crate::imports::Reg;
-use crate::runtime::{Ctx, Unwind, call_indirect_typed};
+use crate::runtime::{Unwind, call_indirect_typed};
+
+/// Cached clock origin and linear memory base for the zero-overhead LLVM timer fast path
+/// (used when `--stats` and `--import-timing` are disabled; avoids TLS `HostCx` lookup on
+/// ~225,000 calls/sec to `emscripten_get_now` and `clock_time_get`).
+struct FastClock {
+    epoch_ms_at_start: f64,
+    started: Instant,
+    mem_base: usize,
+    mem_len: usize,
+}
+
+static FAST_CLOCK: OnceLock<FastClock> = OnceLock::new();
+
+pub(crate) fn init_fast_clock(epoch_ms_at_start: f64, started: Instant, mem: crate::mem::Mem) {
+    let _ = FAST_CLOCK.set(FastClock {
+        epoch_ms_at_start,
+        started,
+        mem_base: mem.raw_base() as usize,
+        mem_len: mem.len(),
+    });
+}
+
+pub(crate) unsafe extern "C-unwind" fn fast_emscripten_get_now() -> f64 {
+    if let Some(fc) = FAST_CLOCK.get() {
+        return fc.epoch_ms_at_start + fc.started.elapsed().as_secs_f64() * 1000.0;
+    }
+    0.0
+}
+
+pub(crate) unsafe extern "C-unwind" fn fast_clock_time_get(clk: i32, _prec: i64, out: u32) -> i32 {
+    if !(0..=3).contains(&clk) {
+        return 28;
+    }
+    if let Some(fc) = FAST_CLOCK.get() {
+        let mut ms = fc.epoch_ms_at_start + fc.started.elapsed().as_secs_f64() * 1000.0;
+        if clk == 0 {
+            ms = ms.floor();
+        }
+        let ns = (ms * 1e6).round() as u64;
+        let off = out as usize;
+        if off.checked_add(8).is_some_and(|e| e <= fc.mem_len) {
+            // SAFETY: bounds checked against shared linear memory (`mem_base..mem_base+mem_len`).
+            unsafe {
+                std::ptr::write_unaligned((fc.mem_base + off) as *mut u64, ns);
+            }
+            return 0;
+        }
+    }
+    28
+}
 
 /// Severity of an engine log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +70,7 @@ pub enum Level {
 
 /// Engine log output, as `tracing` events with target `engine` and the engine thread's name.
 /// `STYX` benchmark lines are also copied to the `--timeline`.
-pub fn log_line(c: &Caller<'_, Ctx>, level: Level, msg: &str) {
+pub fn log_line(c: &HostCx<'_>, level: Level, msg: &str) {
     let thread = c.data().name.as_str();
     for line in msg.trim_end_matches(['\n', '\r']).split('\n') {
         crate::timeline::engine_log(line);
@@ -261,17 +314,10 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         tracing::info!("[{}] exit({code})", c.data().name);
         Err(Unwind::Exit(code).into())
     });
-    for n in [
-        "__syscall_getegid32",
-        "__syscall_geteuid32",
-        "__syscall_getgid32",
-        "__syscall_getuid32",
-    ] {
-        if r.wants(n) {
-            r.linker.func_wrap("env", n, || 0i32)?;
-            r.done(n);
-        }
-    }
+    imp!(r, "__syscall_getegid32", |_c| -> i32 { Ok(0) });
+    imp!(r, "__syscall_geteuid32", |_c| -> i32 { Ok(0) });
+    imp!(r, "__syscall_getgid32", |_c| -> i32 { Ok(0) });
+    imp!(r, "__syscall_getuid32", |_c| -> i32 { Ok(0) });
 
     // Heap.
     imp!(r, "emscripten_get_heap_max", |c| -> i32 {
