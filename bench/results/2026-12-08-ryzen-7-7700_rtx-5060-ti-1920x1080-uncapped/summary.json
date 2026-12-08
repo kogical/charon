@@ -60,7 +60,12 @@
           "p50_ms": 13.774,
           "p99_ms": 18.053,
           "max_ms": 52.604,
-          "draw_calls": 1559
+          "draw_calls": 1559,
+          "render_cpu_ms": 11.46,
+          "render_gpu_ms": 1.09,
+          "physics_step_ms": 6.51,
+          "heartbeat_ms": 2.33,
+          "memory_mb": 563.94
         },
         "geometry 200k": {
           "passes": 3,
@@ -69,7 +74,12 @@
           "p50_ms": 12.504,
           "p99_ms": 20.671,
           "max_ms": 23.257,
-          "draw_calls": 7582
+          "draw_calls": 7582,
+          "render_cpu_ms": 14.89,
+          "render_gpu_ms": 3.52,
+          "physics_step_ms": 0.23,
+          "heartbeat_ms": 0.18,
+          "memory_mb": 1089.71
         },
         "effects": {
           "passes": 3,
@@ -78,7 +88,12 @@
           "p50_ms": 18.902,
           "p99_ms": 20.876,
           "max_ms": 23.171,
-          "draw_calls": 281
+          "draw_calls": 281,
+          "render_cpu_ms": 13.19,
+          "render_gpu_ms": 1.11,
+          "physics_step_ms": 0.21,
+          "heartbeat_ms": 4.69,
+          "memory_mb": 1089.71
         },
         "physics 2k": {
           "passes": 3,
@@ -87,7 +102,12 @@
           "p50_ms": 37.464,
           "p99_ms": 42.846,
           "max_ms": 60.833,
-          "draw_calls": 55
+          "draw_calls": 55,
+          "render_cpu_ms": 3.37,
+          "render_gpu_ms": 0.83,
+          "physics_step_ms": 33.17,
+          "heartbeat_ms": 0.23,
+          "memory_mb": 1089.71
         },
         "replication parts": {
           "passes": 3,
@@ -97,6 +117,11 @@
           "p99_ms": 4.406,
           "max_ms": 23.825,
           "draw_calls": 50,
+          "render_cpu_ms": 1.69,
+          "render_gpu_ms": 0.52,
+          "physics_step_ms": 0.09,
+          "heartbeat_ms": 0.09,
+          "memory_mb": 1089.71,
           "metrics": {
             "excess_ms": 2,
             "hitch_ms": 4.63,
@@ -119,6 +144,11 @@
           "p99_ms": 4.29,
           "max_ms": 36.272,
           "draw_calls": 50,
+          "render_cpu_ms": 1.54,
+          "render_gpu_ms": 0.52,
+          "physics_step_ms": 0.09,
+          "heartbeat_ms": 0.09,
+          "memory_mb": 1089.71,
           "metrics": {
             "excess_ms": 1.51,
             "hitch_ms": 4.23,
@@ -191,7 +221,12 @@
           "p50_ms": 11.78,
           "p99_ms": 16.85,
           "max_ms": 56.735,
-          "draw_calls": 1328
+          "draw_calls": 1328,
+          "render_cpu_ms": 9.21,
+          "render_gpu_ms": 1.31,
+          "physics_step_ms": 5.98,
+          "heartbeat_ms": 1.71,
+          "memory_mb": 1297.8
         },
         "geometry 200k": {
           "passes": 1,
@@ -200,7 +235,12 @@
           "p50_ms": 15.29,
           "p99_ms": 24.835,
           "max_ms": 36.585,
-          "draw_calls": 7844
+          "draw_calls": 7844,
+          "render_cpu_ms": 16.88,
+          "render_gpu_ms": 3.46,
+          "physics_step_ms": 0.22,
+          "heartbeat_ms": 0.21,
+          "memory_mb": 1823.77
         },
         "effects": {
           "passes": 1,
@@ -209,7 +249,12 @@
           "p50_ms": 16.405,
           "p99_ms": 18.48,
           "max_ms": 206.535,
-          "draw_calls": 318
+          "draw_calls": 318,
+          "render_cpu_ms": 11.98,
+          "render_gpu_ms": 1.35,
+          "physics_step_ms": 0.2,
+          "heartbeat_ms": 3.13,
+          "memory_mb": 1823.77
         },
         "replication parts": {
           "passes": 2,
@@ -219,6 +264,11 @@
           "p99_ms": 4.973,
           "max_ms": 31.313,
           "draw_calls": 50,
+          "render_cpu_ms": 1.43,
+          "render_gpu_ms": 0.62,
+          "physics_step_ms": 0.12,
+          "heartbeat_ms": 0.14,
+          "memory_mb": 1147,
           "metrics": {
             "excess_ms": 4.96,
             "hitch_ms": 5.38,
@@ -241,6 +291,11 @@
           "p99_ms": 4.36,
           "max_ms": 13.905,
           "draw_calls": 50,
+          "render_cpu_ms": 1.26,
+          "render_gpu_ms": 0.63,
+          "physics_step_ms": 0.11,
+          "heartbeat_ms": 0.14,
+          "memory_mb": 1153,
           "metrics": {
             "excess_ms": 2.27,
             "hitch_ms": 4.36,
@@ -315,7 +370,12 @@
           "p50_ms": 32.701,
           "p99_ms": 50.42,
           "max_ms": 57.254,
-          "draw_calls": 1540
+          "draw_calls": 1540,
+          "render_cpu_ms": 28.81,
+          "render_gpu_ms": 0,
+          "physics_step_ms": 13.58,
+          "heartbeat_ms": 3.11,
+          "memory_mb": 572.79
         },
         "geometry 200k": {
           "passes": 3,
@@ -324,7 +384,12 @@
           "p50_ms": 38.387,
           "p99_ms": 57.305,
           "max_ms": 59.557,
-          "draw_calls": 5053
+          "draw_calls": 5053,
+          "render_cpu_ms": 38.31,
+          "render_gpu_ms": 0,
+          "physics_step_ms": 0.29,
+          "heartbeat_ms": 0.32,
+          "memory_mb": 1117.64
         },
         "effects": {
           "passes": 3,
@@ -333,7 +398,12 @@
           "p50_ms": 30.401,
           "p99_ms": 38.009,
           "max_ms": 39.891,
-          "draw_calls": 283
+          "draw_calls": 283,
+          "render_cpu_ms": 23.63,
+          "render_gpu_ms": 0,
+          "physics_step_ms": 0.28,
+          "heartbeat_ms": 6,
+          "memory_mb": 1117.64
         },
         "physics 2k": {
           "passes": 3,
@@ -342,7 +412,12 @@
           "p50_ms": 26.36,
           "p99_ms": 35.075,
           "max_ms": 47.416,
-          "draw_calls": 56
+          "draw_calls": 56,
+          "render_cpu_ms": 6.56,
+          "render_gpu_ms": 0,
+          "physics_step_ms": 21.41,
+          "heartbeat_ms": 0.33,
+          "memory_mb": 1117.64
         },
         "replication parts": {
           "passes": 3,
@@ -352,6 +427,11 @@
           "p99_ms": 6.833,
           "max_ms": 52.285,
           "draw_calls": 17,
+          "render_cpu_ms": 2.14,
+          "render_gpu_ms": 0,
+          "physics_step_ms": 0.11,
+          "heartbeat_ms": 0.16,
+          "memory_mb": 1117.64,
           "metrics": {
             "bursts": 0,
             "timed_out": 0,
@@ -368,6 +448,11 @@
           "p99_ms": 6.921,
           "max_ms": 9.906,
           "draw_calls": 23,
+          "render_cpu_ms": 2.14,
+          "render_gpu_ms": 0,
+          "physics_step_ms": 0.12,
+          "heartbeat_ms": 0.16,
+          "memory_mb": 1117.64,
           "metrics": {
             "bursts": 0,
             "timed_out": 0,
@@ -437,7 +522,12 @@
           "p50_ms": 5.691,
           "p99_ms": 7.6,
           "max_ms": 37.986,
-          "draw_calls": 1670
+          "draw_calls": 1670,
+          "render_cpu_ms": 4.38,
+          "render_gpu_ms": 0.88,
+          "physics_step_ms": 2.67,
+          "heartbeat_ms": 1.46,
+          "memory_mb": 1025.35
         },
         "geometry 200k": {
           "passes": 3,
@@ -446,7 +536,12 @@
           "p50_ms": 6.951,
           "p99_ms": 13.675,
           "max_ms": 31.775,
-          "draw_calls": 7353
+          "draw_calls": 7353,
+          "render_cpu_ms": 9.68,
+          "render_gpu_ms": 2.8,
+          "physics_step_ms": 0.15,
+          "heartbeat_ms": 0.16,
+          "memory_mb": 1717.81
         },
         "effects": {
           "passes": 3,
@@ -455,7 +550,12 @@
           "p50_ms": 7.249,
           "p99_ms": 8.491,
           "max_ms": 25.041,
-          "draw_calls": 238
+          "draw_calls": 238,
+          "render_cpu_ms": 3.81,
+          "render_gpu_ms": 1.15,
+          "physics_step_ms": 0.08,
+          "heartbeat_ms": 1.8,
+          "memory_mb": 1136.16
         },
         "physics 2k": {
           "passes": 3,
@@ -464,7 +564,12 @@
           "p50_ms": 12.385,
           "p99_ms": 15.851,
           "max_ms": 21.226,
-          "draw_calls": 119
+          "draw_calls": 119,
+          "render_cpu_ms": 1.51,
+          "render_gpu_ms": 0.7,
+          "physics_step_ms": 11.72,
+          "heartbeat_ms": 0.17,
+          "memory_mb": 1139.61
         },
         "replication parts": {
           "passes": 3,
@@ -474,6 +579,11 @@
           "p99_ms": 5.65,
           "max_ms": 16.966,
           "draw_calls": 50,
+          "render_cpu_ms": 0.39,
+          "render_gpu_ms": 0.4,
+          "physics_step_ms": 0.05,
+          "heartbeat_ms": 0.04,
+          "memory_mb": 1125.87,
           "metrics": {
             "excess_ms": 23.85,
             "hitch_ms": 6.5,
@@ -496,6 +606,11 @@
           "p99_ms": 4.414,
           "max_ms": 12.232,
           "draw_calls": 50,
+          "render_cpu_ms": 0.43,
+          "render_gpu_ms": 0.4,
+          "physics_step_ms": 0.05,
+          "heartbeat_ms": 0.04,
+          "memory_mb": 1125.38,
           "metrics": {
             "excess_ms": 6.81,
             "hitch_ms": 4.53,
@@ -568,7 +683,12 @@
           "p50_ms": 5.715,
           "p99_ms": 19.048,
           "max_ms": 2710.244,
-          "draw_calls": 1660
+          "draw_calls": 1660,
+          "render_cpu_ms": 4.28,
+          "render_gpu_ms": 0.89,
+          "physics_step_ms": 2.64,
+          "heartbeat_ms": 1.43,
+          "memory_mb": 1357.92
         },
         "geometry 200k": {
           "passes": 3,
@@ -577,7 +697,12 @@
           "p50_ms": 6.896,
           "p99_ms": 13.068,
           "max_ms": 32.953,
-          "draw_calls": 7432
+          "draw_calls": 7432,
+          "render_cpu_ms": 9.4,
+          "render_gpu_ms": 2.79,
+          "physics_step_ms": 0.15,
+          "heartbeat_ms": 0.15,
+          "memory_mb": 2030.38
         },
         "effects": {
           "passes": 3,
@@ -586,7 +711,12 @@
           "p50_ms": 7.997,
           "p99_ms": 9.906,
           "max_ms": 28.69,
-          "draw_calls": 248
+          "draw_calls": 248,
+          "render_cpu_ms": 3.43,
+          "render_gpu_ms": 1.12,
+          "physics_step_ms": 0.08,
+          "heartbeat_ms": 2.13,
+          "memory_mb": 1445.02
         },
         "physics 2k": {
           "passes": 3,
@@ -595,7 +725,12 @@
           "p50_ms": 12.724,
           "p99_ms": 17.064,
           "max_ms": 30.744,
-          "draw_calls": 115
+          "draw_calls": 115,
+          "render_cpu_ms": 1.39,
+          "render_gpu_ms": 0.7,
+          "physics_step_ms": 11.92,
+          "heartbeat_ms": 0.17,
+          "memory_mb": 1451.55
         },
         "replication parts": {
           "passes": 3,
@@ -605,6 +740,11 @@
           "p99_ms": 5.632,
           "max_ms": 86.156,
           "draw_calls": 13,
+          "render_cpu_ms": 0.39,
+          "render_gpu_ms": 0.38,
+          "physics_step_ms": 0.06,
+          "heartbeat_ms": 0.05,
+          "memory_mb": 1438,
           "metrics": {
             "excess_ms": 24.87,
             "hitch_ms": 6.51,
@@ -627,6 +767,11 @@
           "p99_ms": 4.462,
           "max_ms": 17.394,
           "draw_calls": 13,
+          "render_cpu_ms": 0.36,
+          "render_gpu_ms": 0.37,
+          "physics_step_ms": 0.05,
+          "heartbeat_ms": 0.05,
+          "memory_mb": 1436.16,
           "metrics": {
             "excess_ms": 7.05,
             "hitch_ms": 4.55,

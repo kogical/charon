@@ -60,6 +60,10 @@ export function summarizeClient(passes) {
     const s = { passes: rows.length };
     for (const f of FRAME_FIELDS) s[f] = round(median(rows.map((r) => r[f])), f.endsWith('_ms') ? 3 : 2);
     s.draw_calls = round(median(rows.map((r) => r.stats?.draw_calls)), 0);
+    for (const f of ['render_cpu_ms', 'render_gpu_ms', 'physics_step_ms', 'heartbeat_ms', 'memory_mb']) {
+      const v = round(median(rows.map((r) => r.stats?.[f])), 2);
+      if (v !== null && v !== undefined) s[f] = v;
+    }
     if (rows.some((r) => r.metrics)) {
       s.metrics = {};
       for (const f of REPLICATION_FIELDS) {
