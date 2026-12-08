@@ -1,0 +1,5 @@
+# Styx results
+
+Curated cross-client results, one directory per run: `<date>-<cpu>_<gpu>-<WxH>-<uncapped|vsync>/` with `summary.json` (medians per client and scene, client versions, machine metadata) and `README.md` (the report). They are written by `just bench-compare` or `just bench-report` when you choose to save a run. Raw passes and client logs stay in `${XDG_STATE_HOME:-~/.local/state}/charon/bench/` and are not committed.
+
+How the numbers are produced, and how to read them: [docs/benchmark-methodology.md](../../docs/benchmark-methodology.md).

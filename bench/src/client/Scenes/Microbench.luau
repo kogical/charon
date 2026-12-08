@@ -16,6 +16,12 @@ type Bench = {
 	fixedN: number?,
 }
 
+const GROUP_TITLES: { [string]: string } = {
+	alloc = "Allocation & GC",
+	sched = "Coroutines & task scheduler",
+	bridge = "Engine bridge (Instance & math APIs)",
+	compute = "Pure compute",
+}
 const MEASURE_S = 1
 const BATCH_S = 0.02
 
@@ -437,11 +443,11 @@ end
 
 -- Run every benchmark in front of the Luau statue; `onResult` is called after each.
 function Microbench.runAsync(onResult: (Result) -> ())
-	const statue = Statue.build()
+	const statue = Statue.build("Luau microbenchmarks")
 	const list = benches()
 	local last: string? = nil
 	for i, bench in list do
-		statue.show(bench.group, bench.name, i, #list, last)
+		statue.show(GROUP_TITLES[bench.group] or bench.group, bench.name, `{i} of {#list}`, last)
 		const result = measureAsync(bench)
 		last = `last: {bench.name} {formatRate(result.ops_per_s)}`
 		onResult(result)
