@@ -17,7 +17,6 @@
 //! # }
 //! ```
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use wasmtime::error::Context as _;
@@ -30,7 +29,7 @@ pub type EngineResult = Result<(), Error>;
 /// A prepared and loaded engine instance, ready to attach a window/GPU and start.
 #[derive(Debug)]
 pub struct Session {
-    rt: Arc<Runtime>,
+    rt: &'static Runtime,
 }
 
 impl Session {
@@ -58,8 +57,8 @@ impl Session {
 
     /// The underlying shared runtime (for attaching GPU, pointer lock, IME, or fullscreen hooks).
     #[must_use]
-    pub fn runtime(&self) -> &Arc<Runtime> {
-        &self.rt
+    pub fn runtime(&self) -> &'static Runtime {
+        self.rt
     }
 
     /// Spawn the engine's main thread (`wasm-main`). `on_exit` is invoked on that thread once the
@@ -68,35 +67,32 @@ impl Session {
         &self,
         on_exit: impl FnOnce(&EngineResult) + Send + 'static,
     ) -> wasmtime::Result<SessionHandle> {
-        let rt = Arc::clone(&self.rt);
+        let rt = self.rt;
         let thread = std::thread::Builder::new()
             .name("wasm-main".into())
             .stack_size(crate::runtime::THREAD_STACK)
             .spawn(move || {
-                let res = crate::run_main_thread(&rt);
+                let res = crate::run_main_thread(rt);
                 on_exit(&res);
                 res
             })
             .context("spawning engine main thread")?;
-        Ok(SessionHandle {
-            rt: Arc::clone(&self.rt),
-            thread,
-        })
+        Ok(SessionHandle { rt, thread })
     }
 }
 
 /// Handle to a running engine instance spawned by [`Session::start`].
 #[derive(Debug)]
 pub struct SessionHandle {
-    rt: Arc<Runtime>,
+    rt: &'static Runtime,
     thread: std::thread::JoinHandle<EngineResult>,
 }
 
 impl SessionHandle {
     /// The underlying shared runtime.
     #[must_use]
-    pub fn runtime(&self) -> &Arc<Runtime> {
-        &self.rt
+    pub fn runtime(&self) -> &'static Runtime {
+        self.rt
     }
 
     /// Whether the engine main thread has already exited.

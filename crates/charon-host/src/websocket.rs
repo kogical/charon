@@ -6,7 +6,7 @@
 //! is attached only to `*.roblox.com` hosts (via `Net::cookie_header_for`) and is never logged.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
@@ -109,49 +109,46 @@ fn invoke_cb(
     Ok(())
 }
 
-fn post_open(rt: &Arc<Runtime>, id: i32) {
-    let rt2 = Arc::clone(rt);
+fn post_open(rt: &'static Runtime, id: i32) {
     rt.main_queue.post(Box::new(move |store| {
-        let cb = Runtime::lock(&rt2.websockets.state)
+        let cb = Runtime::lock(&rt.websockets.state)
             .sockets
             .get(&id)
             .and_then(|s| s.cbs.onopen);
         if let Some(cb) = cb {
-            let ev = event_buf(store, &rt2, id)?;
-            invoke_cb(store, &rt2, "ws onopen", cb, ev)?;
+            let ev = event_buf(store, rt, id)?;
+            invoke_cb(store, rt, "ws onopen", cb, ev)?;
         }
         Ok(())
     }));
 }
 
-fn post_error(rt: &Arc<Runtime>, id: i32) {
-    let rt2 = Arc::clone(rt);
+fn post_error(rt: &'static Runtime, id: i32) {
     rt.main_queue.post(Box::new(move |store| {
-        let cb = Runtime::lock(&rt2.websockets.state)
+        let cb = Runtime::lock(&rt.websockets.state)
             .sockets
             .get(&id)
             .and_then(|s| s.cbs.onerror);
         if let Some(cb) = cb {
-            let ev = event_buf(store, &rt2, id)?;
-            invoke_cb(store, &rt2, "ws onerror", cb, ev)?;
+            let ev = event_buf(store, rt, id)?;
+            invoke_cb(store, rt, "ws onerror", cb, ev)?;
         }
         Ok(())
     }));
 }
 
-fn post_close(rt: &Arc<Runtime>, id: i32, was_clean: bool, code: u16, reason: String) {
-    let rt2 = Arc::clone(rt);
+fn post_close(rt: &'static Runtime, id: i32, was_clean: bool, code: u16, reason: String) {
     rt.main_queue.post(Box::new(move |store| {
-        let cb = Runtime::lock(&rt2.websockets.state)
+        let cb = Runtime::lock(&rt.websockets.state)
             .sockets
             .get(&id)
             .and_then(|s| s.cbs.onclose);
         if let Some(cb) = cb {
-            let ev = event_buf(store, &rt2, id)?;
-            rt2.mem.set_u8(ev + 4, u8::from(was_clean))?;
-            rt2.mem.set_u16(ev + 6, code)?;
-            rt2.mem.write_cstr(ev + 8, &reason, 512)?;
-            invoke_cb(store, &rt2, "ws onclose", cb, ev)?;
+            let ev = event_buf(store, rt, id)?;
+            rt.mem.set_u8(ev + 4, u8::from(was_clean))?;
+            rt.mem.set_u16(ev + 6, code)?;
+            rt.mem.write_cstr(ev + 8, &reason, 512)?;
+            invoke_cb(store, rt, "ws onclose", cb, ev)?;
         }
         Ok(())
     }));
@@ -162,10 +159,9 @@ enum InPayload {
     Binary(Vec<u8>),
 }
 
-fn post_message(rt: &Arc<Runtime>, id: i32, payload: InPayload) {
-    let rt2 = Arc::clone(rt);
+fn post_message(rt: &'static Runtime, id: i32, payload: InPayload) {
     rt.main_queue.post(Box::new(move |store| {
-        let cb = Runtime::lock(&rt2.websockets.state)
+        let cb = Runtime::lock(&rt.websockets.state)
             .sockets
             .get(&id)
             .and_then(|s| s.cbs.onmessage);
@@ -184,18 +180,18 @@ fn post_message(rt: &Arc<Runtime>, id: i32, payload: InPayload) {
                 (p, len as u32, 0u8)
             }
         };
-        let ev = event_buf(store, &rt2, id)?;
-        rt2.mem.set_u32(ev + 4, data_ptr)?;
-        rt2.mem.set_u32(ev + 8, num_bytes)?;
-        rt2.mem.set_u8(ev + 12, is_text)?;
-        let res = invoke_cb(store, &rt2, "ws onmessage", cb, ev);
+        let ev = event_buf(store, rt, id)?;
+        rt.mem.set_u32(ev + 4, data_ptr)?;
+        rt.mem.set_u32(ev + 8, num_bytes)?;
+        rt.mem.set_u8(ev + 12, is_text)?;
+        let res = invoke_cb(store, rt, "ws onmessage", cb, ev);
         let _ = host_free(store, data_ptr);
         res
     }));
 }
 
 async fn run_socket(
-    rt: Arc<Runtime>,
+    rt: &'static Runtime,
     id: i32,
     url: String,
     protocols: Option<String>,
@@ -206,8 +202,8 @@ async fn run_socket(
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("[WS #{id}] bad url {safe_url}: {e}");
-            post_error(&rt, id);
-            post_close(&rt, id, false, 1006, String::new());
+            post_error(rt, id);
+            post_close(rt, id, false, 1006, String::new());
             return;
         }
     };
@@ -238,13 +234,13 @@ async fn run_socket(
         }
         Err(e) => {
             tracing::warn!("[WS #{id}] connect {safe_url} failed: {e}");
-            post_error(&rt, id);
-            post_close(&rt, id, false, 1006, String::new());
+            post_error(rt, id);
+            post_close(rt, id, false, 1006, String::new());
             return;
         }
     };
 
-    post_open(&rt, id);
+    post_open(rt, id);
     let (mut sink, mut stream) = ws.split();
 
     let (mut was_clean, mut code, mut reason) = (false, 1006u16, String::new());
@@ -255,14 +251,14 @@ async fn run_socket(
                     Some(OutMsg::Text(t)) => {
                         if let Err(e) = sink.send(Message::Text(t.into())).await {
                             tracing::debug!("[WS #{id}] send text failed: {e}");
-                            post_error(&rt, id);
+                            post_error(rt, id);
                             break;
                         }
                     }
                     Some(OutMsg::Binary(b)) => {
                         if let Err(e) = sink.send(Message::Binary(b.into())).await {
                             tracing::debug!("[WS #{id}] send binary failed: {e}");
-                            post_error(&rt, id);
+                            post_error(rt, id);
                             break;
                         }
                     }
@@ -281,10 +277,10 @@ async fn run_socket(
             incoming = stream.next() => {
                 match incoming {
                     Some(Ok(Message::Text(t))) => {
-                        post_message(&rt, id, InPayload::Text(t.to_string()));
+                        post_message(rt, id, InPayload::Text(t.to_string()));
                     }
                     Some(Ok(Message::Binary(b))) => {
-                        post_message(&rt, id, InPayload::Binary(b.to_vec()));
+                        post_message(rt, id, InPayload::Binary(b.to_vec()));
                     }
                     Some(Ok(Message::Ping(p))) => {
                         let _ = sink.send(Message::Pong(p)).await;
@@ -303,7 +299,7 @@ async fn run_socket(
                     }
                     Some(Err(e)) => {
                         tracing::debug!("[WS #{id}] read error: {e}");
-                        post_error(&rt, id);
+                        post_error(rt, id);
                         break;
                     }
                     None => {
@@ -314,7 +310,7 @@ async fn run_socket(
             }
         }
     }
-    post_close(&rt, id, was_clean, code, reason);
+    post_close(rt, id, was_clean, code, reason);
 }
 
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
@@ -322,7 +318,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         if attrs == 0 {
             return Ok(EMSCRIPTEN_RESULT_INVALID_PARAM);
         }
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let url_ptr = rt.mem.u32(attrs)?;
         if url_ptr == 0 {
             return Ok(EMSCRIPTEN_RESULT_INVALID_PARAM);
@@ -348,10 +344,9 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             );
             id
         };
-        let rt_task = Arc::clone(&rt);
         rt.net
             .handle()
-            .spawn(run_socket(rt_task, id, url, protocols, rx));
+            .spawn(run_socket(rt, id, url, protocols, rx));
         Ok(id)
     });
 
@@ -420,7 +415,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                                     sock: i32,
                                                     text: u32|
      -> i32 {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let text = rt.mem.cstr(text)?;
         let s = Runtime::lock(&rt.websockets.state);
         let Some(ws) = s.sockets.get(&sock) else {
@@ -434,7 +429,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                                  data: u32,
                                                  len: u32|
      -> i32 {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let bytes = rt.mem.read_bytes(data, len as usize)?;
         let s = Runtime::lock(&rt.websockets.state);
         let Some(ws) = s.sockets.get(&sock) else {
@@ -448,7 +443,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                            code: i32,
                                            reason: u32|
      -> i32 {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let reason = if reason != 0 {
             rt.mem.cstr(reason)?
         } else {

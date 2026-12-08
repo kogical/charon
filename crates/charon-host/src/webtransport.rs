@@ -605,7 +605,7 @@ async fn send_stream(
         Ok(s) => Some(s),
         Err(e) => {
             conn.post(move |store, c| {
-                c.on_write_failed(&store.data().rt, sid, &e);
+                c.on_write_failed(store.data().rt, sid, &e);
                 Ok(())
             });
             None
@@ -617,7 +617,7 @@ async fn send_stream(
                 let Some(s) = stream.as_mut() else {
                     if !conn.fix_ownership {
                         conn.post(move |store, c| {
-                            c.on_write_failed(&store.data().rt, sid, "stream closed");
+                            c.on_write_failed(store.data().rt, sid, "stream closed");
                             Ok(())
                         });
                     }
@@ -649,7 +649,7 @@ async fn send_stream(
                         stream = None;
                         let e = e.to_string();
                         conn.post(move |store, c| {
-                            c.on_write_failed(&store.data().rt, sid, &e);
+                            c.on_write_failed(store.data().rt, sid, &e);
                             Ok(())
                         });
                     }
@@ -728,7 +728,7 @@ async fn recv_stream(
         };
         let res = res.map(|n| n.map(|n| buf[..n].to_vec()));
         let done = !matches!(res, Ok(Some(_)));
-        conn.post(move |store, c| c.on_read(&store.data().rt, sid, res));
+        conn.post(move |store, c| c.on_read(store.data().rt, sid, res));
         if done {
             return;
         }
@@ -739,12 +739,12 @@ async fn receive_datagrams(conn: Arc<Conn>, wt: Arc<Connection>) {
     while let Ok(d) = wt.receive_datagram().await {
         let data = d.payload();
         conn.post(move |store, c| {
-            let rt = store.data().rt.clone();
+            let rt = store.data().rt;
             if !c.active(&rt.rna) {
                 return Ok(());
             }
             if data.len() > c.ring.slot_size as usize
-                || c.try_write_ring(&rt, KIND_DATAGRAM, 0, &data)? == 0
+                || c.try_write_ring(rt, KIND_DATAGRAM, 0, &data)? == 0
             {
                 c.dropped_datagrams.fetch_add(1, Ordering::Relaxed);
             }
@@ -838,7 +838,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
          _datagram_compat: i32,
          report_handshake: i32,
          stats_ms: i32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let id = id as u32;
             let url = rt.mem.cstr(url)?;
             let mut digests = Vec::new();
@@ -884,7 +884,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         }
     );
     imp!(r, "rbx_wasm_rna_close_js", |c, id: i32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let id = id as u32;
         if let Some(conn) = rt.rna.find(id) {
             conn.report_handshake(false, false, None, -1.0);
@@ -910,7 +910,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         Ok(())
     });
     imp!(r, "rbx_wasm_rna_open_stream_js", |c, id: i32, sid: u32| {
-        let rt = c.data().rt.clone();
+        let rt = c.data().rt;
         let Some(conn) = rt.rna.find(id as u32) else {
             return Ok(());
         };
@@ -932,7 +932,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "rbx_wasm_rna_write_stream_js",
         |c, id: i32, sid: u32, ptr: u32, len: u32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let id = id as u32;
             let conn = rt.rna.find(id);
             let sent = conn.as_ref().is_some_and(|conn| {
@@ -979,7 +979,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "rbx_wasm_rna_send_datagram_js",
         |c, id: i32, ptr: u32, len: u32, hi: i32, lo: i32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let id = id as u32;
             let queued = rt.rna.find(id).is_some_and(|conn| {
                 !conn.closed.load(Ordering::SeqCst)
@@ -1020,7 +1020,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "rbx_wasm_rna_resume_stream_read_js",
         |c, id: i32, sid: u32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let Some(conn) = rt.rna.find(id as u32) else {
                 return Ok(());
             };
@@ -1035,7 +1035,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                 _ => false,
             };
             if resumed {
-                conn.pump(&rt, sid)?;
+                conn.pump(rt, sid)?;
             }
             Ok(())
         }
@@ -1059,11 +1059,11 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "rbx_wasm_rna_receive_ring_consumed_js",
         |c, id: i32, kind: u32, sid: u32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             if let Some(conn) = rt.rna.find(id as u32)
                 && !conn.closed.load(Ordering::SeqCst)
             {
-                conn.on_consumed(&rt, kind, sid)?;
+                conn.on_consumed(rt, kind, sid)?;
             }
             Ok(())
         }
@@ -1072,7 +1072,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "js_web_client_start_webtransport_probe",
         |c, url: u32, timeout_ms: i32| {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let url = rt.mem.cstr(url)?;
             let slot = rt.rna.probe.clone();
             let timeout = Duration::from_millis(timeout_ms.max(0) as u64);
@@ -1088,7 +1088,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "js_web_client_take_webtransport_probe_result",
         |c, buf: u32, cap: i32| -> i32 {
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             let Some(r) = Runtime::lock(&rt.rna.probe).take() else {
                 return Ok(0);
             };

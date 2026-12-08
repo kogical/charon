@@ -58,13 +58,31 @@ macro_rules! gimp {
     };
 }
 
+/// Borrow the wgpu object behind `id` from `map` without cloning its `Arc`.
+macro_rules! obj_ref {
+    ($map:expr, $id:expr, $v:ident) => {
+        match $map.get(&$id) {
+            Some(Obj::$v(x)) => x,
+            _ => bail!("{:#x} is not a live {}", $id, stringify!($v)),
+        }
+    };
+}
+
+/// `Some(&T)` or `None` for id 0, borrowing from `map` without cloning.
+macro_rules! opt_obj_ref {
+    ($map:expr, $id:expr, $v:ident) => {
+        if $id == 0 {
+            None
+        } else {
+            Some(obj_ref!($map, $id, $v))
+        }
+    };
+}
+
 /// Clone of the wgpu object behind `id`.
 macro_rules! obj {
     ($o:expr, $id:expr, $v:ident) => {
-        match $o.map.get(&$id) {
-            Some(Obj::$v(x)) => x.clone(),
-            _ => bail!("{:#x} is not a live {}", $id, stringify!($v)),
-        }
+        obj_ref!($o.map, $id, $v).clone()
     };
 }
 
@@ -79,18 +97,48 @@ macro_rules! opt_obj {
     };
 }
 
-/// Run `$body` with `$x` bound to the live encoder/pass behind `id`.
-macro_rules! with_mut {
-    ($o:expr, $id:expr, $v:ident, |$x:ident| $body:expr) => {
-        match $o.map.get_mut(&$id) {
-            Some(Obj::$v(Some($x))) => $body,
-            _ => bail!("{:#x} is not an open {}", $id, stringify!($v)),
+/// Run `$body` with `$x` bound to the open `RenderPass` behind `id` (disjoint from `$o.map`).
+macro_rules! with_rp {
+    ($o:expr, $id:expr, |$x:ident| $body:expr) => {
+        if let Some((aid, $x)) = $o.active_rp.as_mut()
+            && *aid == $id
+        {
+            $body
+        } else if let Some($x) = $o.render_passes.get_mut(&$id) {
+            $body
+        } else {
+            bail!("{:#x} is not an open RenderPass", $id);
         }
     };
 }
 
-fn rt(c: &C<'_>) -> std::sync::Arc<crate::Runtime> {
-    c.data().rt.clone()
+/// Run `$body` with `$x` bound to the open `ComputePass` behind `id` (disjoint from `$o.map`).
+macro_rules! with_cp {
+    ($o:expr, $id:expr, |$x:ident| $body:expr) => {
+        if let Some((aid, $x)) = $o.active_cp.as_mut()
+            && *aid == $id
+        {
+            $body
+        } else if let Some($x) = $o.compute_passes.get_mut(&$id) {
+            $body
+        } else {
+            bail!("{:#x} is not an open ComputePass", $id);
+        }
+    };
+}
+
+/// Run `$body` with `$x` bound to the open `CommandEncoder` behind `id` (disjoint from `$o.map`).
+macro_rules! with_enc {
+    ($o:expr, $id:expr, |$x:ident| $body:expr) => {
+        match $o.encoders.get_mut(&$id) {
+            Some($x) => $body,
+            None => bail!("{:#x} is not an open CommandEncoder", $id),
+        }
+    };
+}
+
+fn rt(c: &C<'_>) -> &'static crate::Runtime {
+    c.data().rt
 }
 
 /// A typed export of this thread's instance.
@@ -104,9 +152,35 @@ fn export<P: wasmtime::WasmParams, Res: wasmtime::WasmResults>(
         .with_context(|| format!("export {name}"))
 }
 
-/// Allocate the wasm-side object for a new `kind` (`emwgpuCreate<kind>(0)`).
+/// Allocate the wasm-side object for a new `kind` (`emwgpuCreate<kind>(0)`), using cached
+/// `TypedFunc` handles on [`crate::runtime::Exports`] to avoid per-call string lookups.
 fn new_id(c: &mut C<'_>, kind: &str) -> R<u32> {
-    export::<u32, u32>(c, &format!("emwgpuCreate{kind}"))?.call(&mut *c, 0)
+    let cached = c.data().ex.as_ref().and_then(|ex| {
+        let g = &ex.gpu;
+        match kind {
+            "Queue" => g.create_queue.clone(),
+            "Texture" => g.create_texture.clone(),
+            "TextureView" => g.create_texture_view.clone(),
+            "Sampler" => g.create_sampler.clone(),
+            "QuerySet" => g.create_query_set.clone(),
+            "BindGroupLayout" => g.create_bind_group_layout.clone(),
+            "PipelineLayout" => g.create_pipeline_layout.clone(),
+            "BindGroup" => g.create_bind_group.clone(),
+            "ComputePipeline" => g.create_compute_pipeline.clone(),
+            "RenderPipeline" => g.create_render_pipeline.clone(),
+            "CommandEncoder" => g.create_command_encoder.clone(),
+            "CommandBuffer" => g.create_command_buffer.clone(),
+            "RenderPassEncoder" => g.create_render_pass_encoder.clone(),
+            "ComputePassEncoder" => g.create_compute_pass_encoder.clone(),
+            "Surface" => g.create_surface.clone(),
+            _ => None,
+        }
+    });
+    let f = match cached {
+        Some(f) => f,
+        None => export::<u32, u32>(c, &format!("emwgpuCreate{kind}"))?,
+    };
+    f.call(&mut *c, 0)
 }
 
 fn insert(c: &C<'_>, id: u32, obj: Obj) {
@@ -346,12 +420,17 @@ fn buffer_get_size(c: &mut C<'_>, buf: u32) -> R<i64> {
 
 fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, size: u32) -> R<()> {
     let rt = rt(c);
-    let b = {
+    let (b, pending_upload) = {
         let mut o = rt.gpu.lock();
         let b = obj!(o, buf, Buffer);
         o.mapped.insert(buf, Vec::new());
-        b
+        (b, o.upload.take_pending())
     };
+    if let Some(pending) = pending_upload {
+        let (upload_cb, recycle) = pending.into_parts();
+        rt.gpu.gpu()?.queue.submit([upload_cb]);
+        recycle.recycle();
+    }
     let start = u64::from(off);
     let end = if size == UNDEFINED_U32 {
         b.size()
@@ -365,7 +444,9 @@ fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, s
     };
     c.data().keepalive_add(1);
     let queue = c.data().queue.clone();
+    rt.gpu.map_async_started();
     b.slice(start..end).map_async(mode, move |res| {
+        rt.gpu.map_async_finished();
         queue.post(Box::new(move |store| {
             store.data().keepalive_add(-1);
             let (status, msg) = match res {
@@ -379,7 +460,15 @@ fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, s
                 Some(m) => host_alloc_cstr(store, m)?,
                 None => 0,
             };
-            let f = export::<(f64, u32, u32), ()>(store, "emwgpuOnMapAsyncCompleted")?;
+            let f = match store
+                .data()
+                .ex
+                .as_ref()
+                .and_then(|ex| ex.gpu.on_map_async_completed.clone())
+            {
+                Some(f) => f,
+                None => export::<(f64, u32, u32), ()>(store, "emwgpuOnMapAsyncCompleted")?,
+            };
             let r = f.call(&mut *store, (future as f64, status, msg_ptr));
             if msg_ptr != 0 {
                 host_free(store, msg_ptr)?;
@@ -387,7 +476,6 @@ fn buffer_map_async(c: &mut C<'_>, buf: u32, future: i64, mode: i64, off: u32, s
             handle_call(store, "emwgpuOnMapAsyncCompleted", r).map(|_| ())
         }));
     });
-    rt.gpu.notify_poll();
     Ok(())
 }
 
@@ -1019,17 +1107,18 @@ fn create_command_encoder(c: &mut C<'_>, _dev: u32, desc: u32) -> R<u32> {
             label: label.as_deref(),
         });
     let id = new_id(c, "CommandEncoder")?;
-    insert(c, id, Obj::Encoder(Some(enc)));
+    rt.gpu.lock().encoders.insert(id, enc);
     Ok(id)
 }
 
 fn encoder_finish(c: &mut C<'_>, enc: u32, _desc: u32) -> R<u32> {
     let rt = rt(c);
-    let e = match rt.gpu.lock().map.get_mut(&enc) {
-        Some(Obj::Encoder(e)) => e.take(),
-        _ => None,
-    }
-    .with_context(|| format!("{enc:#x} is not an open CommandEncoder"))?;
+    let e = rt
+        .gpu
+        .lock()
+        .encoders
+        .remove(&enc)
+        .with_context(|| format!("{enc:#x} is not an open CommandEncoder"))?;
     let cb = e.finish();
     let id = new_id(c, "CommandBuffer")?;
     insert(c, id, Obj::CommandBuffer(Some(cb)));
@@ -1122,12 +1211,10 @@ fn begin_render_pass(c: &mut C<'_>, enc: u32, desc: u32) -> R<u32> {
             occlusion_query_set: occlusion.as_ref(),
             multiview_mask: None,
         };
-        with_mut!(o, enc, Encoder, |e| e
-            .begin_render_pass(&d)
-            .forget_lifetime())
+        with_enc!(o, enc, |e| e.begin_render_pass(&d).forget_lifetime())
     };
     let id = new_id(c, "RenderPassEncoder")?;
-    insert(c, id, Obj::RenderPass(Some(pass)));
+    rt.gpu.lock().insert_rp(id, pass);
     Ok(id)
 }
 
@@ -1154,12 +1241,10 @@ fn begin_compute_pass(c: &mut C<'_>, enc: u32, desc: u32) -> R<u32> {
                     end_of_pass_write_index: opt_u32(*e),
                 }),
         };
-        with_mut!(o, enc, Encoder, |e| e
-            .begin_compute_pass(&d)
-            .forget_lifetime())
+        with_enc!(o, enc, |e| e.begin_compute_pass(&d).forget_lifetime())
     };
     let id = new_id(c, "ComputePassEncoder")?;
-    insert(c, id, Obj::ComputePass(Some(pass)));
+    rt.gpu.lock().insert_cp(id, pass);
     Ok(id)
 }
 
@@ -1173,13 +1258,14 @@ fn copy_buffer_to_buffer(
     size: i64,
 ) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    let (s, d) = (obj!(o, src, Buffer), obj!(o, dst, Buffer));
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let (s, d) = (obj_ref!(o.map, src, Buffer), obj_ref!(o.map, dst, Buffer));
     let size = (size as u64 != WHOLE_SIZE).then_some(size as u64);
-    with_mut!(o, enc, Encoder, |e| e.copy_buffer_to_buffer(
-        &s,
+    with_enc!(o, enc, |e| e.copy_buffer_to_buffer(
+        s,
         src_off as u64,
-        &d,
+        d,
         dst_off as u64,
         size
     ));
@@ -1189,17 +1275,15 @@ fn copy_buffer_to_buffer(
 fn copy_texture_to_buffer(c: &mut C<'_>, enc: u32, src: u32, dst: u32, ext: u32) -> R<()> {
     let rt = rt(c);
     let mem = rt.mem;
-    let mut o = rt.gpu.lock();
-    let s = copy_texture(&o, mem, src)?;
-    let buffer = obj!(o, mem.u32(dst + 16)?, Buffer);
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let s = copy_texture(o, mem, src)?;
+    let buffer = obj_ref!(o.map, mem.u32(dst + 16)?, Buffer);
     let layout = copy_layout(mem, dst)?;
     let size = extent(mem, ext)?;
-    with_mut!(o, enc, Encoder, |e| e.copy_texture_to_buffer(
+    with_enc!(o, enc, |e| e.copy_texture_to_buffer(
         s.info(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout
-        },
+        wgpu::TexelCopyBufferInfo { buffer, layout },
         size
     ));
     Ok(())
@@ -1208,11 +1292,12 @@ fn copy_texture_to_buffer(c: &mut C<'_>, enc: u32, src: u32, dst: u32, ext: u32)
 fn copy_texture_to_texture(c: &mut C<'_>, enc: u32, src: u32, dst: u32, ext: u32) -> R<()> {
     let rt = rt(c);
     let mem = rt.mem;
-    let mut o = rt.gpu.lock();
-    let s = copy_texture(&o, mem, src)?;
-    let d = copy_texture(&o, mem, dst)?;
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let s = copy_texture(o, mem, src)?;
+    let d = copy_texture(o, mem, dst)?;
     let size = extent(mem, ext)?;
-    with_mut!(o, enc, Encoder, |e| e.copy_texture_to_texture(
+    with_enc!(o, enc, |e| e.copy_texture_to_texture(
         s.info(),
         d.info(),
         size
@@ -1230,12 +1315,13 @@ fn resolve_query_set(
     off: i64,
 ) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    let (q, d) = (obj!(o, qs, QuerySet), obj!(o, dst, Buffer));
-    with_mut!(o, enc, Encoder, |e| e.resolve_query_set(
-        &q,
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let (q, d) = (obj_ref!(o.map, qs, QuerySet), obj_ref!(o.map, dst, Buffer));
+    with_enc!(o, enc, |e| e.resolve_query_set(
+        q,
         first..first + count,
-        &d,
+        d,
         off as u64
     ));
     Ok(())
@@ -1243,21 +1329,57 @@ fn resolve_query_set(
 
 fn encoder_push_debug_group(c: &mut C<'_>, enc: u32, label: u32) -> R<()> {
     let rt = rt(c);
+    if !rt.gpu.debug_groups() {
+        return Ok(());
+    }
     let s = sv(rt.mem, label)?;
     let mut o = rt.gpu.lock();
-    with_mut!(o, enc, Encoder, |e| e.push_debug_group(&s));
+    with_enc!(o, enc, |e| e.push_debug_group(&s));
     Ok(())
 }
 
 fn encoder_pop_debug_group(c: &mut C<'_>, enc: u32) -> R<()> {
     let rt = rt(c);
+    if !rt.gpu.debug_groups() {
+        return Ok(());
+    }
     let mut o = rt.gpu.lock();
-    with_mut!(o, enc, Encoder, |e| e.pop_debug_group());
+    with_enc!(o, enc, |e| e.pop_debug_group());
     Ok(())
 }
 
-fn dynamic_offsets(mem: Mem, n: u32, at: u32) -> R<Vec<u32>> {
-    (0..n).map(|i| mem.u32(at + 4 * i)).collect()
+enum DynOffsets {
+    Stack([u32; 16], usize),
+    Heap(Vec<u32>),
+}
+
+impl std::ops::Deref for DynOffsets {
+    type Target = [u32];
+
+    #[inline]
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Stack(buf, len) => &buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+}
+
+fn dynamic_offsets(mem: Mem, n: u32, at: u32) -> R<DynOffsets> {
+    let len = n as usize;
+    if len <= 16 {
+        let mut buf = [0u32; 16];
+        for (i, slot) in buf.iter_mut().take(len).enumerate() {
+            *slot = mem.u32(at + 4 * (i as u32))?;
+        }
+        Ok(DynOffsets::Stack(buf, len))
+    } else {
+        Ok(DynOffsets::Heap(
+            (0..n)
+                .map(|i| mem.u32(at + 4 * i))
+                .collect::<R<Vec<u32>>>()?,
+        ))
+    }
 }
 
 /// `buffer.slice(offset..offset+size)`, `None` when the range is empty (wgpu panics on those).
@@ -1275,35 +1397,33 @@ fn slice_bounds(b: &wgpu::Buffer, off: i64, size: i64) -> Option<std::ops::Range
 
 fn rp_set_pipeline(c: &mut C<'_>, pass: u32, pipe: u32) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    let p = obj!(o, pipe, RenderPipeline);
-    with_mut!(o, pass, RenderPass, |rp| rp.set_pipeline(&p));
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let p = obj_ref!(o.map, pipe, RenderPipeline);
+    with_rp!(o, pass, |rp| rp.set_pipeline(p));
     Ok(())
 }
 
 fn rp_set_bind_group(c: &mut C<'_>, pass: u32, index: u32, group: u32, n: u32, at: u32) -> R<()> {
     let rt = rt(c);
     let offsets = dynamic_offsets(rt.mem, n, at)?;
-    let mut o = rt.gpu.lock();
-    let g = opt_obj!(o, group, BindGroup);
-    with_mut!(o, pass, RenderPass, |rp| rp.set_bind_group(
-        index,
-        g.as_ref(),
-        &offsets
-    ));
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let g = opt_obj_ref!(o.map, group, BindGroup);
+    with_rp!(o, pass, |rp| rp.set_bind_group(index, g, &offsets));
     Ok(())
 }
 
 fn rp_set_index_buffer(c: &mut C<'_>, pass: u32, buf: u32, fmt: u32, off: i64, size: i64) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    let b = obj!(o, buf, Buffer);
-    let Some(range) = slice_bounds(&b, off, size) else {
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let b = obj_ref!(o.map, buf, Buffer);
+    let Some(range) = slice_bounds(b, off, size) else {
         return Ok(());
     };
     let fmt = e::index_format_or(fmt).unwrap_or(wgpu::IndexFormat::Uint16);
-    with_mut!(o, pass, RenderPass, |rp| rp
-        .set_index_buffer(b.slice(range), fmt));
+    with_rp!(o, pass, |rp| rp.set_index_buffer(b.slice(range), fmt));
     Ok(())
 }
 
@@ -1319,20 +1439,20 @@ fn rp_set_vertex_buffer(
         return Ok(());
     }
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    let b = obj!(o, buf, Buffer);
-    let Some(range) = slice_bounds(&b, off, size) else {
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let b = obj_ref!(o.map, buf, Buffer);
+    let Some(range) = slice_bounds(b, off, size) else {
         return Ok(());
     };
-    with_mut!(o, pass, RenderPass, |rp| rp
-        .set_vertex_buffer(slot, b.slice(range)));
+    with_rp!(o, pass, |rp| rp.set_vertex_buffer(slot, b.slice(range)));
     Ok(())
 }
 
 fn rp_draw(c: &mut C<'_>, pass: u32, vc: u32, ic: u32, fv: u32, fi: u32) -> R<()> {
     let rt = rt(c);
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp.draw(fv..fv + vc, fi..fi + ic));
+    with_rp!(o, pass, |rp| rp.draw(fv..fv + vc, fi..fi + ic));
     Ok(())
 }
 
@@ -1347,7 +1467,7 @@ fn rp_draw_indexed(
 ) -> R<()> {
     let rt = rt(c);
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp.draw_indexed(
+    with_rp!(o, pass, |rp| rp.draw_indexed(
         first..first + ic,
         base,
         fi..fi + inst
@@ -1358,7 +1478,7 @@ fn rp_draw_indexed(
 fn rp_set_scissor_rect(c: &mut C<'_>, pass: u32, x: u32, y: u32, w: u32, h: u32) -> R<()> {
     let rt = rt(c);
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp.set_scissor_rect(x, y, w, h));
+    with_rp!(o, pass, |rp| rp.set_scissor_rect(x, y, w, h));
     Ok(())
 }
 
@@ -1374,39 +1494,41 @@ fn rp_set_viewport(
 ) -> R<()> {
     let rt = rt(c);
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp
-        .set_viewport(x, y, w, h, min, max));
+    with_rp!(o, pass, |rp| rp.set_viewport(x, y, w, h, min, max));
     Ok(())
 }
 
 fn rp_set_stencil_reference(c: &mut C<'_>, pass: u32, r: u32) -> R<()> {
     let rt = rt(c);
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp.set_stencil_reference(r));
+    with_rp!(o, pass, |rp| rp.set_stencil_reference(r));
     Ok(())
 }
 
 fn rp_push_debug_group(c: &mut C<'_>, pass: u32, label: u32) -> R<()> {
     let rt = rt(c);
+    if !rt.gpu.debug_groups() {
+        return Ok(());
+    }
     let s = sv(rt.mem, label)?;
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp.push_debug_group(&s));
+    with_rp!(o, pass, |rp| rp.push_debug_group(&s));
     Ok(())
 }
 
 fn rp_pop_debug_group(c: &mut C<'_>, pass: u32) -> R<()> {
     let rt = rt(c);
+    if !rt.gpu.debug_groups() {
+        return Ok(());
+    }
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, RenderPass, |rp| rp.pop_debug_group());
+    with_rp!(o, pass, |rp| rp.pop_debug_group());
     Ok(())
 }
 
 fn rp_end(c: &mut C<'_>, pass: u32) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    if let Some(Obj::RenderPass(p)) = o.map.get_mut(&pass) {
-        drop(p.take());
-    }
+    rt.gpu.lock().end_rp(pass);
     Ok(())
 }
 
@@ -1414,53 +1536,54 @@ fn rp_end(c: &mut C<'_>, pass: u32) -> R<()> {
 
 fn cp_set_pipeline(c: &mut C<'_>, pass: u32, pipe: u32) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    let p = obj!(o, pipe, ComputePipeline);
-    with_mut!(o, pass, ComputePass, |cp| cp.set_pipeline(&p));
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let p = obj_ref!(o.map, pipe, ComputePipeline);
+    with_cp!(o, pass, |cp| cp.set_pipeline(p));
     Ok(())
 }
 
 fn cp_set_bind_group(c: &mut C<'_>, pass: u32, index: u32, group: u32, n: u32, at: u32) -> R<()> {
     let rt = rt(c);
     let offsets = dynamic_offsets(rt.mem, n, at)?;
-    let mut o = rt.gpu.lock();
-    let g = opt_obj!(o, group, BindGroup);
-    with_mut!(o, pass, ComputePass, |cp| cp.set_bind_group(
-        index,
-        g.as_ref(),
-        &offsets
-    ));
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let g = opt_obj_ref!(o.map, group, BindGroup);
+    with_cp!(o, pass, |cp| cp.set_bind_group(index, g, &offsets));
     Ok(())
 }
 
 fn cp_dispatch(c: &mut C<'_>, pass: u32, x: u32, y: u32, z: u32) -> R<()> {
     let rt = rt(c);
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, ComputePass, |cp| cp.dispatch_workgroups(x, y, z));
+    with_cp!(o, pass, |cp| cp.dispatch_workgroups(x, y, z));
     Ok(())
 }
 
 fn cp_push_debug_group(c: &mut C<'_>, pass: u32, label: u32) -> R<()> {
     let rt = rt(c);
+    if !rt.gpu.debug_groups() {
+        return Ok(());
+    }
     let s = sv(rt.mem, label)?;
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, ComputePass, |cp| cp.push_debug_group(&s));
+    with_cp!(o, pass, |cp| cp.push_debug_group(&s));
     Ok(())
 }
 
 fn cp_pop_debug_group(c: &mut C<'_>, pass: u32) -> R<()> {
     let rt = rt(c);
+    if !rt.gpu.debug_groups() {
+        return Ok(());
+    }
     let mut o = rt.gpu.lock();
-    with_mut!(o, pass, ComputePass, |cp| cp.pop_debug_group());
+    with_cp!(o, pass, |cp| cp.pop_debug_group());
     Ok(())
 }
 
 fn cp_end(c: &mut C<'_>, pass: u32) -> R<()> {
     let rt = rt(c);
-    let mut o = rt.gpu.lock();
-    if let Some(Obj::ComputePass(p)) = o.map.get_mut(&pass) {
-        drop(p.take());
-    }
+    rt.gpu.lock().end_cp(pass);
     Ok(())
 }
 
@@ -1469,25 +1592,35 @@ fn cp_end(c: &mut C<'_>, pass: u32) -> R<()> {
 fn queue_submit(c: &mut C<'_>, _queue: u32, n: u32, at: u32) -> R<()> {
     let rt = rt(c);
     let mem = rt.mem;
-    let bufs = {
+    let (pending, bufs) = {
         let mut o = rt.gpu.lock();
-        let mut v = Vec::new();
+        let pending = o.upload.take_pending();
+        let mut v = Vec::with_capacity(n as usize + usize::from(pending.is_some()));
         for i in 0..n {
             let id = mem.u32(at + 4 * i)?;
             if let Some(Obj::CommandBuffer(cb)) = o.map.get_mut(&id) {
                 v.extend(cb.take());
             }
         }
-        v
+        (pending, v)
     };
     let _span = tracing::trace_span!(target: "charon::prof", "queue_submit", n).entered();
-    rt.gpu.gpu()?.queue.submit(bufs);
-    rt.gpu.notify_poll();
+    let gpu = rt.gpu.gpu()?;
+    if let Some(pending) = pending {
+        let (upload_cb, recycle) = pending.into_parts();
+        let mut all = Vec::with_capacity(1 + bufs.len());
+        all.push(upload_cb);
+        all.extend(bufs);
+        gpu.queue.submit(all);
+        recycle.recycle();
+    } else {
+        gpu.queue.submit(bufs);
+    }
     Ok(())
 }
 
 /// Copy `size` bytes from wasm memory into a reusable thread-local scratch buffer and pass the
-/// slice to `f`, avoiding per-call heap allocations on hot buffer/texture uploads.
+/// slice to `f`, used as the fallback for unaligned multi-row texture uploads.
 fn with_upload_bytes<T>(mem: Mem, addr: u32, size: u32, f: impl FnOnce(&[u8]) -> T) -> R<T> {
     std::thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1518,11 +1651,12 @@ fn queue_write_buffer(
         return Ok(());
     }
     let rt = rt(c);
-    let b = obj!(rt.gpu.lock(), buf, Buffer);
     let gpu = rt.gpu.gpu()?;
-    with_upload_bytes(rt.mem, data, size, |bytes| {
-        gpu.queue.write_buffer(&b, off as u64, bytes);
-    })
+    let mut guard = rt.gpu.lock();
+    let o = &mut *guard;
+    let b = obj_ref!(o.map, buf, Buffer);
+    o.upload
+        .write_buffer(&gpu.device, rt.mem, b, off as u64, data, size)
 }
 
 fn queue_write_texture(
@@ -1536,10 +1670,27 @@ fn queue_write_texture(
 ) -> R<()> {
     let rt = rt(c);
     let mem = rt.mem;
-    let d = copy_texture(&rt.gpu.lock(), mem, dst)?;
     let layout = copy_layout(mem, layout)?;
     let ext = extent(mem, ext)?;
     let gpu = rt.gpu.gpu()?;
+    let (d, pending) = {
+        let mut guard = rt.gpu.lock();
+        let o = &mut *guard;
+        let d = copy_texture(o, mem, dst)?;
+        if o.upload
+            .try_write_texture(&gpu.device, mem, d.info(), data, size, layout, ext)?
+        {
+            return Ok(());
+        }
+        // Unaligned bytes_per_row or oversized texture: flush earlier ring uploads first so
+        // WebGPU queue-timeline order is preserved, then fall back to `queue.write_texture`.
+        (d, o.upload.take_pending())
+    };
+    if let Some(pending) = pending {
+        let (upload_cb, recycle) = pending.into_parts();
+        gpu.queue.submit([upload_cb]);
+        recycle.recycle();
+    }
     with_upload_bytes(mem, data, size, |bytes| {
         gpu.queue.write_texture(d.info(), bytes, layout, ext);
     })
@@ -1614,21 +1765,28 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
     static FRAMES: AtomicU64 = AtomicU64::new(0);
     let rt = rt(c);
     let gpu = rt.gpu.gpu()?;
-    let (src, cb) = {
+    let (src, cb, pending) = {
         let mut o = rt.gpu.lock();
         let src = obj!(o, tex, Texture);
         let cb = match o.map.get_mut(&cmd) {
             Some(Obj::CommandBuffer(cb)) => cb.take(),
             _ => None,
         };
-        (src, cb)
+        let pending = o.upload.take_pending();
+        (src, cb, pending)
     };
     let frame = match gpu.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-            if let Some(cb) = cb {
+            if let Some(pending) = pending {
+                let (upload_cb, recycle) = pending.into_parts();
+                match cb {
+                    Some(cb) => gpu.queue.submit([upload_cb, cb]),
+                    None => gpu.queue.submit([upload_cb]),
+                };
+                recycle.recycle();
+            } else if let Some(cb) = cb {
                 gpu.queue.submit([cb]);
-                rt.gpu.notify_poll();
             }
             if let Some(cfg) = crate::runtime::Runtime::lock(&gpu.surface_config).as_ref() {
                 gpu.surface.configure(&gpu.device, cfg);
@@ -1636,9 +1794,15 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
             return Ok(());
         }
         other => {
-            if let Some(cb) = cb {
+            if let Some(pending) = pending {
+                let (upload_cb, recycle) = pending.into_parts();
+                match cb {
+                    Some(cb) => gpu.queue.submit([upload_cb, cb]),
+                    None => gpu.queue.submit([upload_cb]),
+                };
+                recycle.recycle();
+            } else if let Some(cb) = cb {
                 gpu.queue.submit([cb]);
-                rt.gpu.notify_poll();
             }
             tracing::debug!("[WebGPU] no surface texture this frame: {other:?}");
             return Ok(());
@@ -1656,7 +1820,7 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
     let text_box = rt.text_input.overlay_snapshot();
     let debug = rt.gpu.show_debug().then(|| {
         super::overlay::DebugSnapshot::collect(
-            &rt,
+            rt,
             gpu,
             FRAMES.load(Ordering::Relaxed) + 1,
             (frame.texture.width(), frame.texture.height()),
@@ -1680,12 +1844,26 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
         );
     }
     let copy_cb = enc.finish();
-    // Submit the engine's frame commands and the surface copy in a single queue submission.
-    match cb {
-        Some(frame_cb) => gpu.queue.submit([frame_cb, copy_cb]),
-        None => gpu.queue.submit([copy_cb]),
-    };
-    rt.gpu.notify_poll();
+    // Submit any pending ring uploads, the engine's frame commands, and the surface copy in a
+    // single queue submission.
+    match (pending, cb) {
+        (Some(pending), Some(frame_cb)) => {
+            let (upload_cb, recycle) = pending.into_parts();
+            gpu.queue.submit([upload_cb, frame_cb, copy_cb]);
+            recycle.recycle();
+        }
+        (Some(pending), None) => {
+            let (upload_cb, recycle) = pending.into_parts();
+            gpu.queue.submit([upload_cb, copy_cb]);
+            recycle.recycle();
+        }
+        (None, Some(frame_cb)) => {
+            gpu.queue.submit([frame_cb, copy_cb]);
+        }
+        (None, None) => {
+            gpu.queue.submit([copy_cb]);
+        }
+    }
     let n = FRAMES.fetch_add(1, Ordering::Relaxed);
     if let Some(path) = rt.gpu.screenshot_path()
         && (n == 30 || (n > 0 && n.is_multiple_of(120)))
@@ -1708,6 +1886,9 @@ fn present_browser_frame(c: &mut C<'_>, _dev: u32, tex: u32, cmd: u32) -> R<()> 
         let _span = tracing::trace_span!(target: "charon::prof", "present").entered();
         gpu.queue.present(frame);
     }
+    // Poll once per frame on the engine thread to reclaim upload-ring chunks and drive wgpu
+    // cleanup without a background thread fighting the render thread for device locks.
+    let _ = gpu.device.poll(wgpu::PollType::Poll);
     crate::timeline::frame();
     crate::prof::frame_mark();
     if n == 0 {
@@ -1731,6 +1912,9 @@ fn delete(c: &mut C<'_>, id: u32) -> R<()> {
     if !matches!(o.map.get(&id), Some(Obj::Device | Obj::Queue)) {
         o.map.remove(&id);
         o.mapped.remove(&id);
+        o.encoders.remove(&id);
+        o.end_rp(id);
+        o.end_cp(id);
     }
     Ok(())
 }
