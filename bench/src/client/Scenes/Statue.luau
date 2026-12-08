@@ -1,8 +1,8 @@
 --!strict
--- Something to look at while the Luau microbenchmarks run: a Luau-logo statue on a plinth in
--- the lobby, a board showing which benchmark is running, and a slow camera orbit. It is a few
--- parts and one SurfaceGui updated once per benchmark, so it adds almost nothing to the
--- measured work.
+-- Something to look at while a non-render scene runs (`luau`, `replication`): a Luau-logo
+-- statue on a plinth in the lobby, a board showing what is running, and a slow camera orbit. It
+-- is a few parts and one SurfaceGui updated at most a few times a second, so it adds almost
+-- nothing to the measured work.
 const RunService = game:GetService("RunService")
 const Workspace = game:GetService("Workspace")
 
@@ -11,15 +11,10 @@ const ORBIT_RADIUS = 44
 const ORBIT_HEIGHT = 12
 const ORBIT_PERIOD_S = 24
 const BIND_NAME = "StyxStatueCamera"
-const GROUP_TITLES: { [string]: string } = {
-	alloc = "Allocation & GC",
-	sched = "Coroutines & task scheduler",
-	bridge = "Engine bridge (Instance & math APIs)",
-	compute = "Pure compute",
-}
 
 export type Statue = {
-	show: (group: string, name: string, index: number, total: number, last: string?) -> (),
+	-- Board lines: a coloured heading, the large current line, a grey line and a coloured footer.
+	show: (kind: string, current: string, progress: string, last: string?) -> (),
 	destroy: () -> (),
 }
 
@@ -59,7 +54,7 @@ const function textLine(parent: Instance, size: number, bold: boolean, order: nu
 	return l
 end
 
-function Statue.build(): Statue
+function Statue.build(titleText: string): Statue
 	const root = Instance.new("Folder")
 	root.Name = "StyxStatue"
 	const stone = Color3.fromRGB(170, 172, 180)
@@ -113,7 +108,7 @@ function Statue.build(): Statue
 	list.Padding = UDim.new(0, 6)
 	list.Parent = gui
 	const title = textLine(gui, 44, true, 1)
-	title.Text = "Luau microbenchmarks"
+	title.Text = titleText
 	const kind = textLine(gui, 34, false, 2)
 	kind.TextColor3 = Color3.fromRGB(110, 200, 255)
 	const current = textLine(gui, 56, true, 3)
@@ -138,15 +133,14 @@ function Statue.build(): Statue
 
 	return {
 		show = function(
-			group: string,
-			name: string,
-			index: number,
-			total: number,
+			kindText: string,
+			currentText: string,
+			progressText: string,
 			lastText: string?
 		)
-			kind.Text = GROUP_TITLES[group] or group
-			current.Text = name
-			progress.Text = `{index} of {total}`
+			kind.Text = kindText
+			current.Text = currentText
+			progress.Text = progressText
 			last.Text = lastText or ""
 		end,
 		destroy = function()

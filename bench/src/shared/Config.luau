@@ -3,7 +3,7 @@
 -- server (which reads Player:GetJoinData) and the client (which runs the scenes).
 const HttpService = game:GetService("HttpService")
 
-export type SceneId = "town" | "geometry" | "effects" | "physics" | "luau"
+export type SceneId = "town" | "geometry" | "effects" | "physics" | "replication" | "luau"
 export type Mode = "auto" | "manual"
 
 export type Launch = {
@@ -15,16 +15,18 @@ export type Launch = {
 	read seed: number,
 	read warmupS: number,
 	read measureS: number,
+	-- Every variant of each scene instead of the comparison set (launchData `"variants": "all"`).
+	read allVariants: boolean,
 	-- False when the place was joined without launchData (auto-run after a countdown).
 	read fromLaunchData: boolean,
 }
 
-const ALL_SCENES: { SceneId } = { "town", "geometry", "effects", "physics", "luau" }
+const ALL_SCENES: { SceneId } = { "town", "geometry", "effects", "physics", "replication", "luau" }
 
 const Config = {
 	SUITE = "styx",
 	-- Bump when a scene changes in a way that makes results incomparable with older runs.
-	SUITE_VERSION = 1,
+	SUITE_VERSION = 3,
 	-- Defaults; results from other values are flagged as non-standard (`standard = false`).
 	SEED = 20261206,
 	WARMUP_S = 5,
@@ -64,6 +66,7 @@ const function defaults(fromLaunchData: boolean): Launch
 		seed = Config.SEED,
 		warmupS = Config.WARMUP_S,
 		measureS = Config.MEASURE_S,
+		allVariants = false,
 		fromLaunchData = fromLaunchData,
 	}
 end
@@ -91,6 +94,7 @@ function Config.isStandard(launch: Launch): boolean
 	return launch.seed == Config.SEED
 		and launch.warmupS == Config.WARMUP_S
 		and launch.measureS == Config.MEASURE_S
+		and not launch.allVariants
 end
 
 -- A copy of `launch` with new run parameters (from the menu).
@@ -103,8 +107,24 @@ function Config.withParams(launch: Launch, seed: number, warmupS: number, measur
 		seed = seed,
 		warmupS = warmupS,
 		measureS = measureS,
+		allVariants = launch.allVariants,
 		fromLaunchData = launch.fromLaunchData,
 	}
+end
+
+-- Some clients hand the deep link's launchData over still percent-encoded (Sober does).
+const function percentDecode(s: string): string
+	return (
+		string.gsub(string.gsub(s, "%+", " "), "%%(%x%x)", function(hex: string): string
+			return string.char(tonumber(hex, 16) :: number)
+		end)
+	)
+end
+
+const function decodeObject(raw: string): { [string]: unknown }?
+	const ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	-- Type boundary: JSONDecode returns any; every field is checked by the caller.
+	return if ok and typeof(decoded) == "table" then decoded :: { [string]: unknown } else nil
 end
 
 -- Parse launchData. Anything missing or invalid falls back to the defaults (all scenes, auto).
@@ -112,13 +132,11 @@ function Config.parseLaunch(raw: string): Launch
 	if raw == "" then
 		return defaults(false)
 	end
-	const ok, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not ok or typeof(decoded) ~= "table" then
-		warn("[Styx] launchData is not a JSON object; using defaults")
+	const data = decodeObject(raw) or decodeObject(percentDecode(raw))
+	if not data then
+		warn(`[Styx] launchData is not a JSON object; using defaults: {string.sub(raw, 1, 120)}`)
 		return defaults(true)
 	end
-	-- Type boundary: JSONDecode returns any; every field is checked below.
-	const data = decoded :: { [string]: unknown }
 	const scenes: { SceneId } = {}
 	const rawScenes = data.scenes
 	if typeof(rawScenes) == "table" then
@@ -139,6 +157,7 @@ function Config.parseLaunch(raw: string): Launch
 		seed = Config.toSeed(data.seed) or Config.SEED,
 		warmupS = Config.toSeconds(data.warmup_s, Config.WARMUP_RANGE) or Config.WARMUP_S,
 		measureS = Config.toSeconds(data.measure_s, Config.MEASURE_RANGE) or Config.MEASURE_S,
+		allVariants = data.variants == "all",
 		fromLaunchData = true,
 	}
 end

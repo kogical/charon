@@ -30,7 +30,6 @@ tools() {
   check samply "cargo install --locked samply"
   check perf "sudo pacman -S perf   (apt: linux-tools-common, dnf: perf)"
   check tracy "sudo pacman -S tracy (or build the profiler GUI matching tracy-client 0.19 / Tracy 0.12)"
-  check gamescope "sudo pacman -S gamescope (cross-client runs only)"
   if [[ -r /proc/sys/kernel/perf_event_paranoid ]]; then
     local p; p=$(cat /proc/sys/kernel/perf_event_paranoid)
     if (( p > 1 )); then
