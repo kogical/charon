@@ -6,10 +6,10 @@ use std::collections::HashMap;
 
 use wasmtime::bail;
 use wasmtime::error::Context as _;
-use wasmtime::{AsContextMut, Caller, Linker, Val, ValType};
+use wasmtime::{AsContextMut, Caller, Func, Linker, TypedFunc, Val, ValType};
 
 use crate::imports::Reg;
-use crate::runtime::{Ctx, Runtime, call_indirect, host_free, host_malloc};
+use crate::runtime::{Ctx, Runtime, host_free, host_malloc};
 
 /// What a registered type id is.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,54 +65,172 @@ impl From<&str> for Arg {
     }
 }
 
-/// Call embind function `name` with `args`, converting each to its wire type.
-pub fn call(
+/// Fast-path typed invoker for common all-i32 embind callbacks (e.g. WebTransport RNA).
+#[derive(Clone)]
+enum FastInvoker {
+    I32_2(TypedFunc<(i32, i32), ()>),
+    I32_3(TypedFunc<(i32, i32, i32), ()>),
+    I32_4(TypedFunc<(i32, i32, i32, i32), ()>),
+    Generic(Func),
+}
+
+/// Per-store cached resolution of an embind function (`1.7`): avoids locking `rt.embind`,
+/// cloning `FuncInfo`/`TypeInfo`/`String`s, and re-fetching the invoker from the indirect table.
+#[derive(Clone)]
+pub(crate) struct PreparedEmbind {
+    fptr: i32,
+    invoker: FastInvoker,
+    arg_kinds: Vec<TypeKind>,
+    param_types: Vec<ValType>,
+    result_count: usize,
+}
+
+fn prepare(
     store: &mut impl AsContextMut<Data = Ctx>,
     name: &str,
-    args: &[Arg],
-) -> wasmtime::Result<()> {
-    let (info, arg_types) = {
+) -> wasmtime::Result<PreparedEmbind> {
+    let (info, arg_kinds) = {
         let ctx = store.as_context_mut();
-        let rt = ctx.data().rt.clone();
+        let rt = ctx.data().rt;
         let reg = Runtime::lock(&rt.embind);
         let info = reg
             .funcs
             .get(name)
             .cloned()
             .with_context(|| format!("embind function {name} not registered"))?;
-        let arg_types: Vec<TypeInfo> = info.types[1..]
+        let arg_kinds: Vec<TypeKind> = info.types[1..]
             .iter()
             .map(|t| {
                 reg.types
                     .get(t)
-                    .cloned()
+                    .map(|ti| ti.kind.clone())
                     .with_context(|| format!("{name}: unbound type {t}"))
             })
             .collect::<wasmtime::Result<_>>()?;
-        (info, arg_types)
+        (info, arg_kinds)
     };
-    if arg_types.len() != args.len() {
-        bail!(
-            "{name} takes {} arguments, got {}",
-            arg_types.len(),
-            args.len()
-        );
-    }
     let ex = store.as_context_mut().data().ex()?;
-    let invoker = ex
+    let invoker_func = ex
         .table
         .get(&mut *store, u64::from(info.invoker))
         .and_then(|r| r.as_func().flatten().copied())
         .with_context(|| format!("{name}: bad invoker"))?;
-    let fty = invoker.ty(&*store);
-    let params: Vec<ValType> = fty.params().collect();
-    let mut vals = vec![Val::I32(info.fptr as i32)];
+    let fty = invoker_func.ty(&*store);
+    let param_types: Vec<ValType> = fty.params().collect();
+    let result_count = fty.results().len();
+    let invoker = if result_count == 0 && param_types.iter().all(|t| matches!(t, ValType::I32)) {
+        match param_types.len() {
+            2 => invoker_func
+                .typed::<(i32, i32), ()>(&*store)
+                .map_or(FastInvoker::Generic(invoker_func), FastInvoker::I32_2),
+            3 => invoker_func
+                .typed::<(i32, i32, i32), ()>(&*store)
+                .map_or(FastInvoker::Generic(invoker_func), FastInvoker::I32_3),
+            4 => invoker_func
+                .typed::<(i32, i32, i32, i32), ()>(&*store)
+                .map_or(FastInvoker::Generic(invoker_func), FastInvoker::I32_4),
+            _ => FastInvoker::Generic(invoker_func),
+        }
+    } else {
+        FastInvoker::Generic(invoker_func)
+    };
+    Ok(PreparedEmbind {
+        fptr: info.fptr as i32,
+        invoker,
+        arg_kinds,
+        param_types,
+        result_count,
+    })
+}
+
+fn convert_i32(kind: &TypeKind, arg: &Arg) -> Option<i32> {
+    match (kind, arg) {
+        (
+            TypeKind::Bool {
+                true_value,
+                false_value,
+            },
+            Arg::Bool(b),
+        ) => Some(if *b { *true_value } else { *false_value }),
+        (
+            TypeKind::Bool {
+                true_value,
+                false_value,
+            },
+            Arg::Int(n),
+        ) => Some(if *n != 0 { *true_value } else { *false_value }),
+        (TypeKind::Integer { .. }, Arg::Bool(b)) => Some(i32::from(*b)),
+        (TypeKind::Integer { .. } | TypeKind::BigInt, Arg::Int(n)) => Some(*n as i32),
+        _ => None,
+    }
+}
+
+/// Call embind function `name` with `args`, converting each to its wire type.
+pub fn call(
+    store: &mut impl AsContextMut<Data = Ctx>,
+    name: &str,
+    args: &[Arg],
+) -> wasmtime::Result<()> {
+    let prep = if let Some(p) = store.as_context_mut().data().embind_cache.get(name) {
+        p.clone()
+    } else {
+        let p = prepare(store, name)?;
+        store
+            .as_context_mut()
+            .data_mut()
+            .embind_cache
+            .insert(name.to_owned(), p.clone());
+        p
+    };
+    if prep.arg_kinds.len() != args.len() {
+        bail!(
+            "{name} takes {} arguments, got {}",
+            prep.arg_kinds.len(),
+            args.len()
+        );
+    }
+    // Zero-allocation fast path for all-i32 callbacks (WebTransport RNA ring callbacks, etc.).
+    match &prep.invoker {
+        FastInvoker::I32_2(tf) if args.len() == 1 => {
+            if let Some(a0) = convert_i32(&prep.arg_kinds[0], &args[0]) {
+                return tf
+                    .call(store, (prep.fptr, a0))
+                    .with_context(|| format!("calling embind {name}"));
+            }
+        }
+        FastInvoker::I32_3(tf) if args.len() == 2 => {
+            if let (Some(a0), Some(a1)) = (
+                convert_i32(&prep.arg_kinds[0], &args[0]),
+                convert_i32(&prep.arg_kinds[1], &args[1]),
+            ) {
+                return tf
+                    .call(store, (prep.fptr, a0, a1))
+                    .with_context(|| format!("calling embind {name}"));
+            }
+        }
+        FastInvoker::I32_4(tf) if args.len() == 3 => {
+            if let (Some(a0), Some(a1), Some(a2)) = (
+                convert_i32(&prep.arg_kinds[0], &args[0]),
+                convert_i32(&prep.arg_kinds[1], &args[1]),
+                convert_i32(&prep.arg_kinds[2], &args[2]),
+            ) {
+                return tf
+                    .call(store, (prep.fptr, a0, a1, a2))
+                    .with_context(|| format!("calling embind {name}"));
+            }
+        }
+        _ => {}
+    }
+
+    let mut vals = Vec::with_capacity(1 + args.len());
+    vals.push(Val::I32(prep.fptr));
     let mut to_free = Vec::new();
-    for (i, (arg, ty)) in args.iter().zip(&arg_types).enumerate() {
-        let want = params
+    for (i, (arg, kind)) in args.iter().zip(&prep.arg_kinds).enumerate() {
+        let want = prep
+            .param_types
             .get(i + 1)
             .with_context(|| format!("{name}: invoker arity"))?;
-        let v = match (&ty.kind, arg) {
+        let v = match (kind, arg) {
             (TypeKind::StdString, Arg::Str(s)) => {
                 let len = u32::try_from(s.len())?;
                 let p = host_malloc(store, 4 + len + 1)?;
@@ -150,12 +268,18 @@ pub fn call(
                 ValType::F32 => Val::F32((*n as f32).to_bits()),
                 _ => Val::F64((*n as f64).to_bits()),
             },
-            (k, a) => bail!("{name}: cannot pass {a:?} as {} ({k:?})", ty.name),
+            (k, a) => bail!("{name}: cannot pass {a:?} as {k:?}"),
         };
         vals.push(v);
     }
-    let mut results: Vec<Val> = fty.results().map(|_| Val::I32(0)).collect();
-    let r = call_indirect(store, info.invoker, &vals, &mut results);
+    let mut results: Vec<Val> = vec![Val::I32(0); prep.result_count];
+    let invoker_func = match &prep.invoker {
+        FastInvoker::Generic(f) => *f,
+        FastInvoker::I32_2(tf) => *tf.func(),
+        FastInvoker::I32_3(tf) => *tf.func(),
+        FastInvoker::I32_4(tf) => *tf.func(),
+    };
+    let r = invoker_func.call(&mut *store, &vals, &mut results);
     for p in to_free {
         host_free(store, p)?;
     }
@@ -170,7 +294,7 @@ fn add_type(c: &mut Caller<'_, Ctx>, id: u32, name: String, kind: TypeKind) {
     if !c.data().is_main {
         return; // worker re-registrations (`_embind_initialize_bindings`) repeat the main thread's
     }
-    let rt = c.data().rt.clone();
+    let rt = c.data().rt;
     Runtime::lock(&rt.embind)
         .types
         .insert(id, TypeInfo { name, kind });
@@ -301,7 +425,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                 .collect::<wasmtime::Result<Vec<_>>>()?;
             let signature = mem.cstr(sig)?;
             tracing::debug!("embind: {name}{signature}");
-            let rt = c.data().rt.clone();
+            let rt = c.data().rt;
             Runtime::lock(&rt.embind).funcs.insert(
                 name,
                 FuncInfo {

@@ -126,16 +126,33 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                                dst: u32,
                                                cap: i32|
      -> i32 {
+        use std::io::Read as _;
         if cap <= 0 {
             return Ok(0);
         }
         let key = c.data().rt.mem.cstr(key)?;
-        let Some(data) = key_path(c.data(), &key).and_then(|p| std::fs::read(p).ok()) else {
+        let Some(mut file) = key_path(c.data(), &key).and_then(|p| std::fs::File::open(p).ok())
+        else {
             return Ok(-1);
         };
-        let n = data.len().min(cap as usize);
-        c.data().rt.mem.write_bytes(dst, &data[..n])?;
-        Ok(i32::try_from(n)?)
+        let mut buf = [0u8; 16 * 1024];
+        let mut written = 0usize;
+        let limit = cap as usize;
+        while written < limit {
+            let want = (limit - written).min(buf.len());
+            match file.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    c.data()
+                        .rt
+                        .mem
+                        .write_bytes(dst + written as u32, &buf[..n])?;
+                    written += n;
+                }
+                Err(_) => return Ok(-1),
+            }
+        }
+        Ok(i32::try_from(written)?)
     });
     imp!(r, "__asyncjs__rbx_opfs_get_buffer_offset", |c,
                                                       key: u32,
@@ -144,21 +161,38 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                                       off: i32,
                                                       len: i32|
      -> i32 {
-        let want = cap.min(len);
-        if want <= 0 {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let want_total = cap.min(len);
+        if want_total <= 0 {
             return Ok(0);
         }
         let key = c.data().rt.mem.cstr(key)?;
-        let Some(data) = key_path(c.data(), &key).and_then(|p| std::fs::read(p).ok()) else {
+        let Some(mut file) = key_path(c.data(), &key).and_then(|p| std::fs::File::open(p).ok())
+        else {
             return Ok(-1);
         };
-        let off = off.max(0) as usize;
-        if off >= data.len() {
+        let off = u64::try_from(off.max(0)).unwrap_or(0);
+        if file.seek(SeekFrom::Start(off)).is_err() {
             return Ok(0);
         }
-        let end = (off + want as usize).min(data.len());
-        c.data().rt.mem.write_bytes(dst, &data[off..end])?;
-        Ok(i32::try_from(end - off)?)
+        let mut buf = [0u8; 16 * 1024];
+        let mut written = 0usize;
+        let limit = want_total as usize;
+        while written < limit {
+            let want = (limit - written).min(buf.len());
+            match file.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    c.data()
+                        .rt
+                        .mem
+                        .write_bytes(dst + written as u32, &buf[..n])?;
+                    written += n;
+                }
+                Err(_) => return Ok(-1),
+            }
+        }
+        Ok(i32::try_from(written)?)
     });
     imp!(r, "__asyncjs__rbx_opfs_get", |c,
                                         key: u32,
@@ -183,19 +217,29 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                                                off: i32,
                                                len: i32|
      -> i32 {
+        use std::io::{Read as _, Seek as _, SeekFrom};
         let mem = c.data().rt.mem;
         mem.set_i32(out_len, 0)?;
-        let key = mem.cstr(key)?;
-        let Some(data) = key_path(c.data(), &key).and_then(|p| std::fs::read(p).ok()) else {
-            return Ok(0);
-        };
-        let off = off.max(0) as usize;
-        if off >= data.len() || len <= 0 {
+        if len <= 0 {
             return Ok(0);
         }
-        let end = (off + len as usize).min(data.len());
-        let p = host_alloc_bytes(&mut c, &data[off..end])?;
-        mem.set_i32(out_len, i32::try_from(end - off)?)?;
+        let key = mem.cstr(key)?;
+        let Some(mut file) = key_path(c.data(), &key).and_then(|p| std::fs::File::open(p).ok())
+        else {
+            return Ok(0);
+        };
+        let off = u64::try_from(off.max(0)).unwrap_or(0);
+        let file_len = file.metadata().map_or(0, |m| m.len());
+        if off >= file_len || file.seek(SeekFrom::Start(off)).is_err() {
+            return Ok(0);
+        }
+        let want = (file_len - off).min(len as u64) as usize;
+        let mut data = Vec::with_capacity(want);
+        if file.take(want as u64).read_to_end(&mut data).is_err() || data.is_empty() {
+            return Ok(0);
+        }
+        let p = host_alloc_bytes(&mut c, &data)?;
+        mem.set_i32(out_len, i32::try_from(data.len())?)?;
         Ok(p as i32)
     });
     imp!(r, "__asyncjs__rbx_opfs_set", |c,

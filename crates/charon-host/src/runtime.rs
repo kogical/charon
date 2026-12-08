@@ -79,6 +79,10 @@ struct QState {
     tasks: VecDeque<Task>,
     timers: BinaryHeap<Reverse<Timer>>,
     seq: u64,
+    /// Scheduled deadline of the most recent vsync `requestAnimationFrame` grid tick.
+    last_raf_due: Option<Instant>,
+    /// True while the owning thread is parked in `cv.wait` / `cv.wait_timeout`.
+    sleeping: bool,
     terminate: bool,
 }
 
@@ -87,6 +91,8 @@ struct QState {
 pub struct Queue {
     state: Mutex<QState>,
     cv: Condvar,
+    /// Coalesces duplicate `_emscripten_notify_mailbox_postmessage` wakeups.
+    mailbox_pending: AtomicBool,
 }
 
 impl fmt::Debug for Queue {
@@ -98,28 +104,83 @@ impl fmt::Debug for Queue {
 impl Queue {
     /// Queue a task to run on the owning thread as soon as it is idle.
     pub fn post(&self, task: Task) {
-        let mut s = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        s.tasks.push_back(task);
-        self.cv.notify_all();
+        let notify = {
+            let mut s = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.tasks.push_back(task);
+            s.sleeping
+        };
+        if notify {
+            self.cv.notify_one();
+        }
+    }
+
+    /// Coalesced mailbox check (`_emscripten_notify_mailbox_postmessage`): avoids boxing a new
+    /// closure when a mailbox check is already queued for this thread.
+    pub fn post_mailbox(self: &Arc<Self>, run: fn(&mut Store<Ctx>) -> wasmtime::Result<()>) {
+        if !self.mailbox_pending.swap(true, Ordering::AcqRel) {
+            let q = Arc::clone(self);
+            self.post(Box::new(move |store: &mut Store<Ctx>| {
+                // Clear before checking the mailbox so concurrent notifies aren't lost.
+                q.mailbox_pending.store(false, Ordering::Release);
+                run(store)
+            }));
+        }
+    }
+
+    /// Queue a `requestAnimationFrame` callback (`emscripten_async_call` with negative delay).
+    ///
+    /// When `interval` is zero (uncapped presentation), posts straight to `tasks` without touching
+    /// the timer heap or sleeping. Otherwise snaps to a fixed refresh grid (`max(now, prev +
+    /// interval)`) and coalesces multiple rAF requests onto the same upcoming tick.
+    pub fn post_raf(&self, interval: Duration, task: Task) {
+        let notify = {
+            let mut s = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if interval.is_zero() {
+                s.tasks.push_back(task);
+            } else {
+                let now = Instant::now();
+                let due = match s.last_raf_due {
+                    Some(prev) if prev > now => prev,
+                    Some(prev) => (prev + interval).max(now),
+                    None => now + interval,
+                };
+                s.last_raf_due = Some(due);
+                s.seq += 1;
+                let seq = s.seq;
+                s.timers.push(Reverse(Timer { due, seq, task }));
+            }
+            s.sleeping
+        };
+        if notify {
+            self.cv.notify_one();
+        }
     }
 
     /// Queue a task to run after `delay` (like `setTimeout`).
     pub fn post_after(&self, delay: Duration, task: Task) {
-        let mut s = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        s.seq += 1;
-        let seq = s.seq;
-        s.timers.push(Reverse(Timer {
-            due: Instant::now() + delay,
-            seq,
-            task,
-        }));
-        self.cv.notify_all();
+        let notify = {
+            let mut s = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.seq += 1;
+            let seq = s.seq;
+            s.timers.push(Reverse(Timer {
+                due: Instant::now() + delay,
+                seq,
+                task,
+            }));
+            s.sleeping
+        };
+        if notify {
+            self.cv.notify_one();
+        }
     }
 
     /// Ask the owning thread's event loop to stop.
@@ -129,16 +190,20 @@ impl Queue {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         s.terminate = true;
+        drop(s);
         self.cv.notify_all();
     }
 
     /// Wake the loop without a task (used after changing state it polls, e.g. the main loop).
     pub fn wake(&self) {
-        let _s = self
+        let notify = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.cv.notify_all();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sleeping;
+        if notify {
+            self.cv.notify_one();
+        }
     }
 
     /// Next runnable item: a task, a due timer, `None` on terminate or when `deadline` passes.
@@ -168,6 +233,7 @@ impl Queue {
             {
                 return None;
             }
+            s.sleeping = true;
             s = match wake_at {
                 Some(at) => {
                     self.cv
@@ -180,8 +246,34 @@ impl Queue {
                     .wait(s)
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             };
+            s.sleeping = false;
         }
     }
+}
+
+/// Cached WebGPU export handles (`emwgpuCreate*` / `emwgpuOn*` / `wgpuDeviceAddRef`),
+/// avoiding per-call string formatting and export table lookups on hot GPU paths.
+#[allow(missing_debug_implementations)]
+pub struct GpuExports {
+    pub create_queue: Option<TypedFunc<u32, u32>>,
+    pub create_device: Option<TypedFunc<(u32, u32), u32>>,
+    pub create_texture: Option<TypedFunc<u32, u32>>,
+    pub create_texture_view: Option<TypedFunc<u32, u32>>,
+    pub create_sampler: Option<TypedFunc<u32, u32>>,
+    pub create_query_set: Option<TypedFunc<u32, u32>>,
+    pub create_bind_group_layout: Option<TypedFunc<u32, u32>>,
+    pub create_pipeline_layout: Option<TypedFunc<u32, u32>>,
+    pub create_bind_group: Option<TypedFunc<u32, u32>>,
+    pub create_compute_pipeline: Option<TypedFunc<u32, u32>>,
+    pub create_render_pipeline: Option<TypedFunc<u32, u32>>,
+    pub create_command_encoder: Option<TypedFunc<u32, u32>>,
+    pub create_command_buffer: Option<TypedFunc<u32, u32>>,
+    pub create_render_pass_encoder: Option<TypedFunc<u32, u32>>,
+    pub create_compute_pass_encoder: Option<TypedFunc<u32, u32>>,
+    pub create_surface: Option<TypedFunc<u32, u32>>,
+    pub on_map_async_completed: Option<TypedFunc<(f64, u32, u32), ()>>,
+    pub on_compilation_info_completed: Option<TypedFunc<(f64, u32, u32), ()>>,
+    pub device_add_ref: Option<TypedFunc<u32, ()>>,
 }
 
 /// Typed handles to the exports the host calls.
@@ -211,6 +303,8 @@ pub struct Exports {
     pub call_ctors: TypedFunc<(), ()>,
     pub main: TypedFunc<(u32, u32), i32>,
     pub main_loop_iteration: TypedFunc<(), ()>,
+    pub run_callback_on_thread: Option<wasmtime::Func>,
+    pub gpu: GpuExports,
     /// All module globals, exported by the load-time patch (see `module.rs`).
     pub globals: Vec<Global>,
 }
@@ -220,6 +314,11 @@ impl Exports {
         macro_rules! f {
             ($name:literal) => {
                 inst.get_typed_func(&mut *store, $name).context($name)?
+            };
+        }
+        macro_rules! opt_f {
+            ($name:literal) => {
+                inst.get_typed_func(&mut *store, $name).ok()
             };
         }
         let mut globals = Vec::new();
@@ -255,6 +354,29 @@ impl Exports {
             call_ctors: f!("__wasm_call_ctors"),
             main: f!("__main_argc_argv"),
             main_loop_iteration: f!("main_loop_iteration"),
+            run_callback_on_thread: inst
+                .get_func(&mut *store, "_emscripten_run_callback_on_thread"),
+            gpu: GpuExports {
+                create_queue: opt_f!("emwgpuCreateQueue"),
+                create_device: opt_f!("emwgpuCreateDevice"),
+                create_texture: opt_f!("emwgpuCreateTexture"),
+                create_texture_view: opt_f!("emwgpuCreateTextureView"),
+                create_sampler: opt_f!("emwgpuCreateSampler"),
+                create_query_set: opt_f!("emwgpuCreateQuerySet"),
+                create_bind_group_layout: opt_f!("emwgpuCreateBindGroupLayout"),
+                create_pipeline_layout: opt_f!("emwgpuCreatePipelineLayout"),
+                create_bind_group: opt_f!("emwgpuCreateBindGroup"),
+                create_compute_pipeline: opt_f!("emwgpuCreateComputePipeline"),
+                create_render_pipeline: opt_f!("emwgpuCreateRenderPipeline"),
+                create_command_encoder: opt_f!("emwgpuCreateCommandEncoder"),
+                create_command_buffer: opt_f!("emwgpuCreateCommandBuffer"),
+                create_render_pass_encoder: opt_f!("emwgpuCreateRenderPassEncoder"),
+                create_compute_pass_encoder: opt_f!("emwgpuCreateComputePassEncoder"),
+                create_surface: opt_f!("emwgpuCreateSurface"),
+                on_map_async_completed: opt_f!("emwgpuOnMapAsyncCompleted"),
+                on_compilation_info_completed: opt_f!("emwgpuOnCompilationInfoCompleted"),
+                device_add_ref: opt_f!("wgpuDeviceAddRef"),
+            },
             globals,
         })
     }
@@ -286,8 +408,10 @@ pub struct Runtime {
     pub embind: Mutex<Embind>,
     pub fetches: Fetches,
     pub fibers: Fibers,
+    /// Pre-classified `EM_ASM` dispatch table (populated once from `config.asm_consts`).
+    pub(crate) asm_consts: crate::gpu::FastMap<crate::asmconst::AsmConstKind>,
     /// pthread pointer → that thread's event queue.
-    pub threads: Mutex<HashMap<u32, Arc<Queue>>>,
+    pub(crate) threads: Mutex<crate::gpu::FastMap<Arc<Queue>>>,
     /// The engine main thread's pthread pointer (set by `_emscripten_init_main_thread_js`).
     pub main_ptr: AtomicU32,
     pub main_queue: Arc<Queue>,
@@ -331,6 +455,7 @@ impl Runtime {
         let mem = Mem::new(&memory);
         let stats = ImportStats::new(&module, config.collect_stats, config.import_timing);
         let show_debug = config.show_debug;
+        let asm_consts = crate::asmconst::classify_all(&config.asm_consts);
         Self {
             config,
             engine,
@@ -343,7 +468,8 @@ impl Runtime {
             embind: Mutex::new(Embind::default()),
             fetches: Fetches::default(),
             fibers: Fibers::default(),
-            threads: Mutex::new(HashMap::new()),
+            asm_consts,
+            threads: Mutex::new(crate::gpu::FastMap::default()),
             main_ptr: AtomicU32::new(0),
             main_queue: Arc::new(Queue::default()),
             started: Instant::now(),
@@ -388,7 +514,7 @@ impl Runtime {
 
 /// Per-thread store data.
 pub struct Ctx {
-    pub rt: Arc<Runtime>,
+    pub rt: &'static Runtime,
     pub queue: Arc<Queue>,
     /// The engine's main thread (the page's main JS thread in the browser).
     pub is_main: bool,
@@ -396,6 +522,10 @@ pub struct Ctx {
     pub instance: Option<Instance>,
     /// State shared by an engine thread and all of its fibers.
     pub shared: Arc<ThreadShared>,
+    /// Per-store cache of resolved embind functions (`embind.rs`).
+    pub(crate) embind_cache: HashMap<String, crate::embind::PreparedEmbind>,
+    /// Per-store cache of typed indirect function handles (`call_indirect_typed`).
+    indirect_cache: HashMap<(u32, std::any::TypeId), Box<dyn std::any::Any + Send>>,
     /// Short name for log lines.
     pub name: String,
 }
@@ -421,25 +551,25 @@ impl Ctx {
     /// `runtimeKeepaliveCounter`.
     #[must_use]
     pub fn keepalive(&self) -> i32 {
-        self.shared.keepalive.load(Ordering::SeqCst)
+        self.shared.keepalive.load(Ordering::Relaxed)
     }
 
     pub fn keepalive_add(&self, n: i32) {
-        self.shared.keepalive.fetch_add(n, Ordering::SeqCst);
+        self.shared.keepalive.fetch_add(n, Ordering::Relaxed);
     }
 
     pub fn keepalive_clear(&self) {
-        self.shared.keepalive.store(0, Ordering::SeqCst);
+        self.shared.keepalive.store(0, Ordering::Relaxed);
     }
 
     /// Whether `schedule_main_loop` has been called on this thread.
     #[must_use]
     pub fn main_loop(&self) -> bool {
-        self.shared.main_loop.load(Ordering::SeqCst)
+        self.shared.main_loop.load(Ordering::Acquire)
     }
 
     pub fn set_main_loop(&self) {
-        self.shared.main_loop.store(true, Ordering::SeqCst);
+        self.shared.main_loop.store(true, Ordering::Release);
     }
 
     pub fn ex(&self) -> wasmtime::Result<Arc<Exports>> {
@@ -451,7 +581,7 @@ impl Ctx {
 
 /// Create a store and instance for a new engine thread.
 pub fn instantiate(
-    rt: &Arc<Runtime>,
+    rt: &'static Runtime,
     queue: Arc<Queue>,
     is_main: bool,
     shared: Arc<ThreadShared>,
@@ -460,12 +590,14 @@ pub fn instantiate(
     let mut store = Store::new(
         &rt.engine,
         Ctx {
-            rt: rt.clone(),
+            rt,
             queue,
             is_main,
             ex: None,
             instance: None,
             shared,
+            embind_cache: HashMap::new(),
+            indirect_cache: HashMap::new(),
             name,
         },
     );
@@ -530,19 +662,41 @@ pub fn call_indirect(
     f.call(store, args, results)
 }
 
-/// Typed call through the indirect table.
-pub fn call_indirect_typed<P: wasmtime::WasmParams, R: wasmtime::WasmResults>(
+/// Typed call through the indirect table, cached per `(fptr, (P, R))` on the store.
+pub fn call_indirect_typed<
+    P: wasmtime::WasmParams + 'static,
+    R: wasmtime::WasmResults + 'static,
+>(
     store: &mut impl AsContextMut<Data = Ctx>,
     fptr: u32,
     args: P,
 ) -> wasmtime::Result<R> {
-    let ex = store.as_context_mut().data().ex()?;
-    let f = ex
-        .table
-        .get(&mut *store, u64::from(fptr))
-        .and_then(|r| r.as_func().flatten().copied())
-        .with_context(|| format!("null or invalid function pointer {fptr}"))?;
-    f.typed::<P, R>(&*store)?.call(store, args)
+    let key = (fptr, std::any::TypeId::of::<(P, R)>());
+    let cached = store
+        .as_context_mut()
+        .data()
+        .indirect_cache
+        .get(&key)
+        .and_then(|b| b.downcast_ref::<TypedFunc<P, R>>())
+        .cloned();
+    let tf = if let Some(tf) = cached {
+        tf
+    } else {
+        let ex = store.as_context_mut().data().ex()?;
+        let f = ex
+            .table
+            .get(&mut *store, u64::from(fptr))
+            .and_then(|r| r.as_func().flatten().copied())
+            .with_context(|| format!("null or invalid function pointer {fptr}"))?;
+        let tf = f.typed::<P, R>(&*store)?;
+        store
+            .as_context_mut()
+            .data_mut()
+            .indirect_cache
+            .insert(key, Box::new(tf.clone()));
+        tf
+    };
+    tf.call(store, args)
 }
 
 /// `malloc` from the host. On the main thread the glue brackets allocator calls with
@@ -628,6 +782,7 @@ pub fn host_alloc_cstr(
 /// `schedule_main_loop`, at most once per millisecond like the glue's `MessageChannel` loop.
 pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime::Result<()> {
     let queue = store.data().queue.clone();
+    let ex = store.data().ex.clone();
     let mut last_iter = Instant::now();
     let mut iterations: u64 = 0;
     let mut last_report = Instant::now();
@@ -667,11 +822,19 @@ pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime
                 return Ok(());
             }
             last_iter = Instant::now();
-            let ex = store.data().ex()?;
+            let ex_ref = match &ex {
+                Some(ex) => ex,
+                None => store
+                    .data()
+                    .ex
+                    .as_ref()
+                    .context("exports used before instantiation finished")?,
+            };
+            let main_loop_iteration = ex_ref.main_loop_iteration.clone();
             let r = {
                 let _span =
                     tracing::trace_span!(target: "charon::prof", "main_loop_iteration").entered();
-                ex.main_loop_iteration.call(&mut *store, ())
+                main_loop_iteration.call(&mut *store, ())
             };
             handle_call(store, "main_loop_iteration", r)?;
             iterations += 1;

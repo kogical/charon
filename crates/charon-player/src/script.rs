@@ -1,7 +1,6 @@
 //! Scripted input (`charon run --input "<seconds> <action>"`), for testing input without a
 //! person at the keyboard. Events go through the same path as the window's (`input::send`).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
@@ -116,8 +115,7 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Vec<Step>> {
 }
 
 /// Play `steps` on a background thread, timed from engine start-up.
-pub(crate) fn spawn(rt: &Arc<charon_host::Runtime>, steps: Vec<Step>) -> anyhow::Result<()> {
-    let rt = Arc::clone(rt);
+pub(crate) fn spawn(rt: &'static charon_host::Runtime, steps: Vec<Step>) -> anyhow::Result<()> {
     std::thread::Builder::new()
         .name("input-script".into())
         .spawn(move || {
@@ -131,7 +129,7 @@ pub(crate) fn spawn(rt: &Arc<charon_host::Runtime>, steps: Vec<Step>) -> anyhow:
                     std::thread::sleep(wait);
                 }
                 tracing::info!("scripted input at {:.1}s: {ev:?}", t.as_secs_f64());
-                input::send(&rt, ev);
+                input::send(rt, ev);
             }
         })?;
     Ok(())

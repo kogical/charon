@@ -5,10 +5,11 @@
 //! are inclusive wall time: an import that blocks (futex waits, fiber switches) or calls back into
 //! wasm is charged for everything that happens until it returns.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use wasmtime::{ExternType, Module};
@@ -18,27 +19,55 @@ use crate::runtime::Runtime;
 /// Histogram buckets per import: 4 sub-buckets per power of two of nanoseconds (≤ 19 % error).
 const BUCKETS: usize = 256;
 
+static NEXT_STATS_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Per-thread hit/timing/histogram counters. Only the owning thread writes to its own instance
+/// (using `Relaxed` load+store — zero cross-core cache-line bouncing), while the main thread
+/// sums across all registered instances when generating a report before `_exit`.
+#[derive(Debug)]
+struct ThreadStats {
+    hits: Vec<AtomicU64>,
+    total_ns: Vec<AtomicU64>,
+    max_ns: Vec<AtomicU64>,
+    hist: Vec<AtomicU64>,
+}
+
+impl ThreadStats {
+    fn new(n: usize, timing: bool) -> Self {
+        let zeros = |len: usize| (0..len).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
+        let timed = if timing { n } else { 0 };
+        Self {
+            hits: zeros(n),
+            total_ns: zeros(timed),
+            max_ns: zeros(timed),
+            hist: zeros(timed * BUCKETS),
+        }
+    }
+}
+
+thread_local! {
+    static LOCAL_STATS: RefCell<Option<(u64, Arc<ThreadStats>)>> = const { RefCell::new(None) };
+}
+
 /// Hit counters for every function import, by name.
 #[derive(Debug)]
 pub struct ImportStats {
+    id: u64,
     enabled: bool,
     timing: bool,
     names: Vec<String>,
     index: HashMap<String, usize>,
-    hits: Vec<AtomicU64>,
+    /// Shared stub hit counters (stub calls are rare and need an exact "first hit" check).
+    stub_hits: Vec<AtomicU64>,
     stubbed: Vec<AtomicBool>,
-    /// Total nanoseconds per import (empty unless timing).
-    total_ns: Vec<AtomicU64>,
-    /// Longest single call per import (empty unless timing).
-    max_ns: Vec<AtomicU64>,
-    /// `names.len() * BUCKETS` log-linear histogram counters (empty unless timing).
-    hist: Vec<AtomicU64>,
+    /// Per-thread counter tables registered lazily on first hit/record.
+    threads: Mutex<Vec<Arc<ThreadStats>>>,
 }
 
 /// Records one import call's duration when dropped (see [`ImportStats::timer`]).
 #[derive(Debug)]
 pub struct CallTimer {
-    rt: Arc<Runtime>,
+    rt: &'static Runtime,
     idx: usize,
     start: Instant,
 }
@@ -96,20 +125,36 @@ impl ImportStats {
             .enumerate()
             .map(|(i, n)| (n.clone(), i))
             .collect();
-        let zeros = |n: usize| (0..n).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
         let n = names.len();
-        let timed = if timing { n } else { 0 };
         Self {
+            id: NEXT_STATS_ID.fetch_add(1, Ordering::Relaxed),
             enabled: enabled || timing,
             timing,
             index,
-            hits: zeros(n),
+            stub_hits: (0..n).map(|_| AtomicU64::new(0)).collect(),
             stubbed: (0..n).map(|_| AtomicBool::new(false)).collect(),
-            total_ns: zeros(timed),
-            max_ns: zeros(timed),
-            hist: zeros(timed * BUCKETS),
+            threads: Mutex::new(Vec::new()),
             names,
         }
+    }
+
+    #[inline]
+    fn with_local(&self, f: impl FnOnce(&ThreadStats)) {
+        LOCAL_STATS.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let entry = match &*slot {
+                Some((id, stats)) if *id == self.id => stats,
+                _ => {
+                    let stats = Arc::new(ThreadStats::new(self.names.len(), self.timing));
+                    self.threads
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(Arc::clone(&stats));
+                    &slot.insert((self.id, stats)).1
+                }
+            };
+            f(entry);
+        });
     }
 
     /// Whether per-import hit counting is active.
@@ -130,21 +175,24 @@ impl ImportStats {
         self.index.get(name).copied()
     }
 
-    /// Record a call when stats collection is enabled; returns `true` on the first one.
+    /// Record a call when stats collection is enabled.
     #[inline]
-    pub fn hit(&self, idx: usize) -> bool {
+    pub fn hit(&self, idx: usize) {
         if !self.enabled {
-            return false;
+            return;
         }
-        self.hits[idx].fetch_add(1, Ordering::Relaxed) == 0
+        self.with_local(|ts| {
+            let cur = ts.hits[idx].load(Ordering::Relaxed);
+            ts.hits[idx].store(cur + 1, Ordering::Relaxed);
+        });
     }
 
     /// Start timing a call to import `idx` when timing is enabled. The returned guard records
     /// the duration when dropped, so early returns and `?` are charged correctly.
     #[inline]
-    pub fn timer(&self, rt: &Arc<Runtime>, idx: usize) -> Option<CallTimer> {
+    pub fn timer(&self, rt: &'static Runtime, idx: usize) -> Option<CallTimer> {
         self.timing.then(|| CallTimer {
-            rt: Arc::clone(rt),
+            rt,
             idx,
             start: Instant::now(),
         })
@@ -154,15 +202,23 @@ impl ImportStats {
         if !self.timing {
             return;
         }
-        self.total_ns[idx].fetch_add(ns, Ordering::Relaxed);
-        self.max_ns[idx].fetch_max(ns, Ordering::Relaxed);
-        self.hist[idx * BUCKETS + bucket(ns).min(BUCKETS - 1)].fetch_add(1, Ordering::Relaxed);
+        let b = bucket(ns).min(BUCKETS - 1);
+        self.with_local(|ts| {
+            let tot = ts.total_ns[idx].load(Ordering::Relaxed);
+            ts.total_ns[idx].store(tot.saturating_add(ns), Ordering::Relaxed);
+            let max = ts.max_ns[idx].load(Ordering::Relaxed);
+            if ns > max {
+                ts.max_ns[idx].store(ns, Ordering::Relaxed);
+            }
+            let h = ts.hist[idx * BUCKETS + b].load(Ordering::Relaxed);
+            ts.hist[idx * BUCKETS + b].store(h + 1, Ordering::Relaxed);
+        });
     }
 
     /// Always record a stub call so the first call logs a warning even when stats are off.
     pub fn hit_stub(&self, idx: usize) -> bool {
         self.stubbed[idx].store(true, Ordering::Relaxed);
-        self.hits[idx].fetch_add(1, Ordering::Relaxed) == 0
+        self.stub_hits[idx].fetch_add(1, Ordering::Relaxed) == 0
     }
 
     /// Name of import `idx`.
@@ -171,9 +227,8 @@ impl ImportStats {
         &self.names[idx]
     }
 
-    fn percentile(&self, idx: usize, q: f64) -> u64 {
-        let row = &self.hist[idx * BUCKETS..(idx + 1) * BUCKETS];
-        let total: u64 = row.iter().map(|c| c.load(Ordering::Relaxed)).sum();
+    fn percentile(hist: &[u64; BUCKETS], q: f64) -> u64 {
+        let total: u64 = hist.iter().sum();
         if total == 0 {
             return 0;
         }
@@ -185,8 +240,8 @@ impl ImportStats {
         )]
         let rank = ((total as f64) * q).ceil().max(1.0) as u64;
         let mut seen = 0;
-        for (b, c) in row.iter().enumerate() {
-            seen += c.load(Ordering::Relaxed);
+        for (b, &c) in hist.iter().enumerate() {
+            seen += c;
             if seen >= rank {
                 return bucket_upper(b);
             }
@@ -201,18 +256,34 @@ impl ImportStats {
         if !self.timing {
             return Vec::new();
         }
+        let threads = self
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let mut rows: Vec<ImportTiming> = (0..self.names.len())
             .filter_map(|i| {
-                let calls = self.hits[i].load(Ordering::Relaxed);
-                let max_ns = self.max_ns[i].load(Ordering::Relaxed);
+                let mut calls = self.stub_hits[i].load(Ordering::Relaxed);
+                let mut total_ns = 0u64;
+                let mut max_ns = 0u64;
+                let mut hist = [0u64; BUCKETS];
+                for ts in &threads {
+                    calls += ts.hits[i].load(Ordering::Relaxed);
+                    total_ns = total_ns.saturating_add(ts.total_ns[i].load(Ordering::Relaxed));
+                    max_ns = max_ns.max(ts.max_ns[i].load(Ordering::Relaxed));
+                    let row = &ts.hist[i * BUCKETS..(i + 1) * BUCKETS];
+                    for (dst, src) in hist.iter_mut().zip(row) {
+                        *dst += src.load(Ordering::Relaxed);
+                    }
+                }
                 (calls > 0).then(|| ImportTiming {
                     name: self.names[i].clone(),
                     calls,
-                    total_ns: self.total_ns[i].load(Ordering::Relaxed),
+                    total_ns,
                     max_ns,
                     // Bucket upper bounds can overshoot the true maximum.
-                    p50_ns: self.percentile(i, 0.50).min(max_ns),
-                    p99_ns: self.percentile(i, 0.99).min(max_ns),
+                    p50_ns: Self::percentile(&hist, 0.50).min(max_ns),
+                    p99_ns: Self::percentile(&hist, 0.99).min(max_ns),
                     stub: self.stubbed[i].load(Ordering::Relaxed),
                 })
             })
@@ -246,16 +317,22 @@ impl ImportStats {
         if self.timing {
             return self.timing_report();
         }
+        let threads = self
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let mut rows: Vec<(u64, &str, bool)> = self
             .names
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                (
-                    self.hits[i].load(Ordering::Relaxed),
-                    n.as_str(),
-                    self.stubbed[i].load(Ordering::Relaxed),
-                )
+                let calls: u64 = self.stub_hits[i].load(Ordering::Relaxed)
+                    + threads
+                        .iter()
+                        .map(|ts| ts.hits[i].load(Ordering::Relaxed))
+                        .sum::<u64>();
+                (calls, n.as_str(), self.stubbed[i].load(Ordering::Relaxed))
             })
             .filter(|r| r.0 > 0)
             .collect();
