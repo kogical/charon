@@ -13,12 +13,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use wasmtime::error::Context as _;
-use wasmtime::{
-    AsContextMut, Engine, Global, Instance, Linker, Module, SharedMemory, Store, Table, TypedFunc,
-    Val,
-};
+use wasmtime::{Global, Instance, Store, Table, Val};
 
 use crate::HostConfig;
+use crate::backend::{
+    AsHostCx, DynWasmFunc, EngineBackend, HostCx, HostStore, LlvmInvoke, WasmFunc,
+};
 use crate::embind::Embind;
 use crate::fetch::Fetches;
 use crate::fiber::Fibers;
@@ -49,7 +49,7 @@ impl fmt::Display for Unwind {
 impl std::error::Error for Unwind {}
 
 /// A unit of work for a thread's event loop.
-pub type Task = Box<dyn FnOnce(&mut Store<Ctx>) -> wasmtime::Result<()> + Send>;
+pub type Task = Box<dyn FnOnce(&mut HostStore) -> wasmtime::Result<()> + Send>;
 
 struct Timer {
     due: Instant,
@@ -119,10 +119,10 @@ impl Queue {
 
     /// Coalesced mailbox check (`_emscripten_notify_mailbox_postmessage`): avoids boxing a new
     /// closure when a mailbox check is already queued for this thread.
-    pub fn post_mailbox(self: &Arc<Self>, run: fn(&mut Store<Ctx>) -> wasmtime::Result<()>) {
+    pub fn post_mailbox(self: &Arc<Self>, run: fn(&mut HostStore) -> wasmtime::Result<()>) {
         if !self.mailbox_pending.swap(true, Ordering::AcqRel) {
             let q = Arc::clone(self);
-            self.post(Box::new(move |store: &mut Store<Ctx>| {
+            self.post(Box::new(move |store: &mut HostStore| {
                 // Clear before checking the mailbox so concurrent notifies aren't lost.
                 q.mailbox_pending.store(false, Ordering::Release);
                 run(store)
@@ -255,70 +255,72 @@ impl Queue {
 /// avoiding per-call string formatting and export table lookups on hot GPU paths.
 #[allow(missing_debug_implementations)]
 pub struct GpuExports {
-    pub create_queue: Option<TypedFunc<u32, u32>>,
-    pub create_device: Option<TypedFunc<(u32, u32), u32>>,
-    pub create_texture: Option<TypedFunc<u32, u32>>,
-    pub create_texture_view: Option<TypedFunc<u32, u32>>,
-    pub create_sampler: Option<TypedFunc<u32, u32>>,
-    pub create_query_set: Option<TypedFunc<u32, u32>>,
-    pub create_bind_group_layout: Option<TypedFunc<u32, u32>>,
-    pub create_pipeline_layout: Option<TypedFunc<u32, u32>>,
-    pub create_bind_group: Option<TypedFunc<u32, u32>>,
-    pub create_compute_pipeline: Option<TypedFunc<u32, u32>>,
-    pub create_render_pipeline: Option<TypedFunc<u32, u32>>,
-    pub create_command_encoder: Option<TypedFunc<u32, u32>>,
-    pub create_command_buffer: Option<TypedFunc<u32, u32>>,
-    pub create_render_pass_encoder: Option<TypedFunc<u32, u32>>,
-    pub create_compute_pass_encoder: Option<TypedFunc<u32, u32>>,
-    pub create_surface: Option<TypedFunc<u32, u32>>,
-    pub on_map_async_completed: Option<TypedFunc<(f64, u32, u32), ()>>,
-    pub on_compilation_info_completed: Option<TypedFunc<(f64, u32, u32), ()>>,
-    pub device_add_ref: Option<TypedFunc<u32, ()>>,
+    pub create_queue: Option<WasmFunc<u32, u32>>,
+    pub create_device: Option<WasmFunc<(u32, u32), u32>>,
+    pub create_texture: Option<WasmFunc<u32, u32>>,
+    pub create_texture_view: Option<WasmFunc<u32, u32>>,
+    pub create_sampler: Option<WasmFunc<u32, u32>>,
+    pub create_query_set: Option<WasmFunc<u32, u32>>,
+    pub create_bind_group_layout: Option<WasmFunc<u32, u32>>,
+    pub create_pipeline_layout: Option<WasmFunc<u32, u32>>,
+    pub create_bind_group: Option<WasmFunc<u32, u32>>,
+    pub create_compute_pipeline: Option<WasmFunc<u32, u32>>,
+    pub create_render_pipeline: Option<WasmFunc<u32, u32>>,
+    pub create_command_encoder: Option<WasmFunc<u32, u32>>,
+    pub create_command_buffer: Option<WasmFunc<u32, u32>>,
+    pub create_render_pass_encoder: Option<WasmFunc<u32, u32>>,
+    pub create_compute_pass_encoder: Option<WasmFunc<u32, u32>>,
+    pub create_surface: Option<WasmFunc<u32, u32>>,
+    pub on_map_async_completed: Option<WasmFunc<(f64, u32, u32), ()>>,
+    pub on_compilation_info_completed: Option<WasmFunc<(f64, u32, u32), ()>>,
+    pub device_add_ref: Option<WasmFunc<u32, ()>>,
 }
 
 /// Typed handles to the exports the host calls.
 #[allow(missing_debug_implementations)]
 pub struct Exports {
-    pub table: Table,
-    pub malloc: TypedFunc<u32, u32>,
-    pub free: TypedFunc<u32, ()>,
-    pub realloc: TypedFunc<(u32, u32), u32>,
-    pub alloc_enter: TypedFunc<(), ()>,
-    pub alloc_leave: TypedFunc<(), ()>,
-    pub stack_alloc: TypedFunc<u32, u32>,
-    pub stack_restore: TypedFunc<u32, ()>,
-    pub stack_current: TypedFunc<(), u32>,
-    pub stack_set_limits: TypedFunc<(u32, u32), ()>,
-    pub tls_init: TypedFunc<(), u32>,
-    pub thread_init: TypedFunc<(u32, i32, i32, i32, i32, i32), ()>,
-    pub thread_exit: TypedFunc<u32, ()>,
-    pub thread_free_data: TypedFunc<u32, ()>,
-    pub check_mailbox: TypedFunc<(), ()>,
-    pub embind_init: TypedFunc<(), ()>,
-    pub pthread_self: TypedFunc<(), u32>,
-    pub fiber_entry: TypedFunc<(u32, u32, u32), ()>,
+    pub table: Option<Table>,
+    pub malloc: WasmFunc<u32, u32>,
+    pub free: WasmFunc<u32, ()>,
+    pub realloc: WasmFunc<(u32, u32), u32>,
+    pub alloc_enter: WasmFunc<(), ()>,
+    pub alloc_leave: WasmFunc<(), ()>,
+    pub stack_alloc: WasmFunc<u32, u32>,
+    pub stack_restore: WasmFunc<u32, ()>,
+    pub stack_current: WasmFunc<(), u32>,
+    pub stack_set_limits: WasmFunc<(u32, u32), ()>,
+    pub tls_init: WasmFunc<(), u32>,
+    pub thread_init: WasmFunc<(u32, i32, i32, i32, i32, i32), ()>,
+    pub thread_exit: WasmFunc<u32, ()>,
+    pub thread_free_data: WasmFunc<u32, ()>,
+    pub check_mailbox: WasmFunc<(), ()>,
+    pub embind_init: WasmFunc<(), ()>,
+    pub pthread_self: WasmFunc<(), u32>,
+    pub fiber_entry: WasmFunc<(u32, u32, u32), ()>,
     /// The fiber glue's `_set_stack_limits(base, end)` and `_set_stack_ptr(sp)`.
-    pub set_stack_limits: TypedFunc<(u32, u32), ()>,
-    pub set_stack_ptr: TypedFunc<u32, ()>,
-    pub call_ctors: TypedFunc<(), ()>,
-    pub main: TypedFunc<(u32, u32), i32>,
-    pub main_loop_iteration: TypedFunc<(), ()>,
-    pub run_callback_on_thread: Option<wasmtime::Func>,
+    pub set_stack_limits: WasmFunc<(u32, u32), ()>,
+    pub set_stack_ptr: WasmFunc<u32, ()>,
+    pub call_ctors: WasmFunc<(), ()>,
+    pub main: WasmFunc<(u32, u32), i32>,
+    pub main_loop_iteration: WasmFunc<(), ()>,
+    pub run_callback_on_thread: Option<DynWasmFunc>,
     pub gpu: GpuExports,
-    /// All module globals, exported by the load-time patch (see `module.rs`).
+    /// All module globals, exported by the load-time patch (Wasmtime backend only).
     pub globals: Vec<Global>,
 }
 
 impl Exports {
-    fn new(store: &mut Store<Ctx>, inst: &Instance) -> wasmtime::Result<Self> {
+    fn from_wasmtime(store: &mut Store<Ctx>, inst: &Instance) -> wasmtime::Result<Self> {
         macro_rules! f {
             ($name:literal) => {
-                inst.get_typed_func(&mut *store, $name).context($name)?
+                WasmFunc::Wasmtime(inst.get_typed_func(&mut *store, $name).context($name)?)
             };
         }
         macro_rules! opt_f {
             ($name:literal) => {
-                inst.get_typed_func(&mut *store, $name).ok()
+                inst.get_typed_func(&mut *store, $name)
+                    .ok()
+                    .map(WasmFunc::Wasmtime)
             };
         }
         let mut globals = Vec::new();
@@ -329,9 +331,10 @@ impl Exports {
             globals.push(g);
         }
         Ok(Self {
-            table: inst
-                .get_table(&mut *store, "__indirect_function_table")
-                .context("table")?,
+            table: Some(
+                inst.get_table(&mut *store, "__indirect_function_table")
+                    .context("table")?,
+            ),
             malloc: f!("malloc"),
             free: f!("free"),
             realloc: f!("realloc"),
@@ -355,7 +358,8 @@ impl Exports {
             main: f!("__main_argc_argv"),
             main_loop_iteration: f!("main_loop_iteration"),
             run_callback_on_thread: inst
-                .get_func(&mut *store, "_emscripten_run_callback_on_thread"),
+                .get_func(&mut *store, "_emscripten_run_callback_on_thread")
+                .map(DynWasmFunc::Wasmtime),
             gpu: GpuExports {
                 create_queue: opt_f!("emwgpuCreateQueue"),
                 create_device: opt_f!("emwgpuCreateDevice"),
@@ -380,6 +384,72 @@ impl Exports {
             globals,
         })
     }
+
+    pub(crate) fn from_llvm(m: &charon_llvm::LoadedModule) -> wasmtime::Result<Self> {
+        macro_rules! f {
+            ($name:literal) => {
+                WasmFunc::from_llvm(m.export_ptr($name).context($name)?)
+            };
+        }
+        macro_rules! opt_f {
+            ($name:literal) => {
+                m.export_ptr($name).map(WasmFunc::from_llvm)
+            };
+        }
+        Ok(Self {
+            table: None,
+            malloc: f!("malloc"),
+            free: f!("free"),
+            realloc: f!("realloc"),
+            alloc_enter: f!("rbxJspiJsAllocatorEnter"),
+            alloc_leave: f!("rbxJspiJsAllocatorLeave"),
+            stack_alloc: f!("_emscripten_stack_alloc"),
+            stack_restore: f!("_emscripten_stack_restore"),
+            stack_current: f!("emscripten_stack_get_current"),
+            stack_set_limits: f!("emscripten_stack_set_limits"),
+            tls_init: f!("_emscripten_tls_init"),
+            thread_init: f!("_emscripten_thread_init"),
+            thread_exit: f!("_emscripten_thread_exit"),
+            thread_free_data: f!("_emscripten_thread_free_data"),
+            check_mailbox: f!("_emscripten_check_mailbox"),
+            embind_init: f!("_embind_initialize_bindings"),
+            pthread_self: f!("pthread_self"),
+            fiber_entry: f!("fiber_entry"),
+            set_stack_limits: f!("set_stack_limits"),
+            set_stack_ptr: f!("set_stack_ptr"),
+            call_ctors: f!("__wasm_call_ctors"),
+            main: f!("__main_argc_argv"),
+            main_loop_iteration: f!("main_loop_iteration"),
+            run_callback_on_thread: m.export_entry("_emscripten_run_callback_on_thread").map(
+                |(ptr, sig)| DynWasmFunc::Llvm {
+                    ptr,
+                    sig: sig.clone(),
+                },
+            ),
+            gpu: GpuExports {
+                create_queue: opt_f!("emwgpuCreateQueue"),
+                create_device: opt_f!("emwgpuCreateDevice"),
+                create_texture: opt_f!("emwgpuCreateTexture"),
+                create_texture_view: opt_f!("emwgpuCreateTextureView"),
+                create_sampler: opt_f!("emwgpuCreateSampler"),
+                create_query_set: opt_f!("emwgpuCreateQuerySet"),
+                create_bind_group_layout: opt_f!("emwgpuCreateBindGroupLayout"),
+                create_pipeline_layout: opt_f!("emwgpuCreatePipelineLayout"),
+                create_bind_group: opt_f!("emwgpuCreateBindGroup"),
+                create_compute_pipeline: opt_f!("emwgpuCreateComputePipeline"),
+                create_render_pipeline: opt_f!("emwgpuCreateRenderPipeline"),
+                create_command_encoder: opt_f!("emwgpuCreateCommandEncoder"),
+                create_command_buffer: opt_f!("emwgpuCreateCommandBuffer"),
+                create_render_pass_encoder: opt_f!("emwgpuCreateRenderPassEncoder"),
+                create_compute_pass_encoder: opt_f!("emwgpuCreateComputePassEncoder"),
+                create_surface: opt_f!("emwgpuCreateSurface"),
+                on_map_async_completed: opt_f!("emwgpuOnMapAsyncCompleted"),
+                on_compilation_info_completed: opt_f!("emwgpuOnCompilationInfoCompleted"),
+                device_add_ref: opt_f!("wgpuDeviceAddRef"),
+            },
+            globals: Vec::new(),
+        })
+    }
 }
 
 /// Wasm global indices (see `docs/architecture.md`, "Module globals").
@@ -398,11 +468,10 @@ pub mod globals {
 /// State shared by all engine threads.
 pub struct Runtime {
     pub config: HostConfig,
-    pub engine: Engine,
-    pub module: Module,
-    pub memory: SharedMemory,
+    pub backend: EngineBackend,
+    /// Shared exports handle for the LLVM backend (built once at load time).
+    pub llvm_exports: Option<Arc<Exports>>,
     pub mem: Mem,
-    pub linker: Linker<Ctx>,
     pub stats: ImportStats,
     pub net: Net,
     pub embind: Mutex<Embind>,
@@ -416,7 +485,7 @@ pub struct Runtime {
     pub main_ptr: AtomicU32,
     pub main_queue: Arc<Queue>,
     pub started: Instant,
-    epoch_ms_at_start: f64,
+    pub(crate) epoch_ms_at_start: f64,
     /// Set when the engine asks to leave (`exit`, `__resolveGameExit`).
     pub exiting: AtomicBool,
     pub gpu: crate::gpu::GpuState,
@@ -441,10 +510,10 @@ impl fmt::Debug for Runtime {
 impl Runtime {
     pub(crate) fn new(
         config: HostConfig,
-        engine: Engine,
-        module: Module,
-        memory: SharedMemory,
-        linker: Linker<Ctx>,
+        backend: EngineBackend,
+        llvm_exports: Option<Arc<Exports>>,
+        mem: Mem,
+        stats: ImportStats,
         net: Net,
     ) -> Self {
         let epoch = std::time::SystemTime::now()
@@ -452,17 +521,13 @@ impl Runtime {
             .unwrap_or_default()
             .as_secs_f64()
             * 1000.0;
-        let mem = Mem::new(&memory);
-        let stats = ImportStats::new(&module, config.collect_stats, config.import_timing);
         let show_debug = config.show_debug;
         let asm_consts = crate::asmconst::classify_all(&config.asm_consts);
         Self {
             config,
-            engine,
-            module,
+            backend,
+            llvm_exports,
             mem,
-            memory,
-            linker,
             stats,
             net,
             embind: Mutex::new(Embind::default()),
@@ -586,44 +651,74 @@ pub fn instantiate(
     is_main: bool,
     shared: Arc<ThreadShared>,
     name: String,
-) -> wasmtime::Result<Store<Ctx>> {
-    let mut store = Store::new(
-        &rt.engine,
-        Ctx {
-            rt,
-            queue,
-            is_main,
-            ex: None,
-            instance: None,
-            shared,
-            embind_cache: HashMap::new(),
-            indirect_cache: HashMap::new(),
-            name,
-        },
-    );
+) -> wasmtime::Result<HostStore> {
     let t = Instant::now();
-    // The shared memory is defined per store (`Linker::define` needs a store of the right type).
-    let mut linker = rt.linker.clone();
-    linker.define(
-        &store,
-        "env",
-        "memory",
-        wasmtime::Extern::SharedMemory(rt.memory.clone()),
-    )?;
-    let inst = linker
-        .instantiate(&mut store, &rt.module)
-        .context("instantiating engine")?;
-    tracing::debug!("instantiated {} in {:?}", store.data().name, t.elapsed());
-    let ex = Exports::new(&mut store, &inst)?;
-    store.data_mut().ex = Some(Arc::new(ex));
-    store.data_mut().instance = Some(inst);
-    Ok(store)
+    match &rt.backend {
+        EngineBackend::Wasmtime {
+            engine,
+            module,
+            memory,
+            linker,
+        } => {
+            let mut store = Store::new(
+                engine,
+                Ctx {
+                    rt,
+                    queue,
+                    is_main,
+                    ex: None,
+                    instance: None,
+                    shared,
+                    embind_cache: HashMap::new(),
+                    indirect_cache: HashMap::new(),
+                    name,
+                },
+            );
+            let mut linker = linker.clone();
+            linker.define(
+                &store,
+                "env",
+                "memory",
+                wasmtime::Extern::SharedMemory(memory.clone()),
+            )?;
+            let inst = linker
+                .instantiate(&mut store, module)
+                .context("instantiating engine")?;
+            tracing::debug!("instantiated {} in {:?}", store.data().name, t.elapsed());
+            let ex = Exports::from_wasmtime(&mut store, &inst)?;
+            store.data_mut().ex = Some(Arc::new(ex));
+            store.data_mut().instance = Some(inst);
+            Ok(HostStore::Wasmtime(store))
+        }
+        EngineBackend::Llvm { module } => {
+            let ex = rt.llvm_exports.clone().context("llvm exports missing")?;
+            let mut ctx = Box::new(Ctx {
+                rt,
+                queue,
+                is_main,
+                ex: Some(ex),
+                instance: None,
+                shared,
+                embind_cache: HashMap::new(),
+                indirect_cache: HashMap::new(),
+                name,
+            });
+            // Run module start (`__wasm_init_memory`) & initialize thread-local globals with TLS_CTX bound.
+            crate::backend::call_llvm_guarded(&mut ctx, || {
+                if let Err(e) = module.init_thread() {
+                    charon_llvm::raise_host_error(e);
+                }
+            })?;
+            tracing::debug!("instantiated llvm {} in {:?}", ctx.name, t.elapsed());
+            Ok(HostStore::Llvm(ctx))
+        }
+    }
 }
 
 /// Outcome of a wasm call made from the host, with `"unwind"` treated as a normal return like the
 /// glue's `callUserCallback`.
 pub fn handle_call<T>(
-    store: &mut impl AsContextMut<Data = Ctx>,
+    store: &mut impl AsHostCx,
     what: &str,
     r: wasmtime::Result<T>,
 ) -> wasmtime::Result<Option<T>> {
@@ -632,7 +727,7 @@ pub fn handle_call<T>(
         Err(e) => match e.downcast_ref::<Unwind>() {
             Some(Unwind::Unwind) => Ok(None),
             Some(Unwind::Exit(code)) => {
-                let ctx = store.as_context_mut();
+                let ctx = store.as_host_cx();
                 tracing::info!(
                     "[{}] engine called exit({code}) during {what}",
                     ctx.data().name
@@ -648,128 +743,148 @@ pub fn handle_call<T>(
 
 /// Call a function pointer from the indirect table with dynamically typed arguments.
 pub fn call_indirect(
-    store: &mut impl AsContextMut<Data = Ctx>,
+    store: &mut impl AsHostCx,
     fptr: u32,
     args: &[Val],
     results: &mut [Val],
 ) -> wasmtime::Result<()> {
-    let ex = store.as_context_mut().data().ex()?;
-    let f = ex
-        .table
-        .get(&mut *store, u64::from(fptr))
-        .and_then(|r| r.as_func().flatten().copied())
-        .with_context(|| format!("null or invalid function pointer {fptr}"))?;
-    f.call(store, args, results)
+    let f = match store.as_host_cx() {
+        HostCx::Wasmtime(mut s) => {
+            let ex = s.data().ex()?;
+            let tbl = ex.table.context("no table")?;
+            let wf = tbl
+                .get(&mut s, u64::from(fptr))
+                .and_then(|r| r.as_func().flatten().copied())
+                .with_context(|| format!("null or invalid function pointer {fptr}"))?;
+            DynWasmFunc::Wasmtime(wf)
+        }
+        HostCx::Llvm(c) => match &c.rt.backend {
+            EngineBackend::Llvm { module } => {
+                let (ptr, sig) = module
+                    .table_entry_sig(fptr)
+                    .with_context(|| format!("null or invalid function pointer {fptr}"))?;
+                DynWasmFunc::Llvm {
+                    ptr,
+                    sig: sig.clone(),
+                }
+            }
+            EngineBackend::Wasmtime { .. } => wasmtime::bail!("backend mismatch"),
+        },
+    };
+    f.call_vals(store, args, results)
 }
 
 /// Typed call through the indirect table, cached per `(fptr, (P, R))` on the store.
-pub fn call_indirect_typed<
-    P: wasmtime::WasmParams + 'static,
-    R: wasmtime::WasmResults + 'static,
->(
-    store: &mut impl AsContextMut<Data = Ctx>,
+pub fn call_indirect_typed<P, R>(
+    store: &mut impl AsHostCx,
     fptr: u32,
     args: P,
-) -> wasmtime::Result<R> {
-    let key = (fptr, std::any::TypeId::of::<(P, R)>());
-    let cached = store
-        .as_context_mut()
-        .data()
-        .indirect_cache
-        .get(&key)
-        .and_then(|b| b.downcast_ref::<TypedFunc<P, R>>())
-        .cloned();
-    let tf = if let Some(tf) = cached {
-        tf
-    } else {
-        let ex = store.as_context_mut().data().ex()?;
-        let f = ex
-            .table
-            .get(&mut *store, u64::from(fptr))
-            .and_then(|r| r.as_func().flatten().copied())
-            .with_context(|| format!("null or invalid function pointer {fptr}"))?;
-        let tf = f.typed::<P, R>(&*store)?;
-        store
-            .as_context_mut()
-            .data_mut()
-            .indirect_cache
-            .insert(key, Box::new(tf.clone()));
-        tf
+) -> wasmtime::Result<R>
+where
+    P: wasmtime::WasmParams + 'static,
+    R: wasmtime::WasmResults + 'static,
+    WasmFunc<P, R>: LlvmInvoke<P, R>,
+{
+    let wf = match store.as_host_cx() {
+        HostCx::Llvm(c) => match &c.rt.backend {
+            EngineBackend::Llvm { module } => {
+                let (ptr, _) = module
+                    .table_entry(fptr)
+                    .with_context(|| format!("null or invalid function pointer {fptr}"))?;
+                WasmFunc::<P, R>::from_llvm(ptr)
+            }
+            EngineBackend::Wasmtime { .. } => wasmtime::bail!("backend mismatch"),
+        },
+        HostCx::Wasmtime(mut s) => {
+            let key = (fptr, std::any::TypeId::of::<(P, R)>());
+            let cached = s
+                .data()
+                .indirect_cache
+                .get(&key)
+                .and_then(|b| b.downcast_ref::<wasmtime::TypedFunc<P, R>>())
+                .cloned();
+            let tf = if let Some(tf) = cached {
+                tf
+            } else {
+                let ex = s.data().ex()?;
+                let tbl = ex.table.context("no table")?;
+                let f = tbl
+                    .get(&mut s, u64::from(fptr))
+                    .and_then(|r| r.as_func().flatten().copied())
+                    .with_context(|| format!("null or invalid function pointer {fptr}"))?;
+                let tf = f.typed::<P, R>(&s)?;
+                s.data_mut()
+                    .indirect_cache
+                    .insert(key, Box::new(tf.clone()));
+                tf
+            };
+            WasmFunc::Wasmtime(tf)
+        }
     };
-    tf.call(store, args)
+    wf.call(store, args)
 }
 
 /// `malloc` from the host. On the main thread the glue brackets allocator calls with
 /// `rbxJspiJsAllocatorEnter/Leave`, so we do too.
-pub fn host_malloc(store: &mut impl AsContextMut<Data = Ctx>, n: u32) -> wasmtime::Result<u32> {
+pub fn host_malloc(store: &mut impl AsHostCx, n: u32) -> wasmtime::Result<u32> {
     let (ex, main) = {
-        let c = store.as_context_mut();
+        let c = store.as_host_cx();
         (c.data().ex()?, c.data().is_main)
     };
     if main {
-        ex.alloc_enter.call(&mut *store, ())?;
+        ex.alloc_enter.call(store, ())?;
     }
-    let r = ex.malloc.call(&mut *store, n);
+    let r = ex.malloc.call(store, n);
     if main {
-        ex.alloc_leave.call(&mut *store, ())?;
+        ex.alloc_leave.call(store, ())?;
     }
     r
 }
 
 /// `free` from the host (see [`host_malloc`]).
-pub fn host_free(store: &mut impl AsContextMut<Data = Ctx>, p: u32) -> wasmtime::Result<()> {
+pub fn host_free(store: &mut impl AsHostCx, p: u32) -> wasmtime::Result<()> {
     let (ex, main) = {
-        let c = store.as_context_mut();
+        let c = store.as_host_cx();
         (c.data().ex()?, c.data().is_main)
     };
     if main {
-        ex.alloc_enter.call(&mut *store, ())?;
+        ex.alloc_enter.call(store, ())?;
     }
-    let r = ex.free.call(&mut *store, p);
+    let r = ex.free.call(store, p);
     if main {
-        ex.alloc_leave.call(&mut *store, ())?;
+        ex.alloc_leave.call(store, ())?;
     }
     r
 }
 
 /// `realloc` from the host (see [`host_malloc`]).
-pub fn host_realloc(
-    store: &mut impl AsContextMut<Data = Ctx>,
-    p: u32,
-    n: u32,
-) -> wasmtime::Result<u32> {
+pub fn host_realloc(store: &mut impl AsHostCx, p: u32, n: u32) -> wasmtime::Result<u32> {
     let (ex, main) = {
-        let c = store.as_context_mut();
+        let c = store.as_host_cx();
         (c.data().ex()?, c.data().is_main)
     };
     if main {
-        ex.alloc_enter.call(&mut *store, ())?;
+        ex.alloc_enter.call(store, ())?;
     }
-    let r = ex.realloc.call(&mut *store, (p, n));
+    let r = ex.realloc.call(store, (p, n));
     if main {
-        ex.alloc_leave.call(&mut *store, ())?;
+        ex.alloc_leave.call(store, ())?;
     }
     r
 }
 
 /// Copy `data` into a fresh `malloc` block.
-pub fn host_alloc_bytes(
-    store: &mut impl AsContextMut<Data = Ctx>,
-    data: &[u8],
-) -> wasmtime::Result<u32> {
+pub fn host_alloc_bytes(store: &mut impl AsHostCx, data: &[u8]) -> wasmtime::Result<u32> {
     let p = host_malloc(store, u32::try_from(data.len().max(1))?)?;
     if p == 0 {
         wasmtime::bail!("malloc({}) failed", data.len());
     }
-    store.as_context_mut().data().rt.mem.write_bytes(p, data)?;
+    store.as_host_cx().data().rt.mem.write_bytes(p, data)?;
     Ok(p)
 }
 
 /// `stringToNewUTF8`: NUL-terminated copy in a fresh `malloc` block.
-pub fn host_alloc_cstr(
-    store: &mut impl AsContextMut<Data = Ctx>,
-    s: &str,
-) -> wasmtime::Result<u32> {
+pub fn host_alloc_cstr(store: &mut impl AsHostCx, s: &str) -> wasmtime::Result<u32> {
     let mut v = Vec::with_capacity(s.len() + 1);
     v.extend_from_slice(s.as_bytes());
     v.push(0);
@@ -780,7 +895,7 @@ pub fn host_alloc_cstr(
 ///
 /// The main thread also drives `main_loop_iteration` here once the engine called
 /// `schedule_main_loop`, at most once per millisecond like the glue's `MessageChannel` loop.
-pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime::Result<()> {
+pub fn event_loop(store: &mut HostStore, deadline: Option<Instant>) -> wasmtime::Result<()> {
     let queue = store.data().queue.clone();
     let ex = store.data().ex.clone();
     let mut last_iter = Instant::now();
@@ -791,9 +906,6 @@ pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime
             return Ok(());
         }
         if store.data().main_loop() {
-            // Drain everything already queued, and wait on the queue's condvar until the next
-            // 1 ms tick so incoming input/network/mailbox tasks wake the main thread immediately
-            // instead of sleeping blindly.
             let mut next_tick = last_iter + Duration::from_millis(1);
             if let Some(d) = deadline {
                 next_tick = next_tick.min(d);
@@ -834,7 +946,7 @@ pub fn event_loop(store: &mut Store<Ctx>, deadline: Option<Instant>) -> wasmtime
             let r = {
                 let _span =
                     tracing::trace_span!(target: "charon::prof", "main_loop_iteration").entered();
-                main_loop_iteration.call(&mut *store, ())
+                main_loop_iteration.call(store, ())
             };
             handle_call(store, "main_loop_iteration", r)?;
             iterations += 1;
@@ -877,21 +989,13 @@ fn queue_try(q: &Queue) -> Option<Task> {
     None
 }
 
-fn run_task(store: &mut Store<Ctx>, task: Task) -> wasmtime::Result<()> {
+fn run_task(store: &mut HostStore, task: Task) -> wasmtime::Result<()> {
     let _span = tracing::trace_span!(target: "charon::prof", "event_task").entered();
     let r = task(store);
     handle_call(store, "event task", r).map(|_| ())
 }
 
 /// Whether this pthread has exited (`_emscripten_thread_exit` clears the thread pointer).
-fn thread_gone(store: &mut Store<Ctx>) -> bool {
-    let Ok(ex) = store.data().ex() else {
-        return false;
-    };
-    matches!(
-        ex.globals
-            .get(globals::THREAD_PTR)
-            .map(|g| g.get(&mut *store)),
-        Some(Val::I32(0))
-    )
+fn thread_gone(store: &mut HostStore) -> bool {
+    store.as_cx().get_global_i32(globals::THREAD_PTR) == Some(0)
 }

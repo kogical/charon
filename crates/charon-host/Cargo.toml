@@ -10,7 +10,9 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+charon-llvm.workspace = true
 charon-webclient.workspace = true
+corosensei.workspace = true
 cpal.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

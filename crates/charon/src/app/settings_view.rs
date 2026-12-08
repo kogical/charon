@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::{COPIED_TTL, Manager, Section};
-use crate::settings::{Channel, MAX_FPS_CHOICES, MEMORY_CHOICES};
+use crate::settings::{Backend, Channel, MAX_FPS_CHOICES, MEMORY_CHOICES};
 use crate::theme;
 use crate::versions::{self, Build};
 use crate::widgets::{
@@ -408,6 +408,21 @@ impl Manager {
                         self.memory_picker(cx),
                     )),
             )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .py(px(24.))
+                    .child(inspector_row(
+                        "Engine",
+                        "LLVM runs the client about twice as fast but compiles each new build \
+                         for a few minutes and needs LLVM and lld installed (Charon uses \
+                         Wasmtime when they're missing). Wasmtime compiles in seconds with less \
+                         memory; pick it on machines with 8 GB of RAM or less.",
+                        Some("--backend"),
+                        self.backend_picker(cx),
+                    )),
+            )
             .child(stats_row)
             .child(
                 div()
@@ -493,6 +508,49 @@ impl Manager {
                         this.changed(cx);
                     }))
             }))
+    }
+
+    fn backend_picker(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_none()
+            .p(px(3.))
+            .gap(px(3.))
+            .rounded(px(8.))
+            .bg(theme::well())
+            .border_1()
+            .border_color(theme::line())
+            .children(
+                [(Backend::Llvm, "LLVM"), (Backend::Wasmtime, "Wasmtime")].map(|(b, label)| {
+                    let selected = self.settings.backend == b;
+                    div()
+                        .id(("backend", b as usize))
+                        .h(px(28.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .font_family(theme::MONO)
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(selected, |d| {
+                            d.bg(theme::violet())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::on_primary())
+                        })
+                        .when(!selected, |d| {
+                            d.text_color(theme::ink_soft())
+                                .hover(|s| s.text_color(theme::ink()).bg(theme::surface()))
+                                .active(|s| s.bg(theme::canvas()))
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.settings.backend = b;
+                            this.changed(cx);
+                            this.recheck_readiness(cx);
+                        }))
+                }),
+            )
     }
 
     fn memory_picker(&self, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
