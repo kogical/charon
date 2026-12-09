@@ -374,6 +374,56 @@ fn device_get_limits(c: &mut C<'_>, _dev: u32, out: u32) -> R<u32> {
     Ok(1)
 }
 
+/// `wgpuDeviceGetAdapterInfo(device, out)`: the glue's `fillAdapterInfoStruct`.
+///
+/// Like the browser, the four strings share one `malloc` block (vendor, architecture, device,
+/// description, then a NUL) that the engine frees through `vendor.data` in
+/// `wgpuAdapterInfoFreeMembers`. `vendor` uses the browser's lowercase names; `description` is the
+/// adapter name, `architecture` and `device` are empty (wgpu doesn't report them).
+fn device_get_adapter_info(c: &mut C<'_>, _dev: u32, out: u32) -> R<u32> {
+    let info = rt(c).gpu.gpu()?.adapter.get_info();
+    let vendor = match info.vendor {
+        0x10de => "nvidia".to_owned(),
+        0x1002 | 0x1022 => "amd".to_owned(),
+        0x8086 => "intel".to_owned(),
+        0x106b => "apple".to_owned(),
+        0x5143 => "qualcomm".to_owned(),
+        0x13b5 => "arm".to_owned(),
+        0 => String::new(),
+        v => format!("{v:#06x}"),
+    };
+    let parts = [vendor.as_str(), "", "", info.name.as_str()];
+    let mut bytes: Vec<u8> = parts.concat().into_bytes();
+    bytes.push(0);
+    let base = crate::runtime::host_alloc_bytes(c, &bytes)?;
+    let mem = rt(c).mem;
+    let mut at = base;
+    for (i, p) in parts.iter().enumerate() {
+        let len = u32::try_from(p.len())?;
+        let sv = out + 4 + 8 * u32::try_from(i)?;
+        mem.set_u32(sv, at)?;
+        mem.set_u32(sv + 4, len)?;
+        at += len;
+    }
+    mem.set_u32(out + 36, 2)?; // WGPUBackendType_WebGPU
+    let fallback = matches!(info.device_type, wgpu::DeviceType::Cpu);
+    mem.set_u32(out + 40, if fallback { 3 } else { 4 })?; // CPU / Unknown
+    mem.set_u32(out + 44, 0)?; // vendorID (browsers hide it)
+    mem.set_u32(out + 48, 0)?; // deviceID
+    mem.set_u32(out + 52, info.subgroup_min_size)?;
+    mem.set_u32(out + 56, info.subgroup_max_size)?;
+    // Chained `WGPUAdapterPropertiesSubgroupMatrixConfigs` (sType 0x5003b): report none.
+    let mut next = mem.u32(out)?;
+    while next != 0 {
+        if mem.u32(next + 4)? == 0x0005_003b {
+            mem.set_u32(next + 8, 0)?;
+            mem.set_u32(next + 12, 0)?;
+        }
+        next = mem.u32(next)?;
+    }
+    Ok(1)
+}
+
 fn device_has_feature(c: &mut C<'_>, _dev: u32, f: u32) -> R<u32> {
     if f == 1 {
         return Ok(1); // core-features-and-limits
@@ -1802,6 +1852,11 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "wgpuDeviceGetLimits",
         device_get_limits(dev: u32, out: u32) -> u32
+    );
+    gimp!(
+        r,
+        "wgpuDeviceGetAdapterInfo",
+        device_get_adapter_info(dev: u32, out: u32) -> u32
     );
     gimp!(
         r,

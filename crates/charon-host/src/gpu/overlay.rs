@@ -556,7 +556,10 @@ fn draw_text_box(
         FontStyle::Normal
     }));
     builder.push_default(StyleProperty::Brush(text_color));
-    builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.2)));
+    builder.push_default(StyleProperty::LineHeight(match snap.line_height {
+        Some(px) => LineHeight::Absolute(px),
+        None => LineHeight::FontSizeRelative(1.2),
+    }));
     let mut layout: Layout<Rgba> = builder.build(&snap.value);
 
     let pad_x = 2.0f32;

@@ -1,5 +1,6 @@
 //! Hidden text-input overlay (`#input-textarea` / `#input-input`): the `*_text_input`,
-//! `sync_text_and_pos`, `copy_pending_text` and `update_text_box_rect` imports.
+//! `sync_text_and_pos`, `copy_pending_text` and `update_text_box_rect` imports, and their
+//! `html_text_input_*` replacements (0.750+, behind `FFlagWASMWebKeyboardRefactor`).
 //!
 //! The engine renders text boxes itself and only delegates editing state and IME to a hidden
 //! browser `<input>` / `<textarea>`. When the text changes we store the UTF-8 bytes in
@@ -50,6 +51,7 @@ pub(crate) struct OverlaySnapshot {
     pub font_weight: f32,
     pub font_italic: bool,
     pub font_size: f32,
+    pub line_height: Option<f32>,
     pub multiline: bool,
     pub h_align: String,
     pub v_align: String,
@@ -66,6 +68,10 @@ struct State {
     multiline: bool,
     /// Whether the engine hid its own text and expects the overlay (`set_text_box_overlay`).
     overlay: bool,
+    /// Whether edits are refused (`html_text_input_set_read_only`); selection still moves.
+    read_only: bool,
+    /// Line height in pixels (`html_text_input_set_line_height`); `None` uses 1.2 × font size.
+    line_height: Option<f32>,
     /// Text box rect in canvas pixels (`[x, y, w, h]`).
     rect: [f32; 4],
     /// Text color RGBA (`0.0..=1.0`).
@@ -99,6 +105,8 @@ impl Default for State {
             focused: false,
             multiline: false,
             overlay: false,
+            read_only: false,
+            line_height: None,
             rect: [0.0; 4],
             color: [1.0, 1.0, 1.0, 1.0],
             font_family: None,
@@ -169,6 +177,7 @@ impl TextInput {
             font_weight: s.font_weight,
             font_italic: s.font_italic,
             font_size: s.font_size,
+            line_height: s.line_height,
             multiline: s.multiline,
             h_align: s.h_align.clone(),
             v_align: s.v_align.clone(),
@@ -207,7 +216,18 @@ impl TextInput {
             if !s.active || !s.focused {
                 return Ok(());
             }
+            let before = s.read_only.then(|| s.value.clone());
             if !apply_key(&mut s, k, mods) {
+                return Ok(());
+            }
+            if let Some(before) = before
+                && before != s.value
+            {
+                // Read-only: keep caret moves and selection, undo the edit.
+                let len = before.len();
+                s.value = before;
+                s.sel_start = s.sel_start.min(len);
+                s.sel_end = s.sel_end.min(len);
                 return Ok(());
             }
             snapshot_pending(&mut s)
@@ -223,7 +243,7 @@ impl TextInput {
     ) -> wasmtime::Result<()> {
         let update = {
             let mut s = Runtime::lock(&self.state);
-            if !s.active || !s.focused {
+            if !s.active || !s.focused || s.read_only {
                 return Ok(());
             }
             clear_preedit(&mut s);
@@ -245,7 +265,7 @@ impl TextInput {
     ) -> wasmtime::Result<()> {
         let update = {
             let mut s = Runtime::lock(&self.state);
-            if !s.active || !s.focused {
+            if !s.active || !s.focused || s.read_only {
                 return Ok(());
             }
             let had_preedit = s.preedit.is_some();
@@ -522,7 +542,140 @@ fn font_url_and_cache(rt: &Runtime, path: &str) -> Option<(String, Option<PathBu
     Some((url, cache))
 }
 
+/// `choose_current_text_input` / `html_text_input_show`: select an input element.
+fn show(rt: &'static Runtime, multiline: bool) {
+    let mut s = Runtime::lock(&rt.text_input.state);
+    s.active = true;
+    s.multiline = multiline;
+    s.read_only = false;
+}
+
+fn focus(rt: &'static Runtime) {
+    let active = {
+        let mut s = Runtime::lock(&rt.text_input.state);
+        if s.active {
+            s.focused = true;
+        }
+        s.active
+    };
+    tracing::debug!("text_input: focus (active={active})");
+    if active {
+        rt.text_input.emit_ime(ImeCommand::Allowed(true));
+    }
+}
+
+fn blur(rt: &'static Runtime) {
+    let active = {
+        let mut s = Runtime::lock(&rt.text_input.state);
+        let was = s.active;
+        if was {
+            s.focused = false;
+            s.preedit = None;
+        }
+        was
+    };
+    tracing::debug!("text_input: blur (active={active})");
+    if active {
+        rt.text_input.emit_ime(ImeCommand::Allowed(false));
+    }
+}
+
+/// `reset_current_text_input` / `html_text_input_hide`.
+fn hide(rt: &'static Runtime) {
+    tracing::debug!("text_input: hide");
+    {
+        let mut s = Runtime::lock(&rt.text_input.state);
+        s.active = false;
+        s.focused = false;
+        s.multiline = false;
+        s.overlay = false;
+        s.read_only = false;
+        s.preedit = None;
+    }
+    rt.text_input.emit_ime(ImeCommand::Allowed(false));
+}
+
+fn set_rect(rt: &'static Runtime, rect: [f32; 4]) {
+    let active = {
+        let mut s = Runtime::lock(&rt.text_input.state);
+        s.rect = rect;
+        s.active
+    };
+    if active {
+        let [x, y, w, h] = rect;
+        rt.text_input
+            .emit_ime(ImeCommand::CursorArea { x, y, w, h });
+    }
+}
+
+/// `setup_font` / `html_text_input_set_font`: style the input and fetch the font once.
+fn setup_font(
+    rt: &'static Runtime,
+    name: u32,
+    path: u32,
+    weight: i32,
+    size: f32,
+    italic: i32,
+) -> wasmtime::Result<()> {
+    let name = rt.mem.cstr(name)?;
+    let path = rt.mem.cstr(path)?;
+    let css_weight = if weight > 0 { weight as f32 } else { 400.0 };
+    let is_italic = italic != 0;
+    let family = (!name.is_empty()).then(|| format!("rbx-{name}"));
+    {
+        let mut s = Runtime::lock(&rt.text_input.state);
+        if size.is_finite() && size > 0.0 {
+            s.font_size = size;
+        }
+        s.font_family.clone_from(&family);
+        s.font_weight = css_weight;
+        s.font_italic = is_italic;
+    }
+    if let Some(family) = family
+        && let Some((url, cache_path)) = font_url_and_cache(rt, &path)
+    {
+        let key = format!("{family}\0{path}");
+        let is_new = Runtime::lock(&rt.text_input.font_requests).insert(key);
+        if is_new {
+            tracing::debug!(
+                "text_input: setup_font family={family:?} weight={css_weight} italic={is_italic} size={size} url={url}"
+            );
+            rt.net.handle().clone().spawn(async move {
+                match rt.net.get_cached(&url, cache_path).await {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        tracing::debug!(
+                            "text_input: loaded font {family:?} ({} bytes)",
+                            bytes.len()
+                        );
+                        Runtime::lock(&rt.text_input.pending_fonts).push(LoadedFont {
+                            family,
+                            weight: css_weight,
+                            italic: is_italic,
+                            data: Arc::new(bytes),
+                        });
+                    }
+                    Ok(_) => {
+                        tracing::debug!("text_input: empty font response for {family:?}");
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "text_input: failed to fetch font {family:?} from {url}: {e:#}"
+                        );
+                    }
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
+    register_legacy(r)?;
+    register_html(r)
+}
+
+/// The original API, used while `FFlagWASMWebKeyboardRefactor` is off.
+fn register_legacy(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     imp!(
         r,
         "choose_current_text_input",
@@ -530,56 +683,20 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             let rt = c.data().rt;
             let kind = rt.mem.cstr(kind)?;
             tracing::debug!("text_input: choose kind={kind:?} multiline={multiline}");
-            let mut s = Runtime::lock(&rt.text_input.state);
-            s.active = true;
-            s.multiline = multiline != 0;
+            show(rt, multiline != 0);
             Ok(())
         }
     );
     imp!(r, "focus_text_input", |c| {
-        let rt = c.data().rt;
-        let active = {
-            let mut s = Runtime::lock(&rt.text_input.state);
-            if s.active {
-                s.focused = true;
-            }
-            s.active
-        };
-        tracing::debug!("text_input: focus (active={active})");
-        if active {
-            rt.text_input.emit_ime(ImeCommand::Allowed(true));
-        }
+        focus(c.data().rt);
         Ok(())
     });
     imp!(r, "blur_text_input", |c| {
-        let rt = c.data().rt;
-        let active = {
-            let mut s = Runtime::lock(&rt.text_input.state);
-            let was = s.active;
-            if was {
-                s.focused = false;
-                s.preedit = None;
-            }
-            was
-        };
-        tracing::debug!("text_input: blur (active={active})");
-        if active {
-            rt.text_input.emit_ime(ImeCommand::Allowed(false));
-        }
+        blur(c.data().rt);
         Ok(())
     });
     imp!(r, "reset_current_text_input", |c| {
-        let rt = c.data().rt;
-        tracing::debug!("text_input: reset");
-        {
-            let mut s = Runtime::lock(&rt.text_input.state);
-            s.active = false;
-            s.focused = false;
-            s.multiline = false;
-            s.overlay = false;
-            s.preedit = None;
-        }
-        rt.text_input.emit_ime(ImeCommand::Allowed(false));
+        hide(c.data().rt);
         Ok(())
     });
     imp!(
@@ -626,16 +743,7 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         r,
         "update_text_box_rect",
         |c, x: f32, y: f32, w: f32, h: f32| {
-            let rt = c.data().rt;
-            let active = {
-                let mut s = Runtime::lock(&rt.text_input.state);
-                s.rect = [x, y, w, h];
-                s.active
-            };
-            if active {
-                rt.text_input
-                    .emit_ime(ImeCommand::CursorArea { x, y, w, h });
-            }
+            set_rect(c.data().rt, [x, y, w, h]);
             Ok(())
         }
     );
@@ -669,66 +777,135 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
                            size: f32,
                            italic: i32,
                            _from_buf: i32| {
-        let rt = c.data().rt;
-        let name = if name != 0 {
-            rt.mem.cstr(name)?
-        } else {
-            String::new()
-        };
-        let path = if path != 0 {
-            rt.mem.cstr(path)?
-        } else {
-            String::new()
-        };
-        let css_weight = if weight > 0 { weight as f32 } else { 400.0 };
-        let is_italic = italic != 0;
-        let family = (!name.is_empty()).then(|| format!("rbx-{name}"));
-        {
-            let mut s = Runtime::lock(&rt.text_input.state);
-            if size.is_finite() && size > 0.0 {
-                s.font_size = size;
-            }
-            s.font_family.clone_from(&family);
-            s.font_weight = css_weight;
-            s.font_italic = is_italic;
+        setup_font(c.data().rt, name, path, weight, size, italic)
+    });
+    Ok(())
+}
+
+/// The `html_text_input_*` API (0.750+, `FFlagWASMWebKeyboardRefactor`). Same element model as
+/// [`register_legacy`], with text and selection set separately, plus read-only and line height.
+/// `shift_canvas` and clip insets only move/clip DOM elements, so they are accepted and ignored.
+fn register_html(r: &mut Reg<'_>) -> wasmtime::Result<()> {
+    imp!(
+        r,
+        "html_text_input_show",
+        |c, kind: u32, input_mode: u32, textarea: i32, multiline: i32, suggestions: i32| {
+            let rt = c.data().rt;
+            tracing::debug!(
+                "text_input: show kind={:?} inputmode={:?} textarea={textarea} multiline={multiline} suggestions={suggestions}",
+                rt.mem.cstr(kind)?,
+                rt.mem.cstr(input_mode)?
+            );
+            show(rt, multiline != 0);
+            Ok(())
         }
-        if let Some(family) = family
-            && let Some((url, cache_path)) = font_url_and_cache(rt, &path)
-        {
-            let key = format!("{family}\0{path}");
-            let is_new = Runtime::lock(&rt.text_input.font_requests).insert(key);
-            if is_new {
-                tracing::debug!(
-                    "text_input: setup_font family={family:?} weight={css_weight} italic={is_italic} size={size} url={url}"
-                );
-                rt.net.handle().clone().spawn(async move {
-                    match rt.net.get_cached(&url, cache_path).await {
-                        Ok(bytes) if !bytes.is_empty() => {
-                            tracing::debug!(
-                                "text_input: loaded font {family:?} ({} bytes)",
-                                bytes.len()
-                            );
-                            Runtime::lock(&rt.text_input.pending_fonts).push(LoadedFont {
-                                family,
-                                weight: css_weight,
-                                italic: is_italic,
-                                data: Arc::new(bytes),
-                            });
-                        }
-                        Ok(_) => {
-                            tracing::debug!("text_input: empty font response for {family:?}");
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "text_input: failed to fetch font {family:?} from {url}: {e:#}"
-                            );
-                        }
-                    }
-                });
+    );
+    imp!(r, "html_text_input_hide", |c| {
+        hide(c.data().rt);
+        Ok(())
+    });
+    imp!(r, "html_text_input_focus", |c| {
+        focus(c.data().rt);
+        Ok(())
+    });
+    imp!(r, "html_text_input_blur", |c| {
+        blur(c.data().rt);
+        Ok(())
+    });
+    imp!(
+        r,
+        "html_text_input_copy_pending_text",
+        |c, dst: u32, len: i32| {
+            let rt = c.data().rt;
+            let s = Runtime::lock(&rt.text_input.state);
+            let n = s.pending_bytes.len().min(len.max(0) as usize);
+            if n > 0 {
+                rt.mem.write_bytes(dst, &s.pending_bytes[..n])?;
             }
+            Ok(())
+        }
+    );
+    imp!(r, "html_text_input_set_text", |c, ptr: u32, len: i32| {
+        let rt = c.data().rt;
+        let text = rt.mem.str_n(ptr, len.max(0) as usize)?;
+        let mut s = Runtime::lock(&rt.text_input.state);
+        if s.active {
+            // Like assigning `input.value`: the caret moves to the end.
+            s.sel_start = text.len();
+            s.sel_end = text.len();
+            s.value = text;
+            s.preedit = None;
         }
         Ok(())
     });
+    imp!(
+        r,
+        "html_text_input_set_selection",
+        |c, anchor: i32, focus: i32| {
+            let rt = c.data().rt;
+            let mut s = Runtime::lock(&rt.text_input.state);
+            if s.active {
+                let a = snap_boundary(&s.value, anchor.max(0) as usize);
+                let f = snap_boundary(&s.value, focus.max(0) as usize);
+                s.sel_start = a.min(f);
+                s.sel_end = a.max(f);
+            }
+            Ok(())
+        }
+    );
+    imp!(r, "html_text_input_set_read_only", |c, v: i32| {
+        Runtime::lock(&c.data().rt.text_input.state).read_only = v != 0;
+        Ok(())
+    });
+    imp!(
+        r,
+        "html_text_input_set_rect",
+        |c, x: f32, y: f32, w: f32, h: f32| {
+            set_rect(c.data().rt, [x, y, w, h]);
+            Ok(())
+        }
+    );
+    imp!(
+        r,
+        "html_text_input_set_clip_insets",
+        |_c, _t: f32, _r: f32, _b: f32, _l: f32| { Ok(()) }
+    );
+    imp!(r, "html_text_input_shift_canvas", |_c, _dy: f32| { Ok(()) });
+    imp!(
+        r,
+        "html_text_input_set_text_color",
+        |c, r_ch: f32, g: f32, b: f32, a: f32| {
+            Runtime::lock(&c.data().rt.text_input.state).color = [r_ch, g, b, a];
+            Ok(())
+        }
+    );
+    imp!(r, "html_text_input_set_line_height", |c, px: f32| {
+        Runtime::lock(&c.data().rt.text_input.state).line_height =
+            (px.is_finite() && px > 0.0).then_some(px);
+        Ok(())
+    });
+    imp!(r, "html_text_input_set_x_alignment", |c, p: u32| {
+        let rt = c.data().rt;
+        Runtime::lock(&rt.text_input.state).h_align = rt.mem.cstr(p)?;
+        Ok(())
+    });
+    imp!(r, "html_text_input_set_y_alignment", |c, p: u32| {
+        let rt = c.data().rt;
+        Runtime::lock(&rt.text_input.state).v_align = rt.mem.cstr(p)?;
+        Ok(())
+    });
+    imp!(r, "html_text_input_set_overlay", |c, v: i32| {
+        tracing::debug!("text_input: html_text_input_set_overlay({v})");
+        Runtime::lock(&c.data().rt.text_input.state).overlay = v != 0;
+        Ok(())
+    });
+    imp!(
+        r,
+        "html_text_input_set_font",
+        |c, name: u32, path: u32, weight: i32, size: f32, italic: i32, _from_buf: i32| {
+            setup_font(c.data().rt, name, path, weight, size, italic)
+        }
+    );
     Ok(())
 }
 

@@ -303,6 +303,22 @@ impl fmt::Display for Change {
     }
 }
 
+/// Globals below this index have fixed meanings the host hard-codes (stack pointer, TLS base,
+/// thread pointer, stack limits; `docs/host.md#module-globals`). Globals above it are
+/// TLS-relative addresses the host never indexes, only copies into fibers, so adding or removing
+/// a `mut i32` there is harmless.
+pub const HOST_FIXED_GLOBALS: usize = 8;
+
+/// Whether a global change only touches TLS-derived `mut i32` slots the host copies generically.
+fn is_generic_global(c: &Change) -> bool {
+    let idx = c
+        .name
+        .strip_prefix("global ")
+        .and_then(|i| i.parse::<usize>().ok());
+    let plain = |t: &Option<String>| t.as_deref().is_none_or(|t| t == "mut i32");
+    idx.is_some_and(|i| i >= HOST_FIXED_GLOBALS) && plain(&c.old) && plain(&c.new)
+}
+
 /// Differences between a baseline fingerprint and a new one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AbiDiff {
@@ -397,21 +413,24 @@ impl AbiDiff {
     /// - a new import, which the host can only stub (returns 0);
     /// - an import whose signature changed, which fails to link;
     /// - a removed or changed export, which the host may call;
-    /// - any change to the module's globals, whose indices the host hard-codes.
+    /// - a change to a global the host hard-codes (below [`HOST_FIXED_GLOBALS`]), or one that
+    ///   isn't a `mut i32`.
     #[must_use]
     pub fn breaking(&self) -> Vec<&Change> {
         let imports = self.imports.iter().filter(|c| c.new.is_some());
         let exports = self.exports.iter().filter(|c| c.old.is_some());
-        imports.chain(exports).chain(&self.globals).collect()
+        let globals = self.globals.iter().filter(|c| !is_generic_global(c));
+        imports.chain(exports).chain(globals).collect()
     }
 
     /// Changes that probably need a look but don't stop the host from running: removed imports,
-    /// new exports. `EM_ASM` changes are counted separately.
+    /// new exports, added or removed TLS-derived globals. `EM_ASM` changes are counted separately.
     #[must_use]
     pub fn minor(&self) -> Vec<&Change> {
         let imports = self.imports.iter().filter(|c| c.new.is_none());
         let exports = self.exports.iter().filter(|c| c.old.is_none());
-        imports.chain(exports).collect()
+        let globals = self.globals.iter().filter(|c| is_generic_global(c));
+        imports.chain(exports).chain(globals).collect()
     }
 
     /// One-line summary, e.g. `2 breaking, 1 minor, EM_ASM +3/-3`.
@@ -499,5 +518,27 @@ mod tests {
         assert_eq!(d.em_asm_removed, [em_asm_hash("()=>2")]);
         assert_eq!(d.summary(), "4 breaking, 0 minor, EM_ASM +1/-1");
         assert!(AbiDiff::between(&base, &base).is_empty());
+    }
+
+    #[test]
+    fn tls_derived_globals_are_minor() {
+        let mut base = sample(WAT, &[]);
+        base.globals = vec!["mut i32".to_owned(); 15];
+        let mut new = base.clone();
+        new.globals
+            .extend(["mut i32".to_owned(), "mut i32".to_owned()]);
+        let d = AbiDiff::between(&base, &new);
+        assert_eq!(d.breaking(), Vec::<&Change>::new());
+        assert_eq!(d.minor().len(), 2);
+
+        // A fixed global changing type, or a non-i32 TLS global, still breaks.
+        new.globals[3] = "mut i64".to_owned();
+        new.globals.push("f64".to_owned());
+        let d = AbiDiff::between(&base, &new);
+        let breaking: Vec<String> = d.breaking().iter().map(ToString::to_string).collect();
+        assert_eq!(
+            breaking,
+            ["~ global 3: mut i32 → mut i64", "+ global 17: f64"]
+        );
     }
 }
