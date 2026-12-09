@@ -29,6 +29,47 @@ pub fn raf_interval() -> std::time::Duration {
     std::time::Duration::from_micros(u64::from(RAF_INTERVAL_US.load(Ordering::Relaxed)))
 }
 
+/// Presented frames counted by the frame-pacing imports (`rbxFramePacing.swapCount`).
+static RAF_SWAP_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Frame-pacing imports (`FFlagWebClientRafFramePacing`, 0.750+).
+///
+/// In the browser `presentBrowserFrame` parks the frame and a `requestAnimationFrame` loop
+/// presents it ("swaps") once `mark_raf_frame_ready` was called and enough of the display's
+/// refreshes passed. Here `presentBrowserFrame` already presents and the main loop is paced by
+/// [`raf_interval`], so marking a frame ready swaps it at once. The engine only reads the
+/// interval and the swap count back.
+fn register_frame_pacing(r: &mut Reg<'_>) -> wasmtime::Result<()> {
+    fn swap() {
+        RAF_SWAP_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    imp!(r, "install_raf_frame_pacing", |_c, _auto_interval: i32| {
+        Ok(())
+    });
+    imp!(r, "mark_raf_frame_ready", |_c| {
+        swap();
+        Ok(())
+    });
+    imp!(r, "swap_raf_frame_now", |_c| {
+        swap();
+        Ok(())
+    });
+    imp!(r, "set_rafs_per_swap", |_c, _n: i32| { Ok(()) });
+    imp!(r, "raf_swap_count", |_c| -> i32 {
+        Ok(RAF_SWAP_COUNT.load(Ordering::Relaxed).cast_signed())
+    });
+    imp!(r, "raf_interval_ms", |_c| -> f64 {
+        // Uncapped (zero) still reports a 60 Hz display, like the glue's initial value.
+        let d = raf_interval();
+        Ok(if d.is_zero() {
+            1000.0 / 60.0
+        } else {
+            d.as_secs_f64() * 1000.0
+        })
+    });
+    Ok(())
+}
+
 /// Report a new canvas size to the engine (window resize).
 pub fn set_canvas_size(w: u32, h: u32) {
     CANVAS_W.store(w.max(1), Ordering::Relaxed);
@@ -70,6 +111,7 @@ fn system_memory_mb() -> i32 {
 }
 
 pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
+    register_frame_pacing(r)?;
     // Canvas and display.
     imp!(r, "emscripten_get_canvas_element_size", |c,
                                                    _t: u32,

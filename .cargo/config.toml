@@ -1,0 +1,5 @@
+[env]
+# aws-lc-sys (via aws-lc-rs/rustls) auto-detects a system aws-lc install (e.g. Arch's `aws-lc`
+# package in /usr/lib/aws-lc) and links it dynamically, but its bindings expect the prefixed
+# symbols of the bundled static build, so linking fails. Always build the bundled copy.
+AWS_LC_SYS_USE_SYSTEM = "0"

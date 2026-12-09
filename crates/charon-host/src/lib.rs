@@ -56,6 +56,7 @@ mod sys;
 pub mod text_input;
 mod threads;
 pub mod timeline;
+mod webcodecs;
 mod websocket;
 mod webtransport;
 

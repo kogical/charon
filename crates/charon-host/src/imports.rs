@@ -179,6 +179,7 @@ fn register_modules(r: &mut Reg<'_>) -> wasmtime::Result<()> {
     crate::input::register(r)?;
     crate::text_input::register(r)?;
     crate::platform::register(r)?;
+    crate::webcodecs::register(r)?;
     crate::websocket::register(r)?;
     crate::webtransport::register(r)?;
     Ok(())

@@ -386,6 +386,13 @@ impl Exports {
     }
 
     pub(crate) fn from_llvm(m: &charon_llvm::LoadedModule) -> wasmtime::Result<Self> {
+        if m.num_globals() > crate::fiber_user::MAX_GLOBALS {
+            wasmtime::bail!(
+                "module has {} globals; fibers save at most {} (raise fiber_user::MAX_GLOBALS)",
+                m.num_globals(),
+                crate::fiber_user::MAX_GLOBALS
+            );
+        }
         macro_rules! f {
             ($name:literal) => {
                 WasmFunc::from_llvm(m.export_ptr($name).context($name)?)
@@ -461,8 +468,9 @@ pub mod globals {
     pub const IS_RUNTIME: usize = 5;
     pub const STACK_END: usize = 6;
     pub const STACK_BASE: usize = 7;
-    /// 8..=14 hold TLS-relative addresses computed from `TLS_BASE` by `__wasm_init_tls`.
-    pub const TLS_DERIVED: std::ops::RangeInclusive<usize> = 8..=14;
+    /// 8 and up hold TLS-relative addresses computed from `TLS_BASE` by `__wasm_init_tls`
+    /// (8..=14 up to 0.749, 8..=21 from 0.750). Nothing indexes them; fibers copy them all.
+    pub const TLS_DERIVED_START: usize = 8;
 }
 
 /// State shared by all engine threads.
