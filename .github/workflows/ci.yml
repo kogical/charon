@@ -75,7 +75,9 @@ jobs:
           [[ "$cargo_ver" == *-* ]] && is_pre=true
 
           should_pkg=false
-          if [[ "${GITHUB_REF:-}" == "refs/heads/main" || "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+          # Packages are only built for release tags and on manual request; pushes to main
+          # run `just ci` only.
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             should_pkg=true
           elif [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" && "${{ inputs.build_packages }}" == "true" ]]; then
             should_pkg=true
