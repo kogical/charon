@@ -125,6 +125,11 @@ enum YieldCmd {
     },
 }
 
+/// Most globals a module may have for [`FiberGlobals`]. Engine builds add TLS-derived globals
+/// over time (22 in 0.750); `Exports::from_llvm` rejects a module above this instead of
+/// silently truncating the snapshot.
+pub(crate) const MAX_GLOBALS: usize = 64;
+
 /// Saved Wasm TLS globals for a suspended fiber (fast 3-word stack slice + full snapshot if
 /// ever migrated across OS threads).
 struct FiberGlobals {
@@ -132,7 +137,7 @@ struct FiberGlobals {
     stack_ptr: u64,
     stack_end: u64,
     stack_base: u64,
-    all: [u64; 16],
+    all: [u64; MAX_GLOBALS],
     count: usize,
 }
 
@@ -140,8 +145,10 @@ impl FiberGlobals {
     #[inline]
     fn save(module: &charon_llvm::LoadedModule) -> Self {
         let ptr = module.thread_globals_ptr();
-        let n = module.num_globals().min(16);
-        let mut all = [0u64; 16];
+        let n = module.num_globals();
+        debug_assert!(n <= MAX_GLOBALS, "checked in Exports::from_llvm");
+        let n = n.min(MAX_GLOBALS);
+        let mut all = [0u64; MAX_GLOBALS];
         // SAFETY: `ptr` points to `num_globals` thread-local `u64` slots.
         unsafe {
             std::ptr::copy_nonoverlapping(ptr, all.as_mut_ptr(), n);

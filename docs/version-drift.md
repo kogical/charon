@@ -11,7 +11,7 @@ An import diff alone is not enough. The host depends on:
 | New imports | Unknown imports are stubbed (`imports.rs`) and return 0 | yes: name + signature |
 | Changed import signatures | `func_wrap` no longer links | yes |
 | Exports | The host calls `fiber_entry`, `_emscripten_thread_init` and others by name | yes: name + signature |
-| Globals | Indices 0–14 are hard-coded (`docs/host.md#module-globals`) | yes: type per index |
+| Globals | Indices 0–7 have fixed meanings (`docs/host.md#module-globals`). Higher ones are TLS offsets the host copies without reading them | yes: type per index |
 | `EM_ASM` blocks | `asmconst.rs` matches source text; an unmatched block returns 0 | yes: FNV-1a hash per block |
 | Struct layouts (fetch, input events, WebGPU descriptors, WebTransport ring) | Not visible in the binary's tables | **no**: only a real run catches these |
 | Server-side protocol | The game server may reject old builds | **no** |
@@ -43,8 +43,8 @@ Only signatures and hashes are committed. The watcher deletes the downloaded bui
 
 `AbiDiff` sorts changes into:
 
-- **Breaking** (`charon-player run` refuses the build): added imports, changed import signatures, removed or changed exports, any change to globals.
-- **Minor** (logged): removed imports, added exports.
+- **Breaking** (`charon-player run` refuses the build): added imports, changed import signatures, removed or changed exports, a change to globals 0–7 (`HOST_FIXED_GLOBALS`), or a global that isn't `mut i32`.
+- **Minor** (logged): removed imports, added exports, `mut i32` globals added or removed at index 8 and up.
 - **`EM_ASM`** (logged, listed in the issue): new or removed block hashes. Minified argument names are part of the source, so a rebuild can change a hash without changing behaviour. Check the block in the issue before porting anything.
 
 ## When the preflight refuses a build
