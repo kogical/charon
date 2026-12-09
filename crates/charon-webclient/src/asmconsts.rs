@@ -28,18 +28,8 @@ fn parse_table(js: &str, start: usize) -> HashMap<u32, String> {
     let b = js.as_bytes();
     let mut out = HashMap::new();
     let mut i = start;
-    loop {
-        let key_start = i;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == key_start || i >= b.len() || b[i] != b':' {
-            break;
-        }
-        let Ok(key) = js[key_start..i].parse::<u32>() else {
-            break;
-        };
-        i += 1;
+    while let Some((key, after)) = parse_key(b, i) {
+        i = after + 1;
         let val_start = i;
         let Some(end) = skip_expr(b, i) else {
             break;
@@ -59,6 +49,35 @@ fn parse_table(js: &str, start: usize) -> HashMap<u32, String> {
         }
     }
     out
+}
+
+/// A numeric object key at `i` followed by `:`, as `(value, index of the ':')`.
+///
+/// Minifiers print keys in their shortest form, so a round address like 9410000 becomes `941e4`.
+fn parse_key(b: &[u8], mut i: usize) -> Option<(u32, usize)> {
+    let digits = |i: &mut usize| {
+        let s = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i - s
+    };
+    let start = i;
+    if digits(&mut i) == 0 {
+        return None;
+    }
+    let mut value: u64 = std::str::from_utf8(&b[start..i]).ok()?.parse().ok()?;
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        let exp_start = i;
+        if digits(&mut i) == 0 {
+            return None;
+        }
+        let exp: u32 = std::str::from_utf8(&b[exp_start..i]).ok()?.parse().ok()?;
+        value = value.checked_mul(10u64.checked_pow(exp)?)?;
+    }
+    (b.get(i) == Some(&b':')).then_some(())?;
+    Some((u32::try_from(value).ok()?, i))
 }
 
 /// Position of the first key of the next `{<digits>:<arrow function>` literal after `from`.
@@ -132,6 +151,16 @@ mod tests {
         assert_eq!(m[&9_165_958], r#"(e,r)=>{console.log("a,b}",e)}"#);
         assert_eq!(m[&9_166_075], "()=>(d.x?1:0)");
         assert_eq!(m[&9_166_919], "e=>`${e},}`");
+    }
+
+    #[test]
+    fn parses_exponent_keys() {
+        // 0.750 minifies the round address 9410000 as `941e4`; parsing must not stop there.
+        let js = "Gr={9409996:()=>1,941e4:()=>{f()},9410002:e=>e};";
+        let m = parse_asm_consts(js);
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[&9_410_000], "()=>{f()}");
+        assert_eq!(m[&9_410_002], "e=>e");
     }
 
     #[test]

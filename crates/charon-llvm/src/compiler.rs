@@ -491,6 +491,12 @@ fn find_linker() -> Option<String> {
 }
 
 /// Compile one chunk of functions into an ELF `.o` file, disposing the `LLVMContext` immediately.
+///
+/// `-O3` chunks are verified after the IR passes. LLVM has shipped optimizer bugs that leave
+/// invalid IR behind (23.1.5's `SLPVectorizerPass` puts a load before the `getelementptr` it
+/// uses in one 0.750 engine function), and codegen then segfaults instead of reporting an
+/// error. A chunk that fails the check is rebuilt with the `WarmO1` pipeline. (The C API's
+/// `LLVMPassBuilderOptionsSetSLPVectorization` doesn't keep SLP out of `default<O3>`.)
 unsafe fn compile_chunk(
     parsed: &ParsedModule,
     stats: &[FuncStats],
@@ -499,6 +505,46 @@ unsafe fn compile_chunk(
     out_obj: &Path,
     config: &CompileConfig,
 ) -> Result<()> {
+    // SAFETY: forwarded from the caller.
+    let outcome = unsafe { compile_chunk_once(parsed, stats, target, chunk, out_obj, config)? };
+    let ChunkOutcome::BrokenAfterPasses(msg) = outcome else {
+        return Ok(());
+    };
+    tracing::warn!(
+        "charon-llvm: LLVM's -O3 passes left invalid IR in chunk {} ({msg}); rebuilding its {} functions at -O1",
+        chunk.id,
+        chunk.def_indices.len()
+    );
+    let fallback = ChunkSpec {
+        id: chunk.id,
+        tier: OptTier::WarmO1,
+        def_indices: chunk.def_indices.clone(),
+    };
+    // SAFETY: as above.
+    match unsafe { compile_chunk_once(parsed, stats, target, &fallback, out_obj, config)? } {
+        ChunkOutcome::Written => Ok(()),
+        ChunkOutcome::BrokenAfterPasses(msg) => {
+            bail!("chunk {} has invalid IR even at -O1: {msg}", chunk.id)
+        }
+    }
+}
+
+/// Result of one [`compile_chunk_once`] attempt.
+enum ChunkOutcome {
+    /// The object file was written.
+    Written,
+    /// LLVM's optimizer produced IR that fails verification; nothing was written.
+    BrokenAfterPasses(String),
+}
+
+unsafe fn compile_chunk_once(
+    parsed: &ParsedModule,
+    stats: &[FuncStats],
+    target: &TargetInfo,
+    chunk: &ChunkSpec,
+    out_obj: &Path,
+    config: &CompileConfig,
+) -> Result<ChunkOutcome> {
     unsafe {
         let ctx = LLVMContextCreate();
         let mod_name = cstr(&format!("cw_chunk_{}", chunk.id));
@@ -508,7 +554,7 @@ unsafe fn compile_chunk(
         let builder = LLVMCreateBuilderInContext(ctx);
 
         let is_hot = chunk.tier == OptTier::HotO3;
-        let compile_res = (|| -> Result<()> {
+        let compile_res = (|| -> Result<ChunkOutcome> {
             let mut cb = ChunkBuilder::new(
                 parsed,
                 ctx,
@@ -582,6 +628,15 @@ unsafe fn compile_chunk(
                     bail!("LLVMRunPasses failed in chunk {}: {msg}", chunk.id);
                 }
             }
+            if is_hot {
+                let mut err: *mut c_char = std::ptr::null_mut();
+                if LLVMVerifyModule(module, LLVMReturnStatusAction, &raw mut err) != 0 {
+                    let msg = take_llvm_message(err);
+                    let first = msg.lines().next().unwrap_or_default().to_owned();
+                    LLVMDisposeTargetMachine(tm);
+                    return Ok(ChunkOutcome::BrokenAfterPasses(first));
+                }
+            }
 
             let obj_c = cstr(&out_obj.to_string_lossy());
             let mut err: *mut c_char = std::ptr::null_mut();
@@ -600,7 +655,7 @@ unsafe fn compile_chunk(
                     take_llvm_message(err)
                 );
             }
-            Ok(())
+            Ok(ChunkOutcome::Written)
         })();
 
         LLVMDisposeBuilder(builder);
