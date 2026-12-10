@@ -15,7 +15,7 @@ just play 2551991523 0 --show-debug              # draw the FPS / frame-time / m
 `charon-player` is the stateless player binary invoked by the core `charon` app, `just` recipes, or CI (not meant for manual end-user invocation). Every path and credential source is passed explicitly:
 
 `charon-player run --cache <PATH> --place <id> [--window] [--screenshot PATH] [--show-debug] [--seconds N] [--client-version version-...] [--allow-abi-drift] [--cookie-stdin | --cookie-file PATH]`. Benchmarking flags (`--present-mode`, `--window-size`, `--import-timing`, `--timeline`, `--wasm-profiler`, `--tracy`) are in [benchmarking.md](benchmarking.md).
-Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
+Before compiling, the build is checked against `compat/baseline.json` ([version-drift.md](version-drift.md)). Logging is `tracing`; `RUST_LOG=charon_host=debug` shows fiber/thread/fetch detail. `charon-player run` writes the same lines (without ANSI colour) to a per-run file in `$XDG_STATE_HOME/com.kogical.charon/logs/` ([app.md](app.md#on-disk-storage-credentials-and-migrations)), so app-launched games leave a log too. Logs must never carry the login cookie: `Net`'s `Debug` hides it, request logs list header names only, and logged URLs and reqwest errors drop the query string (`redact_url`, `reqwest::Error::without_url`). Engine output is target `engine` with a `thread` field (`main`, `t<pthread>`, `t<pthread>/f<fiber>`).
 
 ## Status
 

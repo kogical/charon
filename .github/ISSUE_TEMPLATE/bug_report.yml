@@ -46,5 +46,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Terminal output from the run. Check it for account details before posting.
-      render: text
+      description: |
+        Every game session writes a log file. In Charon, open Settings → Launch and click **Open folder** next to Logs, then drag `latest.log` (the most recent session) into this box. The folder is `~/.local/state/com.kogical.charon/logs/`, or `~/.var/app/com.kogical.charon/.local/state/com.kogical.charon/logs/` for the Flatpak. Logs never contain your login cookie but can show your username.
