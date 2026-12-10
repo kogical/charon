@@ -319,6 +319,21 @@ fn is_generic_global(c: &Change) -> bool {
     idx.is_some_and(|i| i >= HOST_FIXED_GLOBALS) && plain(&c.old) && plain(&c.new)
 }
 
+/// Whether an export change only resizes a table. Emscripten exports `__indirect_function_table`
+/// sized to the build's function count, so its limits change with almost every build. The host
+/// looks the table up by name and indexes it with pointers the engine hands out, never by a fixed
+/// size.
+fn is_table_resize(c: &Change) -> bool {
+    let elem = |t: &Option<String>| {
+        t.as_deref()
+            .and_then(|t| t.strip_prefix("table "))
+            .and_then(|t| t.split_whitespace().next())
+            .map(str::to_owned)
+    };
+    let (old, new) = (elem(&c.old), elem(&c.new));
+    old.is_some() && old == new
+}
+
 /// Differences between a baseline fingerprint and a new one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AbiDiff {
@@ -412,23 +427,30 @@ impl AbiDiff {
     ///
     /// - a new import, which the host can only stub (returns 0);
     /// - an import whose signature changed, which fails to link;
-    /// - a removed or changed export, which the host may call;
+    /// - a removed or changed export, which the host may call (a table that only changed size
+    ///   is minor);
     /// - a change to a global the host hard-codes (below [`HOST_FIXED_GLOBALS`]), or one that
     ///   isn't a `mut i32`.
     #[must_use]
     pub fn breaking(&self) -> Vec<&Change> {
         let imports = self.imports.iter().filter(|c| c.new.is_some());
-        let exports = self.exports.iter().filter(|c| c.old.is_some());
+        let exports = self
+            .exports
+            .iter()
+            .filter(|c| c.old.is_some() && !is_table_resize(c));
         let globals = self.globals.iter().filter(|c| !is_generic_global(c));
         imports.chain(exports).chain(globals).collect()
     }
 
     /// Changes that probably need a look but don't stop the host from running: removed imports,
-    /// new exports, added or removed TLS-derived globals. `EM_ASM` changes are counted separately.
+    /// new exports, resized tables, added or removed TLS-derived globals. `EM_ASM` changes are counted separately.
     #[must_use]
     pub fn minor(&self) -> Vec<&Change> {
         let imports = self.imports.iter().filter(|c| c.new.is_none());
-        let exports = self.exports.iter().filter(|c| c.old.is_none());
+        let exports = self
+            .exports
+            .iter()
+            .filter(|c| c.old.is_none() || is_table_resize(c));
         let globals = self.globals.iter().filter(|c| is_generic_global(c));
         imports.chain(exports).chain(globals).collect()
     }
@@ -540,5 +562,27 @@ mod tests {
             breaking,
             ["~ global 3: mut i32 → mut i64", "+ global 17: f64"]
         );
+    }
+
+    #[test]
+    fn table_resize_is_minor() {
+        let table = |t: &str| {
+            sample(
+                &WAT.replace(
+                    "(func $g (param f32))",
+                    &format!("{t} (func $g (param f32))"),
+                ),
+                &[],
+            )
+        };
+        let base = table(r#"(table (export "t") 10 10 funcref)"#);
+        let d = AbiDiff::between(&base, &table(r#"(table (export "t") 9 9 funcref)"#));
+        assert_eq!(d.breaking(), Vec::<&Change>::new());
+        let minor: Vec<String> = d.minor().iter().map(ToString::to_string).collect();
+        assert_eq!(minor, ["~ t: table funcref 10..10 → table funcref 9..9"]);
+
+        // A different element type still breaks.
+        let d = AbiDiff::between(&base, &table(r#"(table (export "t") 10 10 externref)"#));
+        assert_eq!(d.breaking().len(), 1);
     }
 }

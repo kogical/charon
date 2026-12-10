@@ -44,7 +44,7 @@ Only signatures and hashes are committed. The watcher deletes the downloaded bui
 `AbiDiff` sorts changes into:
 
 - **Breaking** (`charon-player run` refuses the build): added imports, changed import signatures, removed or changed exports, a change to globals 0–7 (`HOST_FIXED_GLOBALS`), or a global that isn't `mut i32`.
-- **Minor** (logged): removed imports, added exports, `mut i32` globals added or removed at index 8 and up.
+- **Minor** (logged): removed imports, added exports, an exported table that only changed size, `mut i32` globals added or removed at index 8 and up. Emscripten sizes `__indirect_function_table` to the build's function count, so its limits change with almost every build; the host looks it up by name and only indexes it with pointers the engine hands out.
 - **`EM_ASM`** (logged, listed in the issue): new or removed block hashes. Minified argument names are part of the source, so a rebuild can change a hash without changing behaviour. Check the block in the issue before porting anything.
 
 ## When the preflight refuses a build
