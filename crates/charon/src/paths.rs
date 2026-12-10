@@ -57,6 +57,11 @@ pub(crate) fn secrets_dir() -> PathBuf {
     data_dir().join("secrets")
 }
 
+/// User config directory (`$XDG_CONFIG_HOME`, default `~/.config`), home of `mimeapps.list`.
+pub(crate) fn xdg_config_home() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", &[".config"])
+}
+
 /// Per-user Freedesktop `.desktop` entries directory (`$XDG_DATA_HOME/applications`).
 pub(crate) fn xdg_applications_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", &[".local", "share"]).join("applications")

@@ -34,8 +34,12 @@ pub enum StatusEvent {
     },
     /// Patching `WebClient.wasm` global exports before compilation.
     PatchingWasm,
-    /// Compiling `WebClient.wasm` with Cranelift AOT.
-    CompilingWasm { wasm_bytes: u64, threads: usize },
+    /// Compiling `WebClient.wasm` ahead of time with `backend` (after any LLVM fallback).
+    CompilingWasm {
+        wasm_bytes: u64,
+        threads: usize,
+        backend: crate::BackendKind,
+    },
     /// `WebClient.wasm` is compiled or loaded from `.cwasm` cache.
     WasmReady { elapsed_ms: u64, cached: bool },
     /// A WebGPU shader module was compiled.
@@ -73,10 +77,12 @@ impl StatusEvent {
             Self::CompilingWasm {
                 wasm_bytes,
                 threads,
+                backend,
             } => serde_json::json!({
                 "event": "compiling_wasm",
                 "wasm_bytes": wasm_bytes,
                 "threads": threads,
+                "backend": backend.to_string(),
             }),
             Self::WasmReady { elapsed_ms, cached } => serde_json::json!({
                 "event": "wasm_ready",

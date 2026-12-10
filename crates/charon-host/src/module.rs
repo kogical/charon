@@ -219,6 +219,7 @@ pub fn load_or_compile(
     crate::status::emit(&crate::status::StatusEvent::CompilingWasm {
         wasm_bytes: wasm.len() as u64,
         threads,
+        backend: crate::BackendKind::Wasmtime,
     });
     tracing::info!(
         "compiling {} ({} MB); this takes a while the first time",
