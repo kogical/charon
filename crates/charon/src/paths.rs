@@ -38,6 +38,15 @@ pub(crate) fn cache_dir() -> PathBuf {
     xdg_dir("XDG_CACHE_HOME", &[".cache"]).join(APP_ID)
 }
 
+/// Player log files: `$XDG_STATE_HOME/com.kogical.charon/logs`
+/// (default `~/.local/state/com.kogical.charon/logs`). `charon-player run` writes one file per run
+/// there plus a `latest.log` link; keep the two in sync.
+pub(crate) fn logs_dir() -> PathBuf {
+    xdg_dir("XDG_STATE_HOME", &[".local", "state"])
+        .join(APP_ID)
+        .join("logs")
+}
+
 /// Embedded Turso state database: `$XDG_DATA_HOME/com.kogical.charon/state.db`.
 pub(crate) fn state_db_path() -> PathBuf {
     data_dir().join("state.db")
@@ -46,6 +55,11 @@ pub(crate) fn state_db_path() -> PathBuf {
 /// Directory holding per-account `.ROBLOSECURITY` files (mode `0700`).
 pub(crate) fn secrets_dir() -> PathBuf {
     data_dir().join("secrets")
+}
+
+/// User config directory (`$XDG_CONFIG_HOME`, default `~/.config`), home of `mimeapps.list`.
+pub(crate) fn xdg_config_home() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", &[".config"])
 }
 
 /// Per-user Freedesktop `.desktop` entries directory (`$XDG_DATA_HOME/applications`).
