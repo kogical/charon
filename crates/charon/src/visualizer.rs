@@ -340,6 +340,8 @@ pub(crate) enum WasmBuildVisual {
     Compiling {
         wasm_bytes: u64,
         threads: usize,
+        /// Compiled with LLVM rather than Wasmtime (Cranelift).
+        llvm: bool,
         started_at: Instant,
     },
     Ready {
@@ -388,6 +390,7 @@ impl WasmBuildVisual {
                 wasm_bytes,
                 threads,
                 started_at,
+                ..
             } => {
                 let mb = *wasm_bytes as f64 / (1024. * 1024.);
                 let secs = started_at.elapsed().as_secs_f64();

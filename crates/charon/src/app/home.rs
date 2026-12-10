@@ -717,13 +717,18 @@ impl Manager {
                 WasmBuildVisual::Compiling {
                     wasm_bytes,
                     threads,
+                    llvm,
                     ..
                 } => {
                     #[expect(clippy::cast_precision_loss, reason = "byte display formatting")]
                     let mb = *wasm_bytes as f64 / (1024. * 1024.);
                     (
                         format!("{mb:.1} MB of wasm").into(),
-                        "Cranelift AOT across ",
+                        if *llvm {
+                            "LLVM AOT across "
+                        } else {
+                            "Cranelift AOT across "
+                        },
                         Some(format!("{threads} threads").into()),
                     )
                 }

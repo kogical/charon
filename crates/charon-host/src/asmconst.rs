@@ -86,7 +86,6 @@ fn classify_src(src: &str) -> AsmConstKind {
         || (has("getRandomValue") && has("getRandomValues"))
         || has("wasmOffsetConverter")
         || has("[FMOD] DSP buffer size override")
-        || has("waitForAudioWorklet")
     {
         AsmConstKind::Noop
     } else if has("performance.now()") {
@@ -129,6 +128,10 @@ fn classify_src(src: &str) -> AsmConstKind {
         AsmConstKind::AudioSuspend
     } else if has("mContext.resume()") {
         AsmConstKind::AudioResume
+    } else if has("waitForAudioWorklet") {
+        // Only the block defining `window.waitForAudioWorklet` gets here. The block that connects
+        // the worklet node also calls it, so it must be matched as `AudioConnect` above first.
+        AsmConstKind::Noop
     } else if has("AudioContext")
         || has("mContext")
         || has("context.")
@@ -463,4 +466,24 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
         }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression: the connect block also mentions `waitForAudioWorklet`. Classifying it as a
+    /// no-op left the output stream unstarted, so games had no sound.
+    #[test]
+    fn worklet_connect_is_not_a_noop() {
+        let connect = "()=>{mStartInterval=waitForAudioWorklet(function(){return \
+                       mWorkletNode===null&&mModulePolling},function(){mWorkletNode&&\
+                       (mWorkletNode.connect(mContext.destination),mWorkletNodeConnected=!0)})}";
+        assert!(matches!(classify_src(connect), AsmConstKind::AudioConnect));
+
+        let define = "()=>{window.waitForAudioWorklet=function(e,r){var t=null;if(e())\
+                      t=setInterval(function(){e()||(r(),clearInterval(t))},50);else return \
+                      r(),null;return t}}";
+        assert!(matches!(classify_src(define), AsmConstKind::Noop));
+    }
 }

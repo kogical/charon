@@ -159,7 +159,7 @@ impl Net {
         tracing::debug!(
             "http {} {} headers=[{}]",
             method,
-            req.url,
+            redact_url(&req.url),
             req.headers
                 .iter()
                 .map(|(k, _)| k.as_str())
@@ -169,6 +169,8 @@ impl Net {
         let resp = rb
             .send()
             .await
+            // reqwest's message embeds the full URL, query string included.
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("{method} {}", redact_url(&req.url)))?;
         let status = resp.status();
         let final_url = resp.url().to_string();
@@ -183,11 +185,16 @@ impl Net {
                 )
             })
             .collect();
-        let body = resp.bytes().await?.to_vec();
+        let body = resp
+            .bytes()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("{method} {}", redact_url(&req.url)))?
+            .to_vec();
         tracing::debug!(
             "http {} {} -> {} ({} bytes)",
             method,
-            req.url,
+            redact_url(&req.url),
             status.as_u16(),
             body.len()
         );
@@ -260,6 +267,7 @@ impl Net {
             .get(url)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .with_context(|| format!("GET {}", redact_url(url)))?;
         let status = resp.status();
         if !status.is_success() {
@@ -270,7 +278,12 @@ impl Net {
         let mut downloaded: u64 = 0;
         let mut last_report = std::time::Instant::now();
         on_progress(0, total);
-        while let Some(chunk) = resp.chunk().await? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("GET {}", redact_url(url)))?
+        {
             body.extend_from_slice(&chunk);
             downloaded += chunk.len() as u64;
             if last_report.elapsed() >= Duration::from_millis(50) {
@@ -301,6 +314,24 @@ pub fn redact_url(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_hides_cookie() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let net = Net::new(rt.handle().clone(), Some("SECRET-COOKIE-VALUE".into())).unwrap();
+        let shown = format!("{net:?}");
+        assert!(!shown.contains("SECRET-COOKIE-VALUE"), "{shown}");
+    }
+
+    #[test]
+    fn redacts_query() {
+        assert_eq!(
+            redact_url("https://assetdelivery.roblox.com/v1/asset?id=1&token=x"),
+            "https://assetdelivery.roblox.com/v1/asset"
+        );
+    }
 
     #[test]
     fn cookie_hosts() {

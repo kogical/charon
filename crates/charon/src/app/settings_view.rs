@@ -384,6 +384,22 @@ impl Manager {
 
         let data_display = self.data_dir.display().to_string();
         let cache_display = self.cache_dir.display().to_string();
+        let logs_dir = crate::paths::logs_dir();
+        let logs_display = logs_dir.display().to_string();
+        let logs_control = div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.))
+            .child(meta(logs_display).text_color(theme::ink_soft()))
+            .child(secondary_button("open-logs").child("Open folder").on_click(
+                move |_: &ClickEvent, _, _| {
+                    let _ = std::fs::create_dir_all(&logs_dir);
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(&logs_dir)
+                        .spawn();
+                },
+            ));
 
         let rows = div()
             .flex()
@@ -458,6 +474,19 @@ impl Manager {
                         "XDG cache directory holding downloaded builds, compiled modules, and assets.",
                         Some("--cache"),
                         meta(cache_display).text_color(theme::ink_soft()),
+                    )),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::line())
+                    .py(px(24.))
+                    .child(inspector_row(
+                        "Logs",
+                        "One log file per game session (the last 10 are kept). latest.log is the \
+                         most recent; attach it when you report a bug.",
+                        None,
+                        logs_control,
                     )),
             );
 

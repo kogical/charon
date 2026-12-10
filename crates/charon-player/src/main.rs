@@ -168,8 +168,15 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
+/// Where a formatted log chunk goes: the terminal (may carry ANSI colour) or the run's log file.
+#[derive(Clone, Copy)]
+enum Sink {
+    Stdout,
+    File,
+}
+
 enum LogMsg {
-    Bytes(Vec<u8>),
+    Bytes(Sink, Vec<u8>),
     Flush(std::sync::mpsc::SyncSender<()>),
 }
 
@@ -177,12 +184,14 @@ static LOG_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<LogMsg>> =
     std::sync::OnceLock::new();
 
 #[derive(Clone)]
-struct NonBlockingStdout {
+struct NonBlockingLog {
     tx: std::sync::mpsc::SyncSender<LogMsg>,
+    sink: Sink,
 }
 
 struct NonBlockingWriter {
     tx: std::sync::mpsc::SyncSender<LogMsg>,
+    sink: Sink,
     buf: Vec<u8>,
 }
 
@@ -195,7 +204,7 @@ impl std::io::Write for NonBlockingWriter {
     fn flush(&mut self) -> std::io::Result<()> {
         if !self.buf.is_empty() {
             let chunk = std::mem::take(&mut self.buf);
-            let _ = self.tx.send(LogMsg::Bytes(chunk));
+            let _ = self.tx.send(LogMsg::Bytes(self.sink, chunk));
         }
         Ok(())
     }
@@ -207,18 +216,19 @@ impl Drop for NonBlockingWriter {
     }
 }
 
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for NonBlockingStdout {
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for NonBlockingLog {
     type Writer = NonBlockingWriter;
 
     fn make_writer(&'a self) -> Self::Writer {
         NonBlockingWriter {
             tx: self.tx.clone(),
+            sink: self.sink,
             buf: Vec::with_capacity(256),
         }
     }
 }
 
-/// Wait for the background stdout logger to drain before `_exit` bypasses `Drop`.
+/// Wait for the background logger to drain before `_exit` bypasses `Drop`.
 fn flush_logs() {
     if let Some(tx) = LOG_TX.get() {
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
@@ -228,7 +238,65 @@ fn flush_logs() {
     }
 }
 
-fn spawn_stdout_writer() -> NonBlockingStdout {
+/// Log files kept in [`log_dir`]; older ones are deleted at start-up.
+const KEEP_LOG_FILES: usize = 10;
+
+/// `$XDG_STATE_HOME/com.kogical.charon/logs` (default `~/.local/state/com.kogical.charon/logs`).
+/// The `charon` app shows and opens the same directory.
+fn log_dir() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("state"))
+        })?;
+    Some(state.join("com.kogical.charon").join("logs"))
+}
+
+/// Create this run's log file (`player-<unix secs>-<pid>.log`), point `latest.log` at it, and
+/// delete all but the newest [`KEEP_LOG_FILES`]. Logging to a file is best effort: any failure
+/// returns `None` and the run continues with terminal output only.
+fn open_log_file() -> Option<(PathBuf, std::fs::File)> {
+    let dir = log_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let path = dir.join(format!("player-{secs}-{}.log", std::process::id()));
+    let file = std::fs::File::create(&path).ok()?;
+
+    let latest = dir.join("latest.log");
+    let _ = std::fs::remove_file(&latest);
+    if let Some(name) = path.file_name() {
+        let _ = std::os::unix::fs::symlink(name, &latest);
+    }
+
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "log")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("player-"))
+        })
+        .collect();
+    // Names sort by start time (fixed-width unix seconds until 2286).
+    old.sort();
+    let excess = old.len().saturating_sub(KEEP_LOG_FILES);
+    for p in old.into_iter().take(excess) {
+        let _ = std::fs::remove_file(p);
+    }
+    Some((path, file))
+}
+
+/// Spawn the thread that writes log chunks to stdout and to `file`, so engine threads never
+/// block on a slow terminal or disk.
+fn spawn_log_writer(mut file: Option<std::fs::File>) -> std::sync::mpsc::SyncSender<LogMsg> {
     use std::io::Write as _;
     let (tx, rx) = std::sync::mpsc::sync_channel::<LogMsg>(4096);
     let _ = LOG_TX.set(tx.clone());
@@ -236,37 +304,53 @@ fn spawn_stdout_writer() -> NonBlockingStdout {
         .name("charon-log".into())
         .spawn(move || {
             let stdout = std::io::stdout();
-            let mut scratch = Vec::with_capacity(64 * 1024);
+            let mut to_stdout = Vec::with_capacity(64 * 1024);
+            let mut to_file = Vec::with_capacity(64 * 1024);
             let mut flush_waiters = Vec::new();
             while let Ok(msg) = rx.recv() {
-                scratch.clear();
+                to_stdout.clear();
+                to_file.clear();
                 flush_waiters.clear();
-                match msg {
-                    LogMsg::Bytes(bytes) => scratch.extend_from_slice(&bytes),
-                    LogMsg::Flush(done) => flush_waiters.push(done),
-                }
+                take_log_msg(msg, &mut flush_waiters, &mut to_stdout, &mut to_file);
                 while let Ok(next) = rx.try_recv() {
-                    match next {
-                        LogMsg::Bytes(b) => scratch.extend_from_slice(&b),
-                        LogMsg::Flush(done) => flush_waiters.push(done),
-                    }
+                    take_log_msg(next, &mut flush_waiters, &mut to_stdout, &mut to_file);
                 }
-                if !scratch.is_empty() || !flush_waiters.is_empty() {
+                if !to_stdout.is_empty() || !flush_waiters.is_empty() {
                     let mut out = stdout.lock();
-                    if !scratch.is_empty() {
-                        let _ = out.write_all(&scratch);
-                    }
+                    let _ = out.write_all(&to_stdout);
                     let _ = out.flush();
+                }
+                if let Some(f) = file.as_mut()
+                    && (!to_file.is_empty() || !flush_waiters.is_empty())
+                {
+                    let _ = f.write_all(&to_file);
+                    let _ = f.flush();
                 }
                 for done in flush_waiters.drain(..) {
                     let _ = done.send(());
                 }
             }
         });
-    NonBlockingStdout { tx }
+    tx
 }
 
-fn init_tracing(tracy: bool) -> anyhow::Result<()> {
+/// Sort one queued [`LogMsg`] into the stdout buffer, the file buffer or the flush waiters.
+fn take_log_msg(
+    msg: LogMsg,
+    waiters: &mut Vec<std::sync::mpsc::SyncSender<()>>,
+    to_stdout: &mut Vec<u8>,
+    to_file: &mut Vec<u8>,
+) {
+    match msg {
+        LogMsg::Bytes(Sink::Stdout, b) => to_stdout.extend_from_slice(&b),
+        LogMsg::Bytes(Sink::File, b) => to_file.extend_from_slice(&b),
+        LogMsg::Flush(done) => waiters.push(done),
+    }
+}
+
+/// Log to stdout and, for `log_to_file`, to a per-run file under [`log_dir`].
+fn init_tracing(tracy: bool, log_to_file: bool) -> anyhow::Result<()> {
+    use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -276,20 +360,48 @@ fn init_tracing(tracy: bool) -> anyhow::Result<()> {
     if tracy {
         filter = filter.add_directive(format!("{}=trace", charon_host::prof::TARGET).parse()?);
     }
+    let log_file = log_to_file.then(open_log_file).flatten();
+    let (log_path, file) = log_file.map_or((None, None), |(p, f)| (Some(p), Some(f)));
+    let tx = spawn_log_writer(file);
     let fmt = tracing_subscriber::fmt::layer()
-        .with_writer(spawn_stdout_writer())
+        .with_writer(NonBlockingLog {
+            tx: tx.clone(),
+            sink: Sink::Stdout,
+        })
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()));
-    let registry = tracing_subscriber::registry().with(filter).with(fmt);
+    let file_fmt = log_path.is_some().then(|| {
+        tracing_subscriber::fmt::layer()
+            .with_writer(NonBlockingLog {
+                tx,
+                sink: Sink::File,
+            })
+            .with_ansi(false)
+            .boxed()
+    });
+    let registry = tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt)
+        .with(file_fmt);
     #[cfg(feature = "tracy")]
     if tracy {
         registry.with(tracing_tracy::TracyLayer::default()).init();
-        return Ok(());
+    } else {
+        registry.init();
     }
     #[cfg(not(feature = "tracy"))]
-    if tracy {
-        anyhow::bail!("--tracy needs a build with `--features tracy`");
+    {
+        if tracy {
+            anyhow::bail!("--tracy needs a build with `--features tracy`");
+        }
+        registry.init();
     }
-    registry.init();
+    if let Some(p) = &log_path {
+        tracing::info!(
+            "charon-player {} logging to {}",
+            env!("CARGO_PKG_VERSION"),
+            p.display()
+        );
+    }
     Ok(())
 }
 
@@ -317,13 +429,13 @@ fn llvm_check() {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let (tracy, timeline) = match &cli.command {
+    let (tracy, timeline, is_run) = match &cli.command {
         Command::Run {
             tracy, timeline, ..
-        } => (*tracy, timeline.clone()),
-        _ => (false, None),
+        } => (*tracy, timeline.clone(), true),
+        _ => (false, None, false),
     };
-    init_tracing(tracy)?;
+    init_tracing(tracy, is_run)?;
     if let Some(path) = timeline {
         charon_host::timeline::start(&path)
             .with_context(|| format!("creating timeline {}", path.display()))?;

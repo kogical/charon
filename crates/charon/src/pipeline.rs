@@ -85,6 +85,9 @@ pub(crate) enum CharonStatusEvent {
     CompilingWasm {
         wasm_bytes: u64,
         threads: usize,
+        /// `llvm` or `wasmtime`; missing from older players.
+        #[serde(default)]
+        backend: Option<String>,
     },
     WasmReady {
         elapsed_ms: u64,
