@@ -1,5 +1,5 @@
 {
-  "version": "version-a18da18acb61485c",
+  "version": "version-caf746c043ce4ed8",
   "imports": {
     "env.HaveOffsetConverter": "fn() -> i32",
     "env.RBX_restoreWasmStackTraceLimit": "fn(f64) -> ()",
@@ -395,7 +395,7 @@
     "FMOD_JS_MixerFastpathFunction": "fn(i32) -> ()",
     "FMOD_JS_MixerSlowpathFunction": "fn() -> ()",
     "__getTypeName": "fn(i32) -> i32",
-    "__indirect_function_table": "table funcref 163541..163541",
+    "__indirect_function_table": "table funcref 163415..163415",
     "__main_argc_argv": "fn(i32, i32) -> i32",
     "__set_thread_state": "fn(i32, i32, i32, i32) -> ()",
     "__trap": "fn() -> ()",
@@ -479,13 +479,6 @@
     "wgpuDeviceAddRef": "fn(i32) -> ()"
   },
   "globals": [
-    "mut i32",
-    "mut i32",
-    "mut i32",
-    "mut i32",
-    "mut i32",
-    "mut i32",
-    "mut i32",
     "mut i32",
     "mut i32",
     "mut i32",
