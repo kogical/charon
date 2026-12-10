@@ -38,6 +38,15 @@ pub(crate) fn cache_dir() -> PathBuf {
     xdg_dir("XDG_CACHE_HOME", &[".cache"]).join(APP_ID)
 }
 
+/// Player log files: `$XDG_STATE_HOME/com.kogical.charon/logs`
+/// (default `~/.local/state/com.kogical.charon/logs`). `charon-player run` writes one file per run
+/// there plus a `latest.log` link; keep the two in sync.
+pub(crate) fn logs_dir() -> PathBuf {
+    xdg_dir("XDG_STATE_HOME", &[".local", "state"])
+        .join(APP_ID)
+        .join("logs")
+}
+
 /// Embedded Turso state database: `$XDG_DATA_HOME/com.kogical.charon/state.db`.
 pub(crate) fn state_db_path() -> PathBuf {
     data_dir().join("state.db")

@@ -361,13 +361,14 @@ pub(crate) fn register(r: &mut Reg<'_>) -> wasmtime::Result<()> {
             }
             Ok(data) => {
                 tracing::warn!(
-                    "[FS] size mismatch for {url}: expected={size} got={}",
+                    "[FS] size mismatch for {}: expected={size} got={}",
+                    redact_url(&url),
                     data.len()
                 );
                 Ok(-1)
             }
             Err(e) => {
-                tracing::warn!("[FS] fetch failed: {url}: {e:#}");
+                tracing::warn!("[FS] fetch failed: {}: {e:#}", redact_url(&url));
                 Ok(-1)
             }
         }

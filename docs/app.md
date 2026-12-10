@@ -41,6 +41,7 @@ The app tracks two builds (`versions.rs`): the current one and the one it replac
 | Embedded Turso state DB (`state.db`: preferences, client version slots, multi-account metadata) | `$XDG_DATA_HOME/com.kogical.charon/state.db` |
 | Per-account `.ROBLOSECURITY` cookies (dir `0700`, files `0600`; never stored in `state.db`) | `$XDG_DATA_HOME/com.kogical.charon/secrets/<user_id>` |
 | Shared caches (`webclient/`, `compiled/`, `opfs/`, `ixp-settings.json`) | `$XDG_CACHE_HOME/com.kogical.charon/` |
+| Player logs (`player-<unix secs>-<pid>.log` per `charon-player run`, newest 10 kept, `latest.log` links the newest; Settings → Launch → **Logs** opens the folder) | `$XDG_STATE_HOME/com.kogical.charon/logs/` |
 | Desktop entries (`com.kogical.charon.desktop` for the app, `com.kogical.charon.player.desktop` with `NoDisplay=true` for the game window) | `$XDG_DATA_HOME/applications/` |
 
 Database schema changes live as numbered SQL files in `crates/charon/migrations/` (embedded via `include_str!`), tracked in `schema_migrations` and applied transactionally on open.
