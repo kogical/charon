@@ -1,14 +1,10 @@
 {
-  "baseline": "version-a18da18acb61485c",
+  "baseline": "version-caf746c043ce4ed8",
   "versions": [
     {
       "version": "version-caf746c043ce4ed8",
-      "client_version": "0.750.0.7502041",
-      "status": "abi-changed",
-      "checked": "2026-12-10",
-      "against": "version-a18da18acb61485c",
-      "summary": "1 breaking, 7 minor",
-      "issue": "https://github.com/kogical/charon/issues/22"
+      "status": "verified",
+      "checked": "2026-12-10"
     },
     {
       "version": "version-a18da18acb61485c",
