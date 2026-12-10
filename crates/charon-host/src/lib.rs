@@ -221,6 +221,7 @@ pub fn compile_llvm_aot(
         crate::status::emit(&crate::status::StatusEvent::CompilingWasm {
             wasm_bytes: wasm_bytes_len,
             threads: llvm_cfg.workers,
+            backend: crate::BackendKind::Llvm,
         });
         let report = charon_llvm::compile_module_to_so(&parsed, &so_path, &llvm_cfg)
             .map_err(|e| wasmtime::format_err!("{e:#}"))?;

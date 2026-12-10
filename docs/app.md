@@ -44,6 +44,8 @@ The app tracks two builds (`versions.rs`): the current one and the one it replac
 | Player logs (`player-<unix secs>-<pid>.log` per `charon-player run`, newest 10 kept, `latest.log` links the newest; Settings → Launch → **Logs** opens the folder) | `$XDG_STATE_HOME/com.kogical.charon/logs/` |
 | Desktop entries (`com.kogical.charon.desktop` for the app, `com.kogical.charon.player.desktop` with `NoDisplay=true` for the game window) | `$XDG_DATA_HOME/applications/` |
 
+**Browser launcher** (Settings → Launch, `protocol.rs`) writes `com.kogical.charon.desktop` with the `roblox-player:`/`roblox:` MIME types and makes it the default with `xdg-mime default`. Its `Exec=` is `$APPIMAGE` when running from an AppImage (`current_exe()` there is a temporary mount that vanishes on exit), else the executable. The registered check reads `[Default Applications]` from the user `mimeapps.list` files in spec order and also requires the entry's `Exec=` to match this install; it doesn't trust `xdg-mime query`, which on KDE without `qtpaths` answers from a different lookup than `xdg-mime default` writes.
+
 Database schema changes live as numbered SQL files in `crates/charon/migrations/` (embedded via `include_str!`), tracked in `schema_migrations` and applied transactionally on open.
 
 ## Invoking the player (`charon-player`)

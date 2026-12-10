@@ -384,6 +384,7 @@ impl Manager {
                     visual: StepVisual::Wasm(WasmBuildVisual::Compiling {
                         wasm_bytes: 54_945_000,
                         threads: 16,
+                        llvm: true,
                         started_at: Instant::now()
                             .checked_sub(Duration::from_millis(14_200))
                             .unwrap_or_else(Instant::now),
@@ -1464,10 +1465,12 @@ impl Manager {
             CharonStatusEvent::CompilingWasm {
                 wasm_bytes,
                 threads,
+                ref backend,
             } => {
                 pipe.visual = StepVisual::Wasm(WasmBuildVisual::Compiling {
                     wasm_bytes,
                     threads,
+                    llvm: backend.as_deref() == Some("llvm"),
                     started_at: Instant::now(),
                 });
             }
