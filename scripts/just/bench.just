@@ -51,3 +51,9 @@ bench-setup client *args='':
 [group('bench')]
 bench-weblox-fetch:
     scripts/bash/weblox-fetch.sh
+
+# charon vs Sober in a real game (default Brookhaven RP), frame times from MangoHud, median of 3 passes
+[group('bench')]
+bench-game *args='':
+    cargo build --profile profiling -p charon-player
+    node scripts/js/bench-game.mjs {{args}}

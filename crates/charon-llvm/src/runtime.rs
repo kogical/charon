@@ -114,7 +114,7 @@ impl LinearMemory {
             return 0;
         }
         let a = addr as usize;
-        if a.checked_add(4).is_none_or(|e| e > self.bytes) {
+        if a.checked_add(4).is_none_or(|e| e > self.bytes) || !may_have_waiters(addr) {
             return 0;
         }
         let ptr = unsafe { self.base.add(a).cast::<u32>() };
@@ -148,6 +148,7 @@ impl LinearMemory {
         }
         // SAFETY: aligned and in bounds of shared linear memory.
         let ptr = unsafe { self.base.add(a).cast::<AtomicU32>() };
+        let _waiter = WaiterGuard::new(addr);
         if unsafe { (*ptr).load(Ordering::SeqCst) } != expected {
             return Ok(1);
         }
@@ -299,6 +300,39 @@ unsafe extern "C-unwind" fn rt_data_drop(ctx_ptr: *const c_void, seg_idx: u32) {
     }
 }
 
+/// Threads currently blocked in a futex wait, bucketed by address, so `notify` can skip the
+/// `FUTEX_WAKE` syscall when nobody waits. Waiters bump their bucket before the kernel re-checks
+/// the value, and notifiers read it after a `SeqCst` fence, so a wake is never lost; colliding
+/// addresses only cost a spare syscall.
+static FUTEX_WAITERS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+
+fn waiter_bucket(addr: u32) -> &'static AtomicU32 {
+    &FUTEX_WAITERS[(addr as usize >> 2) & 255]
+}
+
+/// Registers a waiter on `addr` for as long as it lives.
+struct WaiterGuard(&'static AtomicU32);
+
+impl WaiterGuard {
+    fn new(addr: u32) -> Self {
+        let b = waiter_bucket(addr);
+        b.fetch_add(1, Ordering::SeqCst);
+        Self(b)
+    }
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether a thread may be waiting on `addr` (false means a wake would be a no-op).
+fn may_have_waiters(addr: u32) -> bool {
+    std::sync::atomic::fence(Ordering::SeqCst);
+    waiter_bucket(addr).load(Ordering::SeqCst) != 0
+}
+
 /// Direct Linux `FUTEX_WAIT_PRIVATE` for `memory.atomic.wait32`.
 /// Returns 0 (`ok`), 1 (`not-equal`), or 2 (`timed-out`).
 unsafe extern "C-unwind" fn rt_atomic_wait32(
@@ -318,6 +352,7 @@ unsafe extern "C-unwind" fn rt_atomic_wait32(
     }
     // SAFETY: aligned and in bounds.
     let ptr = unsafe { ctx.mem_base.add(a).cast::<AtomicU32>() };
+    let _waiter = WaiterGuard::new(addr);
     if unsafe { (*ptr).load(Ordering::SeqCst) } != expected as u32 {
         return 1; // not-equal
     }
@@ -397,7 +432,7 @@ unsafe extern "C-unwind" fn rt_atomic_notify(ctx_ptr: *const c_void, addr: u32, 
     if a.checked_add(4).is_none_or(|e| e > ctx.mem_bytes) {
         unsafe { charon_trap(TRAP_OUT_OF_BOUNDS_MEMORY) };
     }
-    if count == 0 {
+    if count == 0 || !may_have_waiters(addr) {
         return 0;
     }
     // SAFETY: valid aligned `u32` address in private anonymous linear memory.
@@ -504,6 +539,19 @@ impl LoadedModule {
         // SAFETY: loading our freshly compiled or cached AOT shared library.
         let lib = unsafe { Library::new(so_path) }
             .with_context(|| format!("dlopen {}", so_path.display()))?;
+        if std::env::var("CHARON_LLVM_HUGETEXT").map_or(true, |v| v != "0") {
+            // SAFETY: freshly loaded; no thread runs its code yet.
+            let res = unsafe {
+                let anchor = *lib
+                    .get::<unsafe extern "C" fn() -> *mut u64>(b"__cw_globals_ptr\0")
+                    .context("__cw_globals_ptr")?;
+                crate::hugetext::remap_hot_text(so_path, anchor as *const c_void)
+            };
+            match res {
+                Ok(n) => tracing::info!("hot text on huge pages: {} MiB", n >> 20),
+                Err(e) => tracing::warn!("hot text stays on 4 KiB pages: {e:#}"),
+            }
+        }
         crate::profile::maybe_start_profiler(so_path, parsed.num_imports(), parsed.num_defined());
 
         let rt_ctx = Box::new(RuntimeContext::new(&memory, parsed));
