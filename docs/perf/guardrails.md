@@ -14,7 +14,7 @@ How it went wrong once: aggressive float fast-math in the LLVM backend made `tow
 
 - Floats: FMA contraction (`contract`) only. Never `reassoc`, `arcp`, `nsz`, `nnan` or `afn`: they change physics results. `CompileConfig` keeps fast-math off by default.
 - Keep shipped code version-independent: no hard-coded `WebClient.wasm` function indices. Hot-function selection must work on a build nobody has profiled.
-- Prove codegen changes with `cargo test -p charon-llvm --test differential` and a parity check, not FPS alone.
+- Prove codegen changes with `cargo test -p charon-llvm --test differential --test fuzz` and a parity check, not FPS alone.
 
 ## Benchmark hygiene
 

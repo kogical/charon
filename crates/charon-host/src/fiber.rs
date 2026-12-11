@@ -517,6 +517,169 @@ mod tests {
         handle.join().unwrap();
     }
 
+    /// What the running fiber does next.
+    #[derive(Debug, Clone, Copy)]
+    enum Cmd {
+        /// `transfer(me, to)`: park me, resume `to` with my id.
+        Transfer(u32),
+        /// `destroy(id)`: resume `id` with [`Resume::Die`].
+        Destroy(u32),
+    }
+
+    /// Something the running fiber saw, in the order they happen (one fiber runs at a time).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Event {
+        Woke { fiber: u32, from: u32 },
+        TransferFailed { fiber: u32, to: u32 },
+        Destroyed { fiber: u32, target: u32, ok: bool },
+    }
+
+    const FIBERS: u32 = 4;
+
+    /// The glue's view: which fibers are parked, and who runs.
+    fn model(cmds: &[Cmd]) -> (Vec<Event>, Vec<u32>) {
+        let mut parked: Vec<u32> = (2..=FIBERS).collect();
+        let mut running = 1;
+        let mut log = vec![Event::Woke { fiber: 1, from: 0 }];
+        let mut killed = Vec::new();
+        for &c in cmds {
+            match c {
+                Cmd::Transfer(to) => {
+                    if let Some(i) = parked.iter().position(|&p| p == to) {
+                        parked[i] = running;
+                        log.push(Event::Woke {
+                            fiber: to,
+                            from: running,
+                        });
+                        running = to;
+                    } else {
+                        log.push(Event::TransferFailed { fiber: running, to });
+                    }
+                }
+                Cmd::Destroy(target) => {
+                    let ok = parked
+                        .iter()
+                        .position(|&p| p == target)
+                        .map(|i| parked.remove(i));
+                    killed.extend(ok);
+                    log.push(Event::Destroyed {
+                        fiber: running,
+                        target,
+                        ok: ok.is_some(),
+                    });
+                }
+            }
+        }
+        killed.extend(parked);
+        killed.sort_unstable();
+        (log, killed)
+    }
+
+    /// Runs `cmds` on real OS threads through the real [`Fibers`] and [`Slot`] handoff.
+    fn run_real(cmds: &[Cmd]) -> Result<(Vec<Event>, Vec<u32>), String> {
+        use std::collections::VecDeque;
+        let fibers = Arc::new(Fibers::default());
+        let script = Arc::new(Mutex::new(cmds.iter().copied().collect::<VecDeque<_>>()));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let parked = Arc::new(std::sync::Barrier::new(FIBERS as usize + 1));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let threads: Vec<_> = (1..=FIBERS)
+            .map(|id| {
+                let (fibers, script, log, killed, parked, done_tx) = (
+                    Arc::clone(&fibers),
+                    Arc::clone(&script),
+                    Arc::clone(&log),
+                    Arc::clone(&killed),
+                    Arc::clone(&parked),
+                    done_tx.clone(),
+                );
+                std::thread::spawn(move || {
+                    let slot = fibers.park(id);
+                    parked.wait();
+                    let mut woke = slot.wait();
+                    loop {
+                        let Ok(from) = woke else {
+                            Runtime::lock(&killed).push(id);
+                            return;
+                        };
+                        Runtime::lock(&log).push(Event::Woke {
+                            fiber: id,
+                            from: from as u32,
+                        });
+                        loop {
+                            let next = Runtime::lock(&script).pop_front();
+                            match next {
+                                Some(Cmd::Transfer(to)) => {
+                                    match fibers.park_and_resume(id, to, Resume::Value(id)) {
+                                        Ok(slot) => {
+                                            woke = slot.wait();
+                                            break;
+                                        }
+                                        Err(_) => Runtime::lock(&log)
+                                            .push(Event::TransferFailed { fiber: id, to }),
+                                    }
+                                }
+                                Some(Cmd::Destroy(target)) => {
+                                    let ok = fibers.resume(target, Resume::Die).is_ok();
+                                    Runtime::lock(&log).push(Event::Destroyed {
+                                        fiber: id,
+                                        target,
+                                        ok,
+                                    });
+                                }
+                                None => {
+                                    // Script done: destroy everyone still parked, then finish.
+                                    for other in (1..=FIBERS).filter(|&o| o != id) {
+                                        let _ = fibers.resume(other, Resume::Die);
+                                    }
+                                    let _ = done_tx.send(());
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        parked.wait();
+        fibers
+            .resume(1, Resume::Value(0))
+            .map_err(|e| e.to_string())?;
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "deadlock: the script never finished".to_owned())?;
+        for t in threads {
+            t.join().map_err(|_| "a fiber thread panicked".to_owned())?;
+        }
+        let log = std::mem::take(&mut *Runtime::lock(&log));
+        let mut killed = std::mem::take(&mut *Runtime::lock(&killed));
+        killed.sort_unstable();
+        Ok((log, killed))
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1_000))]
+
+        /// Model-based test: random transfer/destroy scripts across four OS-thread fibers must
+        /// wake exactly the fiber the glue expects, with the caller's id, and every fiber left
+        /// parked must die.
+        #[test]
+        fn random_handoffs_match_the_glue_model(
+            // Ids 0 and 5 are never parked, so they exercise the error paths.
+            script in proptest::collection::vec((proptest::bool::ANY, 0u32..=5), 0..=40),
+        ) {
+            let cmds: Vec<Cmd> = script
+                .into_iter()
+                .map(|(transfer, id)| if transfer { Cmd::Transfer(id) } else { Cmd::Destroy(id) })
+                .collect();
+            let real = run_real(&cmds).map_err(proptest::test_runner::TestCaseError::fail)?;
+            proptest::prop_assert_eq!(real, model(&cmds));
+        }
+    }
+
     #[test]
     fn park_and_resume_missing_target_does_not_leak_caller() {
         let fibers = Fibers::default();

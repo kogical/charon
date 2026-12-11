@@ -40,7 +40,8 @@ jitdump = ["wasmtime/profiling"]
 cpal = { workspace = true, features = ["pipewire"] }
 
 [dev-dependencies]
-wat = "1"
+proptest.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true

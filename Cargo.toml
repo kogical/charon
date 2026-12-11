@@ -85,6 +85,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tracing-tracy = "0.12.0"
 tracy-client = "0.19.1"
 
+# Tests only: property-based testing (see docs/dev/testing.md).
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+wat = "1"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

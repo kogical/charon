@@ -105,8 +105,9 @@ fn bucket_upper(b: usize) -> u64 {
         return b as u64;
     }
     let log = (b / 4) as u32 + 1;
-    let sub = (b % 4) as u64;
-    ((4 + sub + 1) << (log - 2)) - 1
+    let sub = (b % 4) as u128;
+    // The top bucket ends at u64::MAX; u128 keeps the shift from overflowing.
+    u64::try_from(((4 + sub + 1) << (log - 2)) - 1).unwrap_or(u64::MAX)
 }
 
 impl ImportStats {
@@ -373,24 +374,30 @@ impl ImportStats {
 mod tests {
     use super::*;
 
-    #[test]
-    fn buckets_are_monotonic_and_bound_their_values() {
-        let mut last = 0;
-        for ns in (0..10_000u64).chain([1 << 20, (1 << 30) + 7, u64::MAX / 3]) {
-            let b = bucket(ns);
-            assert!(b >= last || ns >= 10_000, "bucket went backwards at {ns}");
-            assert!(bucket_upper(b) >= ns, "upper bound below {ns}");
-            if b > 0 {
-                assert!(
-                    bucket_upper(b - 1) < ns,
-                    "{ns} belongs in an earlier bucket"
-                );
+    proptest::proptest! {
+        /// Every value lands in the one bucket whose range holds it, and buckets keep order.
+        #[test]
+        fn buckets_bound_their_values(a: u64, b: u64) {
+            for ns in [a, b, a >> (b % 64)] {
+                let i = bucket(ns);
+                proptest::prop_assert!(i < BUCKETS);
+                proptest::prop_assert!(bucket_upper(i) >= ns, "upper bound below {}", ns);
+                if i > 0 {
+                    proptest::prop_assert!(bucket_upper(i - 1) < ns, "{} belongs earlier", ns);
+                }
             }
-            if ns < 10_000 {
-                last = b;
+            if a <= b {
+                proptest::prop_assert!(bucket(a) <= bucket(b));
             }
         }
-        assert!(bucket(u64::MAX) < BUCKETS);
+    }
+
+    #[test]
+    fn extreme_buckets() {
+        assert_eq!(bucket_upper(bucket(u64::MAX)), u64::MAX);
+        for ns in 0..64 {
+            assert!(bucket_upper(bucket(ns)) >= ns);
+        }
     }
 
     #[test]
