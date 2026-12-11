@@ -4,14 +4,14 @@ roblosecurity := justfile_directory() / ".secrets/roblosecurity"
 # Copy .ROBLOSECURITY from the logged-in debug Chrome (run `just chrome` first)
 [group('secrets')]
 secret-from-chrome:
-    node scripts/js/cookie-from-chrome.mjs '{{roblosecurity}}'
+    bun scripts/ts/src/secrets/secret.ts from-chrome '{{roblosecurity}}'
 
 # Paste .ROBLOSECURITY by hand (hidden input)
 [group('secrets')]
 secret-set:
-    scripts/bash/secret-set.sh '{{roblosecurity}}'
+    bun scripts/ts/src/secrets/secret.ts set '{{roblosecurity}}'
 
 # Check the stored cookie is valid (prints username only)
 [group('secrets')]
 secret-check:
-    scripts/bash/secret-check.sh '{{roblosecurity}}'
+    bun scripts/ts/src/secrets/secret.ts check '{{roblosecurity}}'
