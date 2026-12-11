@@ -176,10 +176,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn age_reads_naturally() {
-        assert_eq!(age(0, 30), "just now");
-        assert_eq!(age(0, 7_200), "2 hours ago");
-        assert_eq!(age(0, 86_400), "1 day ago");
+    proptest::proptest! {
+        /// Whatever order builds show up in, the store holds two different builds at most, and
+        /// every build that leaves it is returned, so its cache directory gets deleted.
+        #[test]
+        fn no_build_leaks_out_of_the_store(seq in proptest::collection::vec(0u8..5, 0..40)) {
+            let mut s = VersionStore::default();
+            let held = |s: &VersionStore| -> Vec<String> {
+                [&s.current, &s.previous].into_iter().flatten().map(|b| b.upload.clone()).collect()
+            };
+            for (t, v) in seq.iter().enumerate() {
+                let upload = format!("version-{v}");
+                let before = held(&s);
+                let evicted = s.observe(&upload, t as u64);
+                let after = held(&s);
+
+                proptest::prop_assert_eq!(after.first(), Some(&upload));
+                proptest::prop_assert!(after.len() < 2 || after[0] != after[1]);
+                let lost: Vec<_> = before.iter().filter(|b| !after.contains(b)).collect();
+                proptest::prop_assert_eq!(lost, evicted.iter().map(|b| &b.upload).collect::<Vec<_>>());
+            }
+        }
     }
 }

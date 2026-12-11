@@ -16,6 +16,11 @@ lint: luau-lint scripts-lint
 test: scripts-test
     cargo test --workspace
 
+# Run the Rust tests with many more random cases (property tests, LLVM fuzzing, fiber model)
+[group('rust')]
+test-soak cases='2000':
+    PROPTEST_CASES={{cases}} PBT_PROFILE=nightly CHARON_REQUIRE_LLVM=1 cargo test --workspace --release
+
 # Everything CI runs
 [group('rust')]
 ci: lint docs-check test

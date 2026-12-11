@@ -231,6 +231,22 @@ mod tests {
         assert_eq!(parse_place("0"), None);
     }
 
+    proptest::proptest! {
+        #[test]
+        fn parse_place_finds_the_id_in_any_paste(id in 1u64..u64::MAX, junk in "[a-zA-Z-]{0,12}") {
+            proptest::prop_assert_eq!(parse_place(&format!(" {id} ")), Some(id));
+            proptest::prop_assert_eq!(
+                parse_place(&format!("https://www.example.com/games/{id}/{junk}")),
+                Some(id)
+            );
+        }
+
+        #[test]
+        fn parse_place_never_panics(s in "\\PC{0,40}") {
+            let _ = parse_place(&s);
+        }
+    }
+
     #[test]
     fn round_trips_through_json() {
         let mut s = Settings::default();
