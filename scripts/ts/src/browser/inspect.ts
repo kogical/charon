@@ -26,7 +26,7 @@ const ws = new WebSocket(tab.webSocketDebuggerUrl);
 let id = 0;
 const pending = new Map<number, (m: CdpMessage) => void>();
 const logs: string[] = [];
-ws.onmessage = (e) => {
+ws.addEventListener('message', (e) => {
   const m: CdpMessage = JSON.parse(String(e.data));
   const p = m.params;
   const waiter = m.id ? pending.get(m.id) : undefined;
@@ -43,8 +43,8 @@ ws.onmessage = (e) => {
   else if (m.method === 'Network.responseReceived' && p.response.status >= 400)
     logs.push(`[http ${p.response.status}] ${p.response.url}`);
   else if (m.method === 'Page.frameNavigated' && !p.frame.parentId) logs.push(`[nav] ${p.frame.url}`);
-};
-await new Promise((r) => (ws.onopen = r));
+});
+await new Promise((r) => ws.addEventListener('open', r, { once: true }));
 const send = (method: string, params: object = {}) =>
   new Promise<CdpMessage>((r) => {
     const i = ++id;

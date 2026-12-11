@@ -64,6 +64,7 @@ export function tailFile(
   let offset = 0;
   let rest = '';
   const loop = async () => {
+    // oxlint-disable-next-line no-unmodified-loop-condition -- the returned stop function sets it
     while (!stopped) {
       try {
         if (!file) {
@@ -154,7 +155,7 @@ export function startProcess(
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
 export function median(values: readonly unknown[]): number | null {
-  const v = values.filter(finite).sort((a, b) => a - b);
+  const v = values.filter(finite).toSorted((a, b) => a - b);
   if (v.length === 0) return null;
   const m = v.length >> 1;
   return v.length % 2 ? v[m]! : (v[m - 1]! + v[m]!) / 2;
@@ -253,6 +254,7 @@ export function tailFiles(
   const tails = new Map<string, StopFn>();
   let stopped = false;
   const loop = async () => {
+    // oxlint-disable-next-line no-unmodified-loop-condition -- the returned stop function sets it
     while (!stopped) {
       for (const p of await list().catch((): string[] => [])) {
         if (!tails.has(p) && !stopped) {

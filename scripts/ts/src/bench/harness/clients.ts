@@ -254,13 +254,13 @@ type CdpMessage = { id?: number; method?: string; params?: any; sessionId?: stri
 async function cdpConnect(wsUrl: string) {
   const ws = new WebSocket(wsUrl);
   await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = () => reject(new Error('CDP websocket failed'));
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', () => reject(new Error('CDP websocket failed')), { once: true });
   });
   let id = 0;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   const listeners: ((m: CdpMessage) => void)[] = [];
-  ws.onmessage = (e) => {
+  ws.addEventListener('message', (e) => {
     const m: CdpMessage = JSON.parse(String(e.data));
     const waiter = m.id ? pending.get(m.id) : undefined;
     if (m.id && waiter) {
@@ -268,7 +268,7 @@ async function cdpConnect(wsUrl: string) {
       if (m.error) waiter.reject(new Error(`${m.error.message}`));
       else waiter.resolve(m.result);
     } else if (m.method) for (const l of listeners) l(m);
-  };
+  });
   return {
     send(method: string, params: object = {}, sessionId?: string): Promise<any> {
       const i = ++id;
@@ -644,7 +644,7 @@ async function writeWebloxSettings(root: string, passDir: string): Promise<strin
     ...WEBLOX_SETTINGS,
     ...live,
     applicationSettings: {
-      ...(live.applicationSettings ?? {}),
+      ...live.applicationSettings,
       ...WEBLOX_SETTINGS.applicationSettings,
       ...(await desktopGraphicsFlags(root)),
     },

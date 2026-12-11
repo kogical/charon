@@ -176,7 +176,7 @@ async function runPass({
           onStyx(
             JSON.parse(
               [...p.entries()]
-                .sort((a, b) => a[0] - b[0])
+                .toSorted((a, b) => a[0] - b[0])
                 .map(([, c]) => c)
                 .join(''),
             ),
@@ -274,7 +274,7 @@ async function runPass({
 async function readPasses(runDir: string, client: string): Promise<PassResult[]> {
   const passes: PassResult[] = [];
   const dir = path.join(runDir, client);
-  for (const label of (await fs.readdir(dir).catch((): string[] => [])).sort()) {
+  for (const label of (await fs.readdir(dir).catch((): string[] => [])).toSorted()) {
     const rec: PassRecord | null = JSON.parse(
       await fs.readFile(path.join(dir, label, 'pass.json'), 'utf8').catch(() => 'null'),
     );
@@ -306,18 +306,18 @@ async function buildSummary(runDir: string): Promise<Summary> {
   for (const c of run.clients) {
     const passes = await readPasses(runDir, c.name);
     if (passes.length === 0) continue;
-    clients[c.name] = { ...summarizeClient(passes), host_version: c.version, capped: !!c.capped, notes: c.notes };
+    clients[c.name] = { ...summarizeClient(passes), host_version: c.version, capped: c.capped, notes: c.notes };
   }
-  const versions = Object.values(clients)
+  const suiteVersion = Object.values(clients)
     .map((c) => c.suite_version)
-    .filter((v) => v !== null);
+    .find((v) => v !== null);
   return {
     date: run.date,
     place: run.place,
     mode: run.mode,
     passes: run.passes,
     warmup: run.warmup,
-    suite_version: versions[0] ?? null,
+    suite_version: suiteVersion ?? null,
     standard: run.mode.window_rule && !run.scenes_override && Object.values(clients).every((c) => c.standard !== false),
     env: run.env,
     clients,

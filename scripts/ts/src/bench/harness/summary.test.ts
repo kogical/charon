@@ -30,7 +30,14 @@ const pass = (fpsScale: number, done = true) => {
 
 test('digestPass keys scenes by name and variant', () => {
   const d = pass(1).digest;
-  expect(Object.keys(d.scenes).sort()).toEqual(['effects', 'geometry', 'geometry dense', 'luau', 'physics', 'town']);
+  expect(Object.keys(d.scenes).toSorted()).toEqual([
+    'effects',
+    'geometry',
+    'geometry dense',
+    'luau',
+    'physics',
+    'town',
+  ]);
   expect(d.luau).toEqual({ 'alloc.tables': 5000 });
   expect(d.complete).toBe(true);
 });
