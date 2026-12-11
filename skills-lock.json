@@ -109,6 +109,34 @@
       "skillPath": "skills/review-animations/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
+    },
+    "roblox-modern-luau": {
+      "commit": "0140755ce97eadef2d7b3265489875f3c30c8e0f",
+      "computedHash": "bfefcbb244ab3bbf832c3c6ddd7e921ab8ca4be6a4e02f04f988d3a5dc033a36",
+      "skillPath": "skills/roblox-modern-luau/SKILL.md",
+      "source": "kogical/roblox-skills",
+      "sourceType": "github"
+    },
+    "roblox-replication": {
+      "commit": "0140755ce97eadef2d7b3265489875f3c30c8e0f",
+      "computedHash": "62eccace78f8ab6784d7904c23aa13f09649b522130810ec0ca2b038b960df84",
+      "skillPath": "skills/roblox-replication/SKILL.md",
+      "source": "kogical/roblox-skills",
+      "sourceType": "github"
+    },
+    "roblox-rojo": {
+      "commit": "0140755ce97eadef2d7b3265489875f3c30c8e0f",
+      "computedHash": "daecd5a2ee4b2dfb5fd80799693550553f2eff816f960146625356b3cf89ce3e",
+      "skillPath": "skills/roblox-rojo/SKILL.md",
+      "source": "kogical/roblox-skills",
+      "sourceType": "github"
+    },
+    "roblox-ui-guidelines": {
+      "commit": "0140755ce97eadef2d7b3265489875f3c30c8e0f",
+      "computedHash": "6c71d3a5826867914d15500f9136fe58af0cdb64d969f1b3d12d88ac331d18c6",
+      "skillPath": "skills/roblox-ui-guidelines/SKILL.md",
+      "source": "kogical/roblox-skills",
+      "sourceType": "github"
     }
   },
   "version": 2
