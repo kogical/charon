@@ -159,6 +159,37 @@
       "fps_avg": 139.74,
       "low1_fps": 87.91,
       "note": "preliminary: pass spread is wide (121-157 FPS); rendering looked correct"
+    },
+    "sober_quality_mode": {
+      "build": "Sober 1.8.0 with graphics_optimization_mode \"quality\" (default is \"balanced\"), measured 2026-12-11",
+      "passes": [
+        {
+          "frames": 12890,
+          "fps_avg": 214.83,
+          "low1_fps": 103.53,
+          "p50_ms": 4.565,
+          "max_ms": 29.98,
+          "logged_s": 145
+        },
+        {
+          "frames": 12680,
+          "fps_avg": 211.32,
+          "low1_fps": 106.48,
+          "p50_ms": 4.606,
+          "max_ms": 84.55,
+          "logged_s": 145.8
+        },
+        {
+          "frames": 11279,
+          "fps_avg": 188,
+          "low1_fps": 75.4,
+          "p50_ms": 5.194,
+          "max_ms": 153.66,
+          "logged_s": 145.7
+        }
+      ],
+      "fps_avg": 211.32,
+      "low1_fps": 103.53
     }
   }
 }
