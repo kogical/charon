@@ -6,7 +6,7 @@ The `charon` app (`com.kogical.charon`): accounts, settings, client builds, and 
 
 ## UI
 
-Built on [gpui](https://gpui.rs), pulled from the Zed monorepo at a pinned `rev` in the root `Cargo.toml` (bump `gpui` and `gpui_platform` together). gpui and UI-design agent skills are vendored in `.agents/skills/` (`.claude/skills` links to it); load them before UI work.
+Built on [gpui](https://gpui.rs), the crates.io release of [zed-industries/gpui](https://github.com/zed-industries/gpui) (bump `gpui` and `gpui_platform` together in the root `Cargo.toml`). gpui and UI-design agent skills are vendored in `.agents/skills/` (`.claude/skills` links to it); load them before UI work.
 
 | File | What |
 |---|---|
