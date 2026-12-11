@@ -5,11 +5,12 @@ import path from 'node:path';
 import { tryRun, which } from './util.mjs';
 
 // A KWin window rule forcing a client's window to the run's size, borderless at the top left of
-// the screen and above other windows, so every client draws the same number of pixels.
+// the screen (or at `pos`, e.g. another monitor's origin) and above other windows, so every
+// client draws the same number of pixels.
 // Written to ~/.config/kwinrulesrc for the pass and taken out again afterwards (the file is
 // restored exactly, or removed if it didn't exist). `match` is KWin's window-class match: 1
 // exact, 2 substring. Returns the restore function, or null outside a KDE Plasma session.
-export async function forceWindowSize(windowClass, size, match = 1) {
+export async function forceWindowSize(windowClass, size, match = 1, pos = { x: 0, y: 0 }) {
   if (!/KDE/i.test(process.env.XDG_CURRENT_DESKTOP ?? '') || !(await which('qdbus6'))) return null;
   const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'kwinrulesrc');
   const before = await fs.readFile(file, 'utf8').catch(() => null);
@@ -28,7 +29,7 @@ export async function forceWindowSize(windowClass, size, match = 1) {
       wmclassmatch: match,
       size: `${size.w},${size.h}`,
       sizerule: 2,
-      position: '0,0',
+      position: `${pos.x},${pos.y}`,
       positionrule: 2,
       noborder: 'true',
       noborderrule: 2,

@@ -16,6 +16,7 @@ Both backends share all host code through `crates/charon-host/src/backend.rs` (`
 - `compiler.rs` compiles in parallel chunks (hot functions at `-O3 -mcpu=native`, the rest cheaply) and links a `.so` with `ld.lld`. Parallel workers drop on low-RAM machines.
 - `llvm_sys.rs` `dlopen`s libLLVM at run time, so nothing needs LLVM to build. `CHARON_LIBLLVM=<path>` picks a specific library.
 - `runtime.rs` is the native runtime: guard-paged linear memory, futex atomics, traps.
+- `hugetext.rs` remaps the loaded `.so`'s hot code onto 2 MiB pages to cut iTLB misses.
 - Cache: `<cache>/compiled/<version>-llvm-<key>.so`. `cache_key()` hashes the crate's sources, LLVM version, CPU and settings, so a compiler, LLVM, CPU or settings change never loads a stale `.so` (the wasm itself is keyed by its version string); older ones for the same build are deleted.
 - Hot-function choice is static by default. Development knobs (read in `charon-host/src/lib.rs`): `CHARON_LLVM_PROFILE_OUT` writes a sampled profile (`profile.rs`), `CHARON_LLVM_HOT_PROFILE` / `CHARON_LLVM_HOT` use one, `CHARON_LLVM_WORKERS`, `CHARON_LLVM_CONTRACT=0`.
 - Tests: `cargo test -p charon-llvm --test differential` runs small wasm modules on both backends and compares. They skip without LLVM unless `CHARON_REQUIRE_LLVM=1` (as in CI).

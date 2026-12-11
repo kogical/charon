@@ -31,5 +31,5 @@ How it went wrong once: aggressive float fast-math in the LLVM backend made `tow
 | Wasmtime `Collector::Null` for exceptions | Never frees exception objects: leaks until out of memory |
 | `wasm-opt -O3` on the engine | Emscripten already ran it; a second pass takes very long and can renumber globals the host relies on |
 | Fixing `env.memory` `min == max` in the binary | Bounds checks are already elided; breaks `--memory-mb` |
-| Widening the LLVM `-O3` hot set a lot | Much slower compile, no FPS gain |
+| Widening the LLVM `-O3` hot set a lot | Tested on Brookhaven (2026-12-11): ~50 % slower compile and lower FPS than a profiled hot set. Look at per-call overheads and the main-thread work split instead |
 | Host-side filtering of redundant render state | wgpu-core already skips redundant pipeline and bind-group sets |

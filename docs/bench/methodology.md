@@ -1,6 +1,6 @@
 # Cross-client benchmark methodology
 
-Verified: 2026-12-11 · Covers: `scripts/js/bench-harness.mjs`, `scripts/js/bench`
+Verified: 2026-12-11 · Covers: `scripts/js/bench-harness.mjs`, `scripts/js/bench`, `scripts/js/bench-game.mjs`
 
 How Styx results from different Roblox clients are produced and compared. The harness is `scripts/js/bench-harness.mjs` (client adapters in `scripts/js/bench/`), run with `just bench-compare` (`--help` lists options).
 
@@ -30,3 +30,12 @@ Raw data stays local in `$XDG_STATE_HOME/charon/bench/<timestamp>-compare/` (nev
 - Read 1 % lows and p99/max frame times, not just average FPS.
 - A column sitting exactly at a refresh rate (60, 120, 144, 165, 180, 240) usually means a cap in that client, not its real speed.
 - Client quirks found during runs are recorded with each saved result, not here.
+
+## Real-game comparisons
+
+Styx can't run inside a real game, so `just bench-game` (`scripts/js/bench-game.mjs`, `--help` for options) measures charon against Sober from outside: both launch alternately into a place (default Brookhaven RP) with the avatar idle at spawn, and MangoHud's Vulkan layer logs every frame. Average FPS and 1 % low over the measured window, median of 3 passes.
+
+- Sober needs the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension on the branch matching its runtime; charon loads that extension's library on the host.
+- Don't press Shift+F2 during a pass: it toggles MangoHud logging, and a cut-short log is rejected.
+- Sober recreates its Vulkan device when a third-party layer is present, so its numbers can read slightly low.
+- Every pass joins a different live server: treat differences under about 5 % as noise.
