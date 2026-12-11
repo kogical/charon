@@ -15,14 +15,9 @@ charon-host = { path = "crates/charon-host" }
 charon-llvm = { path = "crates/charon-llvm" }
 charon-webclient = { path = "crates/charon-webclient" }
 
-# Zed's GPU UI framework. The standalone zed-industries/gpui repo is still a placeholder,
-# so this tracks the zed monorepo at a pinned revision.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "7c643f4538453dab53a963456a0eed06f12fc8c2" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "7c643f4538453dab53a963456a0eed06f12fc8c2", features = [
-    "font-kit",
-    "wayland",
-    "x11",
-] }
+# Zed's GPU UI framework.
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
 
 anyhow = "1.0.105"
 base64 = "0.22.1"
@@ -47,7 +42,7 @@ vello_cpu = { version = "0.4.0", default-features = false, features = [
 ] }
 wgpu = "31.0.1"
 wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "quinn"] }
-wasmparser = { version = "0.264.0", default-features = false, features = ["std", "simd"] }
+wasmparser = { version = "0.263.0", default-features = false, features = ["std", "simd"] }
 winit = "0.30.13"
 tokio = { version = "1.54", features = [
     "rt-multi-thread",
@@ -73,7 +68,13 @@ wasmtime = { version = "51.0.1", default-features = false, features = [
     "std",
     "threads",
 ] }
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", default-features = false, features = [
+    "std",
+    "derive",
+    "help",
+    "usage",
+    "error-context",
+] }
 corosensei = "0.3"
 libc = "0.2"
 libloading = "0.8"

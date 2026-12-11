@@ -16,7 +16,7 @@ use turso::Builder;
 
 use crate::auth::AuthenticatedUser;
 use crate::paths;
-use crate::settings::{Channel, Settings};
+use crate::settings::{Backend, Channel, Settings};
 use crate::versions::Build;
 
 static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -206,6 +206,14 @@ impl ManagerDb {
                     }
                 }
                 "show_debug" => settings.show_debug = value == "true",
+                "max_fps" => settings.max_fps = value.parse::<u32>().ok(),
+                "backend" => {
+                    settings.backend = match value.as_str() {
+                        "wasmtime" => Backend::Wasmtime,
+                        _ => Backend::Llvm,
+                    };
+                }
+                "llvm_notice_dismissed" => settings.llvm_notice_dismissed = Some(value),
                 "graphics_off" => {
                     if let Ok(map) = serde_json::from_str::<BTreeMap<String, bool>>(&value) {
                         settings.graphics_off = map;
@@ -248,7 +256,7 @@ impl ManagerDb {
         let graphics_off =
             serde_json::to_string(&settings.graphics_off).context("serializing graphics_off")?;
 
-        let pairs: [(&str, String); 5] = [
+        let pairs: [(&str, String); 6] = [
             ("place", settings.place.to_string()),
             ("channel", channel.to_owned()),
             ("memory_mb", settings.memory_mb.to_string()),
@@ -257,6 +265,15 @@ impl ManagerDb {
                 if settings.show_debug { "true" } else { "false" }.to_owned(),
             ),
             ("graphics_off", graphics_off),
+            ("backend", settings.backend.as_arg().to_owned()),
+        ];
+        // Optional preferences: a `None` deletes the row, so loading leaves the default.
+        let optional: [(&str, Option<String>); 2] = [
+            ("max_fps", settings.max_fps.map(|fps| fps.to_string())),
+            (
+                "llvm_notice_dismissed",
+                settings.llvm_notice_dismissed.clone(),
+            ),
         ];
 
         for (key, value) in pairs {
@@ -267,6 +284,23 @@ impl ManagerDb {
             )
             .await
             .with_context(|| format!("saving preference {key}"))?;
+        }
+        for (key, value) in optional {
+            let result = match value {
+                Some(value) => {
+                    conn.execute(
+                        "INSERT INTO preferences (key, value) VALUES (?1, ?2)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (key, value),
+                    )
+                    .await
+                }
+                None => {
+                    conn.execute("DELETE FROM preferences WHERE key = ?1", [key])
+                        .await
+                }
+            };
+            result.with_context(|| format!("saving preference {key}"))?;
         }
 
         self.save_version_slot(&conn, "current", settings.versions.current.as_ref())
@@ -409,6 +443,13 @@ impl ManagerDb {
     }
 }
 
+#[cfg(test)]
+fn s_with_synced_versions(s: &Settings, cache_dir: &Path) -> Settings {
+    let mut s = s.clone();
+    s.versions.sync_with_cache(cache_dir);
+    s
+}
+
 fn split_sql_statements(sql: &str) -> Vec<&str> {
     sql.split(';')
         .map(str::trim)
@@ -440,6 +481,9 @@ mod tests {
             channel: Channel::Previous,
             memory_mb: 3072,
             show_debug: true,
+            max_fps: Some(144),
+            backend: Backend::Wasmtime,
+            llvm_notice_dismissed: Some("no ld.lld".into()),
             ..Settings::default()
         };
         s.set_graphics("full-quality-level", false);
@@ -453,6 +497,21 @@ mod tests {
         assert_eq!(loaded.memory_mb, 3072);
         assert!(loaded.show_debug);
         assert!(!loaded.graphics_on("full-quality-level"));
+        assert_eq!(loaded, s_with_synced_versions(&s, &cache_dir));
+
+        // Clearing optional preferences must not leave the old values behind.
+        let cleared = Settings {
+            max_fps: None,
+            llvm_notice_dismissed: None,
+            ..loaded
+        };
+        db.save_settings(&cleared)
+            .await
+            .expect("save cleared settings");
+        let loaded = db.load_settings(&cache_dir).await.expect("reload settings");
+        assert_eq!(loaded.max_fps, None);
+        assert_eq!(loaded.llvm_notice_dismissed, None);
+        assert_eq!(loaded.backend, Backend::Wasmtime);
 
         let alice = AuthenticatedUser {
             id: 42,
