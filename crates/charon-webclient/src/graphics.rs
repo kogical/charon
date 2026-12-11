@@ -3,7 +3,7 @@
 //! The web client ships tuned for phones and low-end laptops: it forces the mobile frame-rate
 //! profile and downscales the framebuffer. charon runs natively on WebGPU, so by default it
 //! turns those off. Each [`GraphicsOverride`] is one user-facing switch that may set several
-//! flags. None of them touch FPS caps.
+//! flags. None of them touch FPS caps or visual quality settings.
 
 /// One switchable group of `FFlag` overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,16 @@ pub const GRAPHICS_OVERRIDES: &[GraphicsOverride] = &[
         description: "Disables the WebGL compatibility render paths; charon renders through native WebGPU.",
         flags: &[("FFlagRenderWebGLWasmCompatibilityFallbacks", "False")],
     },
+    GraphicsOverride {
+        id: "desktop-cpu-paths",
+        label: "Desktop CPU paths",
+        description: "Stops treating every PC as a low-core device: culling runs as jobs off the main thread and occlusion culling stays on.",
+        flags: &[
+            ("FFlagRenderFrustumQueriesOnMainThreadLowCore", "False"),
+            ("FFlagRenderShadowCullJobInlineLowCore", "False"),
+            ("FFlagRenderDisableSwoccOnLowCoreDevices", "False"),
+        ],
+    },
 ];
 
 /// Looks up an override by [`GraphicsOverride::id`].
@@ -80,6 +90,6 @@ mod tests {
             graphics_override("native-resolution").map(|o| o.flags.len()),
             Some(3)
         );
-        assert_eq!(all_graphics_flags().count(), 6);
+        assert_eq!(all_graphics_flags().count(), 9);
     }
 }

@@ -87,6 +87,7 @@ pub fn cache_key(config: &CompileConfig) -> Result<String> {
         config.fast_math_f32,
         config.explicit_bounds_checks,
         config.initial_exec_tls,
+        config.unchecked_indirect_calls,
     )
         .hash(&mut h);
     if let Some(hot) = &config.hot_funcs {
@@ -119,6 +120,10 @@ pub struct CompileConfig {
     /// Use `initial-exec` TLS for Wasm globals (single-instruction `fs:` access; recommended for
     /// long-lived main modules like `WebClient.wasm`; keep `false` for many short-lived tests).
     pub initial_exec_tls: bool,
+    /// Skip the table bounds and signature checks on `call_indirect`. Only for a trusted
+    /// module that never traps there: a bad index or signature becomes undefined behaviour
+    /// (a null slot faults) instead of a Wasm trap.
+    pub unchecked_indirect_calls: bool,
     /// Run `LLVMVerifyModule` on every generated chunk (useful in tests/debug).
     pub verify_ir: bool,
     /// Maximum parallel LLVM worker threads (capped to keep peak compile RAM < 500 MB).
@@ -155,6 +160,7 @@ impl Default for CompileConfig {
             fast_math_f32: false,
             explicit_bounds_checks: false,
             initial_exec_tls: false,
+            unchecked_indirect_calls: false,
             verify_ir: false,
             workers: cpus.clamp(1, max_workers),
         }
@@ -293,7 +299,10 @@ pub fn compile_module_to_so(
     })
 }
 
-fn select_hot_funcs(stats: &[FuncStats], config: &CompileConfig) -> HashSet<usize> {
+/// Defined-function indices compiled at `-O3` (`.text.hot`): every function with `opt_all`, the
+/// profile's set when `hot_funcs` is given, otherwise the static heuristic's top `max_hot_funcs`.
+#[must_use]
+pub fn select_hot_funcs(stats: &[FuncStats], config: &CompileConfig) -> HashSet<usize> {
     if config.opt_all {
         return (0..stats.len()).collect();
     }
@@ -448,12 +457,15 @@ fn compile_and_link(
         cmd.arg("-shared")
             .arg("-fuse-ld=lld")
             .arg("-Wl,-Bsymbolic")
+            .arg("-Wl,-z,keep-text-section-prefix")
             .arg("-o")
             .arg(&tmp_so)
             .arg(format!("@{}", rsp_path.display()));
     } else {
         cmd.arg("-shared")
             .arg("-Bsymbolic")
+            .arg("-z")
+            .arg("keep-text-section-prefix")
             .arg("--eh-frame-hdr")
             .arg("-o")
             .arg(&tmp_so)
@@ -561,10 +573,11 @@ unsafe fn compile_chunk_once(
                 module,
                 builder,
                 is_hot,
-                is_hot && config.contract_f32,
+                config.contract_f32,
                 is_hot && config.fast_math_f32,
                 config.explicit_bounds_checks,
                 config.initial_exec_tls,
+                config.unchecked_indirect_calls,
             );
             for &def_idx in &chunk.def_indices {
                 cb.translate_function(def_idx)?;
