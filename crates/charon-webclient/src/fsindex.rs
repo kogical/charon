@@ -92,4 +92,39 @@ mod tests {
             Err(FsIndexError::Malformed(13))
         );
     }
+
+    /// Front-codes `entries` the way the CDN writes `WebClient.fsindex.txt`.
+    fn encode(entries: &[(String, u64)]) -> Vec<u8> {
+        let mut out = HEADER.to_vec();
+        let mut prev = "";
+        for (path, size) in entries {
+            let shared = prev
+                .char_indices()
+                .zip(path.chars())
+                .take_while(|((_, a), b)| a == b)
+                .last()
+                .map_or(0, |((i, c), _)| i + c.len_utf8());
+            out.extend_from_slice(format!("{shared}\t{}\t{size}\n", &path[shared..]).as_bytes());
+            prev = path;
+        }
+        out
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn round_trips_any_index(
+            entries in proptest::collection::vec(("(/[a-zé_]{1,4}){1,4}\\.[a-z]{1,3}", proptest::num::u64::ANY), 0..30)
+        ) {
+            let parsed = parse_fsindex(&encode(&entries)).unwrap();
+            let back: Vec<_> = parsed.into_iter().map(|e| (e.path, e.size)).collect();
+            proptest::prop_assert_eq!(back, entries);
+        }
+
+        #[test]
+        fn never_panics(tail in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..200)) {
+            let mut data = HEADER.to_vec();
+            data.extend(tail);
+            let _ = parse_fsindex(&data);
+        }
+    }
 }
