@@ -1,6 +1,6 @@
 # Profiling charon
 
-Verified: 2026-12-11 · Covers: `scripts/just/bench.just`, `scripts/bash/bench.sh`, `crates/charon-host/src/timeline.rs`, `crates/charon-host/src/prof.rs`
+Verified: 2026-12-11 · Covers: `scripts/just/bench.just`, `scripts/ts/src/bench/run.ts`, `crates/charon-host/src/timeline.rs`, `crates/charon-host/src/prof.rs`
 
 How to find where charon's frame time goes. Cross-client comparisons are in [bench/methodology.md](../bench/methodology.md).
 
@@ -24,7 +24,7 @@ Run `charon-player run --help` for all of them. The ones profiling uses:
 - `--present-mode vsync|mailbox|immediate`. Vsync (default) snaps FPS to refresh / n, so measure uncapped.
 - `--max-fps N`: the in-game Maximum Frame Rate (the engine stops at 240). A fresh cache only picks it up from the second launch.
 - `--import-timing`: per-import calls and inclusive wall time at exit. Blocking imports (futex waits, fiber handoffs, synchronous file reads) are charged for the wait.
-- `--timeline PATH`: JSON lines, one `tick` per second (FPS, frame-time percentiles, shader and pipeline compiles, VFS and HTTP counters, RSS), plus start-up milestones and `styx` events. `node scripts/js/timeline-summary.mjs <file>` summarises one.
+- `--timeline PATH`: JSON lines, one `tick` per second (FPS, frame-time percentiles, shader and pipeline compiles, VFS and HTTP counters, RSS), plus start-up milestones and `styx` events. `just bench-timeline <file>` summarises one.
 - `--wasm-profiler perfmap` names Wasmtime's JIT code for perf and samply. It does nothing under LLVM (the default), where samply reads the `.so` symbols directly.
 - `--tracy` enables `charon::prof` spans (`prof.rs`): main-loop iterations, queued tasks, queue submit, present, VFS reads.
 - `--window-size WxH` is only a request; tiling compositors can clamp it. The timeline's `surface` event records the real size.

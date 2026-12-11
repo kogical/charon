@@ -4,19 +4,19 @@
 # Format the place's Luau with stylua
 [group('luau')]
 luau-fmt:
-    scripts/bash/luau.sh fmt
+    bun scripts/ts/src/luau/luau.ts fmt
 
 # stylua --check, selene, luau-lsp strict type check, and a rojo build
 [group('luau')]
 luau-lint:
-    scripts/bash/luau.sh check
+    bun scripts/ts/src/luau/luau.ts check
 
 # Build the place file to .cache/styx/styx.rbxl (open it in Studio to publish)
 [group('luau')]
 bench-place:
-    scripts/bash/luau.sh build
+    bun scripts/ts/src/luau/luau.ts build
 
 # Supervised `rojo serve` of the place in tmux: start|stop|restart|status|watch|logs|events|attach
 [group('luau')]
 bench-rojo cmd='status' *args='':
-    scripts/bash/rojo.sh {{cmd}} {{args}}
+    bun scripts/ts/src/luau/rojo.ts {{cmd}} {{args}}

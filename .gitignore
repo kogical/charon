@@ -10,3 +10,6 @@
 
 # Credentials (.ROBLOSECURITY etc.) — never commit. No trailing slash: also matches a symlink.
 .secrets
+
+# Bun dependencies for scripts/ts
+node_modules/
