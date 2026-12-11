@@ -44,7 +44,7 @@ The average is unchanged against the profiled build (141.06), and the 1 % low ma
 
 ## How it was measured
 
-- **Frame times**: MangoHud's Vulkan layer logs every presented frame in both clients: Sober through the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension, charon by loading that extension's library on the host. A small FPS-only HUD stays on screen (MangoHud stops logging with `no_display`). Average FPS and 1 % low follow [the Styx methodology](../../../docs/benchmark-methodology.md) over 60 s ending 10 s before the client is stopped, 150 s after launch.
+- **Frame times**: MangoHud's Vulkan layer logs every presented frame in both clients: Sober through the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension, charon by loading that extension's library on the host. A small FPS-only HUD stays on screen (MangoHud stops logging with `no_display`). Average FPS and 1 % low follow [the Styx methodology](../../../docs/bench/methodology.md) over 60 s ending 10 s before the client is stopped, 150 s after launch.
 - **charon**: `charon-player` built with the `profiling` cargo profile (release plus line tables), LLVM backend, web client `version-caf746c043ce4ed8`. The default build picks its 4,000 `-O3` functions with the static heuristic. The profiled build used `CHARON_LLVM_HOT_PROFILE` from a SIGPROF profile of a Brookhaven session on the same client version (3,754 functions).
 - **Sober**: launched with a `roblox://` link, window forced to 1920×1080 by a KWin rule (charon gets the same rule).
 

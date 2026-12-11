@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate Wayland/Freedesktop icons and desktop entry from docs/brand/ SVGs into .cache/icons/,
+# Generate Wayland/Freedesktop icons and desktop entry from assets/brand/ SVGs into .cache/icons/,
 # and optionally install them into $XDG_DATA_HOME (~/.local/share) so Wayland compositors match
 # the window's app_id (`com.kogical.charon`) to the Charon icon.
 #
@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP_ID="com.kogical.charon"
 PLAYER_APP_ID="com.kogical.charon.player"
 LEGACY_MANAGER_APP_ID="com.kogical.charon.manager"
-SRC_SVG="$ROOT/docs/brand/charon-app-icon-squircle.svg"
+SRC_SVG="$ROOT/assets/brand/charon-app-icon-squircle.svg"
 OUT="$ROOT/.cache/icons"
 SIZES=(16 24 32 48 64 96 128 256 512)
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"

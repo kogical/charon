@@ -1,4 +1,4 @@
-# Styx benchmarking and profiling (see docs/benchmarking.md). Raw results go to
+# Styx benchmarking and profiling (see docs/perf/profiling.md). Raw results go to
 # ${XDG_STATE_HOME:-~/.local/state}/charon/bench/.
 # Default place is Styx (88977160148247); note it requires a 16+ age-verified account.
 

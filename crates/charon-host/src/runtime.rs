@@ -459,7 +459,7 @@ impl Exports {
     }
 }
 
-/// Wasm global indices (see `docs/architecture.md`, "Module globals").
+/// Wasm global indices (see `docs/host/threads-and-fibers.md`, "Wasm globals").
 pub mod globals {
     pub const STACK_POINTER: usize = 0;
     pub const TLS_BASE: usize = 1;

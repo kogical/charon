@@ -109,7 +109,7 @@ export function markdown(summary) {
   lines.push(`# Styx cross-client results — ${summary.date}`);
   lines.push('');
   lines.push(
-    `${mode.size.w}×${mode.size.h}, ${mode.vsync ? 'vsync' : 'uncapped'}, ${mode.window_rule ? 'each client window forced to that size by a KWin rule' : '**window size not enforced (non-standard)**'}, median of ${summary.passes} passes (after ${summary.warmup ? 'one discarded warm-up launch' : 'no warm-up launch'}). Suite version ${summary.suite_version ?? '?'}${summary.standard ? '' : ', **non-standard parameters**'}. See [the methodology](../../../docs/benchmark-methodology.md).`,
+    `${mode.size.w}×${mode.size.h}, ${mode.vsync ? 'vsync' : 'uncapped'}, ${mode.window_rule ? 'each client window forced to that size by a KWin rule' : '**window size not enforced (non-standard)**'}, median of ${summary.passes} passes (after ${summary.warmup ? 'one discarded warm-up launch' : 'no warm-up launch'}). Suite version ${summary.suite_version ?? '?'}${summary.standard ? '' : ', **non-standard parameters**'}. See [the methodology](../../../docs/bench/methodology.md).`,
   );
   lines.push('');
   const header = (cols) => [`| ${cols.join(' | ')} |`, `|${cols.map(() => '---').join('|')}|`];

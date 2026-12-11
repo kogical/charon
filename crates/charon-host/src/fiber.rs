@@ -1,6 +1,6 @@
 //! JSPI fibers (`__asyncjs__create_suspended_fiber_js`, `__asyncjs__fiber_transfer_js`,
-//! `fiber_destroy_js`) as OS threads handing a baton to each other. See `docs/architecture.md`,
-//! "Fibers".
+//! `fiber_destroy_js`) as OS threads handing a baton to each other. See
+//! `docs/host/threads-and-fibers.md`.
 //!
 //! The glue keeps `resumptions[id]`: the continuation of whichever context last parked under
 //! `id`. `create(id, sp, limit, fn, arg)` parks the caller under `id` and starts
