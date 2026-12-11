@@ -33,7 +33,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       should_package: ${{ steps.meta.outputs.should_package }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install minimal Rust (rustfmt only)
         run: rustup toolchain install --profile minimal --component rustfmt
@@ -94,7 +94,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-rust-env
         with:
@@ -139,7 +139,7 @@ jobs:
             rust_arch: aarch64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-rust-env
         with:
@@ -164,7 +164,7 @@ jobs:
           ls -lh "release-bundle-${{ matrix.arch }}.tar.zst"
 
       - name: Upload release binary bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundle-${{ matrix.arch }}
           path: release-bundle-${{ matrix.arch }}.tar.zst
@@ -183,16 +183,16 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-bundle-${{ matrix.arch }}
           path: .
 
       - name: Cache nfpm
         id: nfpm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/bin/nfpm
           key: nfpm-2.49.0-linux-x86_64
@@ -223,7 +223,7 @@ jobs:
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
           bun scripts/ts/src/release/package.ts deb
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-deb-${{ matrix.arch }}
           path: dist/*.deb
@@ -241,16 +241,16 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-bundle-${{ matrix.arch }}
           path: .
 
       - name: Cache nfpm
         id: nfpm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/bin/nfpm
           key: nfpm-2.49.0-linux-x86_64
@@ -281,7 +281,7 @@ jobs:
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
           bun scripts/ts/src/release/package.ts rpm
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-rpm-${{ matrix.arch }}
           path: dist/*.rpm
@@ -305,16 +305,16 @@ jobs:
             rust_arch: aarch64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-bundle-${{ matrix.arch }}
           path: .
 
       - name: Cache appimagetool
         id: appimagetool-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/bin/appimagetool
           key: appimagetool-${{ matrix.rust_arch }}-v1
@@ -343,7 +343,7 @@ jobs:
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
           APPIMAGETOOL="$HOME/.local/bin/appimagetool" bun scripts/ts/src/release/package.ts appimage
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-appimage-${{ matrix.arch }}
           path: dist/*.AppImage
@@ -367,9 +367,9 @@ jobs:
             rust_arch: aarch64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-bundle-${{ matrix.arch }}
           path: .
@@ -381,7 +381,7 @@ jobs:
 
       - name: Cache Flatpak runtime & SDK (zstd)
         id: flatpak-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/flatpak
           key: flatpak-fdo-24.08-${{ matrix.rust_arch }}-v1
@@ -409,7 +409,7 @@ jobs:
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
           bun scripts/ts/src/release/package.ts flatpak
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pkg-flatpak-${{ matrix.arch }}
           path: dist/*.flatpak
@@ -426,7 +426,7 @@ jobs:
       contents: write
     steps:
       - name: Download all package artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           merge-multiple: true
@@ -439,7 +439,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*
           generate_release_notes: true
