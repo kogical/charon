@@ -1,0 +1,195 @@
+{
+  "date": "2026-12-10",
+  "place": "4924922222",
+  "place_name": "Brookhaven RP",
+  "size": "1920x1080",
+  "mode": "uncapped (charon --present-mode immediate; Maximum Frame Rate 240 in both clients)",
+  "seconds_per_pass": 150,
+  "measure_s": 60,
+  "graphics_quality": 10,
+  "method": "MangoHud Vulkan layer frame log in both clients, measured window = 60 s ending 10 s before the client stopped; avatar idle at spawn; passes alternate clients and land on different servers",
+  "client_versions": {
+    "charon": "charon v0.2.2 (ccf4b691af39), profiling cargo profile, LLVM backend, web client version-caf746c043ce4ed8",
+    "sober": "Sober 1.8.0 (Flatpak)"
+  },
+  "env": {
+    "cpu": {
+      "model": "AMD Ryzen 7 7700 8-Core Processor",
+      "threads": 16
+    },
+    "gpus": [
+      {
+        "name": "NVIDIA GeForce RTX 5060 Ti",
+        "type": "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+        "driver": "NVIDIA",
+        "driver_info": "620.85.02",
+        "api": "1.4.357"
+      }
+    ],
+    "memory_gib": 31,
+    "kernel": "7.3.7-2-cachyos-eac",
+    "distro": "CachyOS",
+    "session": {
+      "desktop": "KDE",
+      "type": "wayland"
+    },
+    "kwin": "kwin 6.8.4",
+    "node": "v26.13.1",
+    "charon_commit": "ccf4b691af39"
+  },
+  "results": {
+    "charon": {
+      "build": "default LLVM build (static hot-function heuristic, 4,000 hot)",
+      "passes": [
+        {
+          "frames": 7578,
+          "fps_avg": 126.3,
+          "low1_fps": 74.38,
+          "p50_ms": 7.754,
+          "max_ms": 45.01,
+          "logged_s": 146
+        },
+        {
+          "frames": 7566,
+          "fps_avg": 126.09,
+          "low1_fps": 75.65,
+          "p50_ms": 7.648,
+          "max_ms": 18.84,
+          "logged_s": 146
+        },
+        {
+          "frames": 8037,
+          "fps_avg": 133.94,
+          "low1_fps": 78.62,
+          "p50_ms": 7.138,
+          "max_ms": 50.32,
+          "logged_s": 146
+        }
+      ],
+      "fps_avg": 126.3,
+      "low1_fps": 75.65
+    },
+    "sober": {
+      "passes": [
+        {
+          "frames": 11716,
+          "fps_avg": 195.26,
+          "low1_fps": 108.21,
+          "p50_ms": 4.894,
+          "max_ms": 30.15,
+          "logged_s": 145.4
+        },
+        {
+          "frames": 12005,
+          "fps_avg": 200.09,
+          "low1_fps": 94.78,
+          "p50_ms": 4.713,
+          "max_ms": 107.65,
+          "logged_s": 145.7
+        },
+        {
+          "frames": 12776,
+          "fps_avg": 212.92,
+          "low1_fps": 119.52,
+          "p50_ms": 4.576,
+          "max_ms": 29.48,
+          "logged_s": 146
+        }
+      ],
+      "fps_avg": 200.09,
+      "low1_fps": 108.21
+    },
+    "charon_profiled": {
+      "build": "LLVM build with CHARON_LLVM_HOT_PROFILE from a Brookhaven SIGPROF profile (3,754 hot)",
+      "passes": [
+        {
+          "frames": 8612,
+          "fps_avg": 143.54,
+          "low1_fps": 75.92,
+          "p50_ms": 6.709,
+          "max_ms": 41.82,
+          "logged_s": 146
+        },
+        {
+          "frames": 8464,
+          "fps_avg": 141.06,
+          "low1_fps": 78.52,
+          "p50_ms": 7.017,
+          "max_ms": 41.6,
+          "logged_s": 146
+        },
+        {
+          "fps_avg": 128,
+          "low1_fps": null,
+          "source": "charon timeline (MangoHud log stopped by Shift+F2 after 5.9 s)"
+        }
+      ],
+      "fps_avg": 141.06,
+      "low1_fps": 77.22,
+      "note": "1% low is the median of the two passes with a full MangoHud log"
+    },
+    "charon_profiled_culling_off_main": {
+      "build": "profiled LLVM build plus --fflag FFlagRenderFrustumQueriesOnMainThreadLowCore=False --fflag FFlagRenderShadowCullJobInlineLowCore=False",
+      "passes": [
+        {
+          "frames": 7274,
+          "fps_avg": 121.23,
+          "low1_fps": 72.95,
+          "p50_ms": 7.873,
+          "max_ms": 34.98,
+          "logged_s": 146
+        },
+        {
+          "frames": 9438,
+          "fps_avg": 157.3,
+          "low1_fps": 95.62,
+          "p50_ms": 6.278,
+          "max_ms": 16.96,
+          "logged_s": 146
+        },
+        {
+          "frames": 8384,
+          "fps_avg": 139.74,
+          "low1_fps": 87.91,
+          "p50_ms": 6.919,
+          "max_ms": 17.54,
+          "logged_s": 146
+        }
+      ],
+      "fps_avg": 139.74,
+      "low1_fps": 87.91,
+      "note": "preliminary: pass spread is wide (121-157 FPS); rendering looked correct"
+    },
+    "sober_quality_mode": {
+      "build": "Sober 1.8.0 with graphics_optimization_mode \"quality\" (default is \"balanced\"), measured 2026-12-11",
+      "passes": [
+        {
+          "frames": 12890,
+          "fps_avg": 214.83,
+          "low1_fps": 103.53,
+          "p50_ms": 4.565,
+          "max_ms": 29.98,
+          "logged_s": 145
+        },
+        {
+          "frames": 12680,
+          "fps_avg": 211.32,
+          "low1_fps": 106.48,
+          "p50_ms": 4.606,
+          "max_ms": 84.55,
+          "logged_s": 145.8
+        },
+        {
+          "frames": 11279,
+          "fps_avg": 188,
+          "low1_fps": 75.4,
+          "p50_ms": 5.194,
+          "max_ms": 153.66,
+          "logged_s": 145.7
+        }
+      ],
+      "fps_avg": 211.32,
+      "low1_fps": 103.53
+    }
+  }
+}

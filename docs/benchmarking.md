@@ -16,6 +16,7 @@ Styx is charon's benchmark suite. It has three parts: the host side (the `charon
 | `just bench-report RUN_DIR` | Rebuild a `bench-compare` summary and offer to save it to `bench/results/` |
 | `just bench-env` | Print the machine metadata recorded with cross-client runs |
 | `just bench-weblox-fetch` | Download the latest published Weblox bundle for `bench-compare` |
+| `just bench-game [options]` | charon vs Sober in a real game (default Brookhaven RP), frame times from MangoHud, median of 3 alternating passes; see [Real-game comparisons](#real-game-comparisons) |
 
 The `bench-run`, `bench-coldstart`, `bench-profile` and `bench-tracy` recipes build the `profiling` cargo profile (release + line tables) and write to `${XDG_STATE_HOME:-~/.local/state}/charon/bench/<timestamp>-<kind>/`: `timeline.jsonl`, `player.log` and, for `bench-profile`, `profile.json.gz` (`samply load` it). The default place is Styx (`88977160148247`). Because Styx is rated 16+ under Roblox's age-verification requirement, joins can fail on unverified accounts; pass another place ID (such as `4924922222` for Brookhaven) to override it.
 
@@ -254,3 +255,13 @@ For live editing, `just bench-rojo start` runs `rojo serve` for `bench/` in a su
 - [ ] Bump `SUITE_VERSION` in `bench/src/shared/Config.luau` whenever a scene changes in a way that makes results incomparable
 
 The `just bench-*` and dev recipes (`just engine`, `just play`) default to Styx (`88977160148247`). The charon app's own default place stays Brookhaven.
+
+## Real-game comparisons
+
+Styx needs a place that prints `STYX` lines, so a real game is measured from outside instead: `just bench-game` (`scripts/js/bench-game.mjs`) launches charon and Sober alternately in a place (default Brookhaven RP, `4924922222`) with the avatar idle at spawn, and logs every presented frame with MangoHud's Vulkan layer in both. Sober gets it through the `org.freedesktop.Platform.VulkanLayer.MangoHud` Flatpak extension (install the branch matching Sober's runtime with `flatpak install --user flathub org.freedesktop.Platform.VulkanLayer.MangoHud//<branch>`); charon loads that extension's library on the host. Average FPS and 1 % low are taken over `--measure` seconds (default 60) ending 10 s before the client is stopped, and the median of `--passes` (default 3) is reported. Options: `--place`, `--clients charon,sober`, `--seconds`, `--measure`, `--size`, `--position X,Y` (put the windows on another monitor, at its origin in the desktop layout), `--charon-env K=V` (for example `CHARON_LLVM_HOT_PROFILE=…`), `--charon-arg`.
+
+- MangoHud stops logging with `no_display`, so a small FPS-only HUD stays on screen. Shift+F2 toggles logging: don't press it during a pass (a cut-short log is rejected).
+- A new Sober launch while the previous instance is still exiting quits at once, so a pass waits for Sober to be gone before the next starts.
+- Sober warns that a third-party Vulkan layer makes it recreate its Vulkan device at some performance cost, so its numbers can read low.
+- Each pass joins a different live server: treat differences under ~5 % as noise.
+
