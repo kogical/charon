@@ -10,10 +10,11 @@ scripts-install:
 scripts-fmt:
     cd scripts/ts && bun fmt
 
-# Check the scripts' formatting and type-check them with `bun check`
+# Check the scripts' formatting, lint them with oxlint, and type-check them with `bun check`
 [group('scripts')]
 scripts-lint: scripts-install
     cd scripts/ts && bun fmt --check
+    cd scripts/ts && bunx oxlint --deny-warnings
     cd scripts/ts && bun check
 
 # Run the scripts' unit tests with `bun test`

@@ -157,7 +157,11 @@ export function summarizeClient(passes: PassResult[]): ClientSummary {
   };
 }
 
-const cell = (v: unknown, suffix = ''): string => (v === null || v === undefined ? '–' : `${v}${suffix}`);
+const cell = (v: unknown, suffix = ''): string => {
+  if (v === null || v === undefined) return '–';
+  const text = typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
+  return `${text}${suffix}`;
+};
 
 export function markdown(summary: Summary): string {
   const clients = Object.keys(summary.clients);

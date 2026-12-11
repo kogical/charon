@@ -34,7 +34,7 @@ export function setWorkspaceVersion(toml: string, version: string): string {
   return toml
     .split('\n')
     .map((line) => {
-      if (/^\[/.test(line)) inSection = /^\[workspace\.package\]/.test(line);
+      if (line.startsWith('[')) inSection = line.startsWith('[workspace.package]');
       if (inSection && !done && /^version\s*=/.test(line)) {
         done = true;
         return `version = "${version}"`;

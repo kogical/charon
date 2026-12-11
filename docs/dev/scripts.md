@@ -8,7 +8,7 @@ Where the repo's tooling scripts live, how to run them, and the rules for writin
 
 - Every task is a `just` recipe in `scripts/just/<topic>.just`, imported by the root `justfile`. A recipe is one line that calls a script; the logic goes in the script.
 - Scripts are TypeScript run by [Bun](https://bun.sh), in `scripts/ts/src/<topic>/`, one folder per `.just` file. Shared helpers live in `src/lib/`: `cli.ts` (repo root, `--help`, errors, required tools) and `util.ts` (processes, log tailing, medians).
-- `scripts/ts/` also holds `package.json` (it pins Bun in `packageManager`; CI and `setup.sh` read it there), `tsconfig.json`, `bunfig.toml` (formatter settings) and `bun.lock`.
+- `scripts/ts/` also holds `package.json` (it pins Bun in `packageManager`; CI and `setup.sh` read it there), `tsconfig.json`, `bunfig.toml` (formatter settings), `.oxlintrc.json` (linter rules) and `bun.lock`.
 - The only shell script is `scripts/bash/setup.sh`, because it runs before Bun is installed. The package hooks in `packaging/scripts/` run on users' machines, so they stay `sh` too.
 
 ## Running
@@ -22,10 +22,10 @@ Where the repo's tooling scripts live, how to run them, and the rules for writin
 | Recipe | Runs | Included in |
 |---|---|---|
 | `just scripts-fmt` | `bun fmt` | `just fmt` |
-| `just scripts-lint` | `bun fmt --check`, then `bun check` | `just lint`, `just ci` |
+| `just scripts-lint` | `bun fmt --check`, `oxlint`, then `bun check` | `just lint`, `just ci` |
 | `just scripts-test` | `bun test` (`*.test.ts` files next to the code) | `just test`, `just ci` |
 
-There is no linter on purpose: the strict compiler settings in `tsconfig.json` catch what a linter would here.
+Bun has a formatter but no linter, so oxlint lints. It is type-aware (through `oxlint-tsgolint`) and runs its correctness, suspicious and perf rules plus a few style rules from `.oxlintrc.json`. `no-await-in-loop` is off because the scripts run steps one after another on purpose, and `no-unsafe-type-assertion` is off because casting parsed JSON is allowed (see below). Run `bunx oxlint --fix` in `scripts/ts` for the fixable ones. Keep `oxlint` and `oxlint-tsgolint` on versions released together: a mismatched pair crashes on unknown rules.
 
 ## Writing a script
 

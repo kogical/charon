@@ -73,7 +73,7 @@ export async function runTee(cmd: string[], logPath: string, opts: { cwd?: strin
   const pump = async (stream: ReadableStream<Uint8Array>) => {
     for await (const chunk of stream) {
       process.stdout.write(chunk);
-      log.write(chunk);
+      void log.write(chunk);
     }
   };
   await Promise.all([pump(proc.stdout), pump(proc.stderr)]);

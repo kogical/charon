@@ -73,17 +73,17 @@ async function fromChrome(file: string) {
     .catch(() => die('no debug Chrome on :9222 (run `just chrome` and log in first)'));
   const ws = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = () => reject(new Error('CDP websocket failed'));
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', () => reject(new Error('CDP websocket failed')), { once: true });
   });
   const reply = await new Promise<{ result?: { cookies?: { name: string; domain: string; value: string }[] } }>(
     (resolve) => {
-      ws.onmessage = (e) => resolve(JSON.parse(String(e.data)));
+      ws.addEventListener('message', (e) => resolve(JSON.parse(String(e.data))), { once: true });
       ws.send(JSON.stringify({ id: 1, method: 'Storage.getCookies' }));
     },
   );
   ws.close();
-  const c = (reply.result?.cookies ?? []).find((c) => c.name === COOKIE && c.domain.endsWith('roblox.com'));
+  const c = (reply.result?.cookies ?? []).find((k) => k.name === COOKIE && k.domain.endsWith('roblox.com'));
   if (!c) die(`no ${COOKIE} cookie in the debug Chrome: log in there first`);
   await save(file, c.value);
 }

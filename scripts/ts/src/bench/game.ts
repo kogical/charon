@@ -260,7 +260,7 @@ export function stats(frames: Frame[], measure: number): PassStats {
   const end = last - 10;
   const win = frames.filter((f) => f.t > end - measure && f.t <= end);
   const total = win.reduce((s, f) => s + f.ms, 0);
-  const sorted = win.map((f) => f.ms).sort((a, b) => b - a);
+  const sorted = win.map((f) => f.ms).toSorted((a, b) => b - a);
   const slow = sorted.slice(0, Math.max(1, Math.floor(sorted.length / 100)));
   return {
     frames: win.length,
