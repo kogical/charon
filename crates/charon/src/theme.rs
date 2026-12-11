@@ -1,16 +1,16 @@
 //! Charon brand tokens: Obsidian / Bone / Violet / Gold palette, bundled fonts, and vector
-//! brand assets (`docs/brand/`).
+//! brand assets (`assets/brand/`).
 
 use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Rgba, SharedString, rgb};
 
-/// Embedded path for Charon's mark (`docs/brand/charon-mark.svg`).
+/// Embedded path for Charon's mark (`assets/brand/charon-mark.svg`).
 pub(crate) const BRAND_MARK_PATH: &str = "brand/charon-mark.svg";
-/// Embedded path for Charon's illustrated hero banner (`docs/brand/charon-banner.svg`).
+/// Embedded path for Charon's illustrated hero banner (`assets/brand/charon-banner.svg`).
 pub(crate) const BRAND_BANNER_PATH: &str = "brand/charon-banner.svg";
 
-/// Embedded brand SVGs served directly from `docs/brand/` to GPUI's image/SVG renderer.
+/// Embedded brand SVGs served directly from `assets/brand/` to GPUI's image/SVG renderer.
 #[derive(Debug, Default)]
 pub(crate) struct BrandAssets;
 
@@ -18,10 +18,10 @@ impl AssetSource for BrandAssets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let bytes = match path {
             BRAND_MARK_PATH => {
-                Some(include_bytes!("../../../docs/brand/charon-mark.svg").as_slice())
+                Some(include_bytes!("../../../assets/brand/charon-mark.svg").as_slice())
             }
             BRAND_BANNER_PATH => {
-                Some(include_bytes!("../../../docs/brand/charon-banner.svg").as_slice())
+                Some(include_bytes!("../../../assets/brand/charon-banner.svg").as_slice())
             }
             _ => None,
         };

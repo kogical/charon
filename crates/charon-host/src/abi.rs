@@ -2,7 +2,7 @@
 //!
 //! Runs before the ~30 s compile. `compat/baseline.json` is embedded at build time; a build whose
 //! fingerprint has breaking changes (see [`AbiDiff::breaking`]) is refused unless the user opts in
-//! with `--allow-abi-drift`. See `docs/version-drift.md`.
+//! with `--allow-abi-drift`. See `docs/webclient/version-drift.md`.
 
 use std::fmt::Write as _;
 use std::path::Path;

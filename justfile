@@ -10,6 +10,7 @@ import 'scripts/just/bench.just'
 import 'scripts/just/luau.just'
 import 'scripts/just/icons.just'
 import 'scripts/just/release.just'
+import 'scripts/just/docs.just'
 
 # List available recipes
 default:

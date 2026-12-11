@@ -156,7 +156,7 @@ async function readFrames(dir) {
 }
 
 // FPS over the measured window (`measure` seconds ending 10 s before the log ends) and the 1 %
-// low: 1000 / mean frame time of the slowest 1 % of frames (docs/benchmark-methodology.md).
+// low: 1000 / mean frame time of the slowest 1 % of frames (docs/bench/methodology.md).
 function stats(frames, measure) {
   const end = frames.at(-1).t - 10;
   const win = frames.filter((f) => f.t > end - measure && f.t <= end);

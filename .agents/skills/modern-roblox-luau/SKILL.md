@@ -8,7 +8,7 @@ description: >-
 
 # Modern Roblox & Luau Standards
 
-All Luau code targets `--!strict` with the **New Luau Type Solver** (`LuauSolverV2=true`) and must pass the project's checks (`luau-lsp analyze`, `selene`, `stylua --check`). In charon these run from `just lint` (see `docs/development.md`).
+All Luau code targets `--!strict` with the **New Luau Type Solver** (`LuauSolverV2=true`) and must pass the project's checks (`luau-lsp analyze`, `selene`, `stylua --check`). In charon these run from `just lint` (see `docs/bench/styx-place.md`).
 
 ## 1. File Layout Order
 

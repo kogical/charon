@@ -1,18 +1,18 @@
 <p align="center">
-  <img src="docs/brand/charon-banner.svg" alt="Charon: carrying the Roblox client from Chromium to native Rust" width="100%">
+  <img src="assets/brand/charon-banner.svg" alt="Charon: carrying the Roblox client from Chromium to native Rust" width="100%">
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/charon-logotype-on-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/brand/charon-logotype-on-light.svg">
-    <img src="docs/brand/charon-logotype-on-light.svg" alt="Charon" width="240">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/charon-logotype-on-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/charon-logotype-on-light.svg">
+    <img src="assets/brand/charon-logotype-on-light.svg" alt="Charon" width="240">
   </picture>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="docs/development.md"><img src="https://img.shields.io/badge/platform-Linux-brightgreen.svg" alt="Platform: Linux"></a>
+  <a href="docs/dev/setup.md"><img src="https://img.shields.io/badge/platform-Linux-brightgreen.svg" alt="Platform: Linux"></a>
   <a href="#what-works"><img src="https://img.shields.io/badge/status-alpha-orange.svg" alt="Status: alpha"></a>
 </p>
 
@@ -27,7 +27,7 @@
 >
 > - Not connected to Roblox Corporation: not partners, not employees, not sponsored.
 > - Contains no Roblox code, files, or assets. At runtime it downloads the official web client directly from Roblox's servers, just as a web browser does.
-> - "Roblox" is a trademark of Roblox Corporation, used here only to describe compatibility. Third-party marks in the banner belong to their respective owners (see [brand notes](docs/brand/README.md)).
+> - "Roblox" is a trademark of Roblox Corporation, used here only to describe compatibility. Third-party marks in the banner belong to their respective owners (see [brand notes](assets/brand/README.md)).
 > - Please do not contact Roblox for help with charon; report issues here instead.
 > - You are responsible for following [Roblox's Terms of Use](https://www.roblox.com/info/terms).
 
@@ -60,7 +60,7 @@ Not yet supported:
 
 ## Quick start
 
-Requires Rust and [`just`](https://github.com/casey/just). See [development setup](docs/development.md) for full instructions, release builds, and desktop integration.
+Requires Rust and [`just`](https://github.com/casey/just). See [development setup](docs/dev/setup.md) for full instructions, release builds, and desktop integration.
 
 ```sh
 just secret-set          # save your login cookie locally (never committed)
@@ -72,12 +72,12 @@ just run                 # open the Charon app (builds the player too)
 
 All technical and contributor documentation lives in [`docs/`](docs/README.md):
 
-- [Architecture](docs/architecture.md) — browser-to-native mapping, crate layout, and open problems
-- [Engine host](docs/host.md) — runtime, threading, rendering, audio, input, and networking
-- [Core app](docs/app.md) — accounts, XDG storage, settings, and launching the player
-- [Version drift](docs/version-drift.md) — client update checks and compatibility tracking
-- [Development](docs/development.md) — toolchain, `just` recipes, Wayland/PipeWire setup, and testing
-- [Brand assets](docs/brand/README.md) — SVG sources, colour palette, and third-party mark attributions
+- [Architecture](docs/overview/architecture.md) — browser-to-native mapping and crate layout
+- [Engine host](docs/README.md#where-to-look) — compilers, threading, rendering, audio, input, and networking
+- [Core app](docs/app/overview.md) — accounts, XDG storage, settings, and launching the player
+- [Version drift](docs/webclient/version-drift.md) — client update checks and compatibility tracking
+- [Development](docs/dev/setup.md) — toolchain, `just` recipes, Wayland/PipeWire policy, and testing
+- [Brand assets](assets/brand/README.md) — SVG sources, colour palette, and third-party mark attributions
 
 ## License
 

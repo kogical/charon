@@ -1,6 +1,6 @@
 # Styx cross-client results — 2026-12-08
 
-1920×1080, uncapped, each client window forced to that size by a KWin rule, median of 3 passes (after one discarded warm-up launch). Suite version 3. See [the methodology](../../../docs/benchmark-methodology.md).
+1920×1080, uncapped, each client window forced to that size by a KWin rule, median of 3 passes (after one discarded warm-up launch). Suite version 3. See [the methodology](../../../docs/bench/methodology.md).
 
 ## Frame rate
 

@@ -1,7 +1,7 @@
 //! Native host for the web client engine.
 //!
 //! Implements the Emscripten and browser imports that `WebClient.js` normally provides,
-//! on top of wasmtime, tokio and (for rendering) wgpu/winit. See `docs/architecture.md`.
+//! on top of wasmtime, tokio and (for rendering) wgpu/winit. See `docs/overview/architecture.md`.
 
 // Raw access to shared wasm memory and loading precompiled modules need `unsafe`; every use is
 // confined to `mem.rs` and `module.rs` and carries a SAFETY comment.

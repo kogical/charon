@@ -1,4 +1,4 @@
-//! WebGPU (the emdawnwebgpu ABI) backed by wgpu. See `docs/host.md`, "Rendering".
+//! WebGPU (the emdawnwebgpu ABI) backed by wgpu. See `docs/host/rendering.md`.
 //!
 //! The engine's WebGPU objects live in wasm memory (`emwgpuCreate*` exports allocate them); the
 //! glue maps each object's address to a JS `GPU*` object. We map it to the matching wgpu object in
