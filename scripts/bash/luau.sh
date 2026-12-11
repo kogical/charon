@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Format, lint and type-check the Styx benchmark place in bench/ (see docs/development.md).
+# Format, lint and type-check the Styx benchmark place in bench/ (see docs/bench/styx-place.md).
 #
 #   luau.sh fmt      stylua, writes changes
 #   luau.sh check    stylua --check, selene, luau-lsp analyze (--!strict, new solver), rojo build

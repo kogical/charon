@@ -211,7 +211,7 @@ pub(crate) fn scrollbar(top_ratio: f32, height_ratio: f32) -> impl IntoElement {
 
 // --- Brand assets & banner fade ----------------------------------------------------------
 
-/// Charon's stepped hull + checkpoint flag mark (`docs/brand/charon-mark.svg`).
+/// Charon's stepped hull + checkpoint flag mark (`assets/brand/charon-mark.svg`).
 pub(crate) fn brand_mark(size_px: f32) -> impl IntoElement {
     img(ImageSource::Resource(Resource::Embedded(
         theme::BRAND_MARK_PATH.into(),
@@ -222,7 +222,7 @@ pub(crate) fn brand_mark(size_px: f32) -> impl IntoElement {
     .object_fit(ObjectFit::Contain)
 }
 
-/// Full-width illustrated hero banner (`docs/brand/charon-banner.svg`).
+/// Full-width illustrated hero banner (`assets/brand/charon-banner.svg`).
 pub(crate) fn brand_banner() -> impl IntoElement {
     img(ImageSource::Resource(Resource::Embedded(
         theme::BRAND_BANNER_PATH.into(),

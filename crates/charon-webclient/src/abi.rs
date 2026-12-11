@@ -6,7 +6,7 @@
 //! `EM_ASM` sources), so it can be committed and compared without keeping the binary.
 //!
 //! Only the sections before the code section are read, so fingerprinting the 104 MB module takes
-//! a few milliseconds and never compiles anything. See `docs/version-drift.md`.
+//! a few milliseconds and never compiles anything. See `docs/webclient/version-drift.md`.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -304,7 +304,7 @@ impl fmt::Display for Change {
 }
 
 /// Globals below this index have fixed meanings the host hard-codes (stack pointer, TLS base,
-/// thread pointer, stack limits; `docs/host.md#module-globals`). Globals above it are
+/// thread pointer, stack limits; `docs/host/threads-and-fibers.md`). Globals above it are
 /// TLS-relative addresses the host never indexes, only copies into fibers, so adding or removing
 /// a `mut i32` there is harmless.
 pub const HOST_FIXED_GLOBALS: usize = 8;

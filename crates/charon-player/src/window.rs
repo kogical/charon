@@ -1,5 +1,5 @@
 //! The game window: winit owns the process main thread, the engine runs on its own thread and
-//! renders into the window through wgpu (see `docs/host.md`, "Rendering").
+//! renders into the window through wgpu (see `docs/host/rendering.md`, "Rendering").
 
 use std::fs::File;
 use std::io::BufReader;
@@ -299,7 +299,7 @@ fn decode_png_icon(path: &std::path::Path) -> Option<Icon> {
     Icon::from_rgba(rgba, info.width, info.height).ok()
 }
 
-/// Linux targets Wayland; X11 is best-effort (see `docs/development.md`).
+/// Linux targets Wayland; X11 is best-effort (see `docs/dev/setup.md`).
 #[cfg(target_os = "linux")]
 fn log_backend(el: &ActiveEventLoop) {
     use winit::platform::wayland::ActiveEventLoopExtWayland as _;

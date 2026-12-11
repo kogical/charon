@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Styx benchmark helpers for charon-player (see docs/benchmarking.md).
+# Styx benchmark helpers for charon-player (see docs/perf/profiling.md).
 #
 #   bench.sh tools                         check profiling tools, print install hints
 #   bench.sh run       PLACE SECONDS [ARGS]  uncapped 1920x1080 run with timeline + import timing

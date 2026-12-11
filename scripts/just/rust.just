@@ -18,7 +18,7 @@ test:
 
 # Everything CI runs
 [group('rust')]
-ci: lint test
+ci: lint docs-check test
 
 # Build `charon` and `charon-player` (debug)
 [group('rust')]

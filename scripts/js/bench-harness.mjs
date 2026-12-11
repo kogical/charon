@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Styx cross-client harness (see docs/benchmark-methodology.md).
+// Styx cross-client harness (see docs/bench/methodology.md).
 //
 //   bench-harness.mjs run [options]       run Styx in each client, median of N passes
 //   bench-harness.mjs report RUN_DIR      rebuild the summary of an earlier run

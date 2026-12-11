@@ -1,4 +1,4 @@
-# Luau tools for the Styx benchmark place in bench/ (see docs/development.md).
+# Luau tools for the Styx benchmark place in bench/ (see docs/dev/setup.md).
 # Rokit (https://github.com/rojo-rbx/rokit) installs them: `rokit install`.
 
 [tools]

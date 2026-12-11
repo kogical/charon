@@ -1,7 +1,7 @@
 # Watch for new web client builds and check their engine ABI against compat/baseline.json.
 # Records every build in compat/versions.json and opens an `abi-drift` issue when the ABI changed.
 # The build is downloaded to the runner, fingerprinted and deleted; only signatures and hashes
-# are committed. See docs/version-drift.md.
+# are committed. See docs/webclient/version-drift.md.
 name: abi-watch
 
 on:

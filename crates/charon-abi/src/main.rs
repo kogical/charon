@@ -2,7 +2,7 @@
 //!
 //! The scheduled CI job (`.github/workflows/abi-watch.yml`) and the `abi-*` just recipes use it.
 //! It's a separate binary so CI builds it without wasmtime, wgpu or the audio stack.
-//! See `docs/version-drift.md`.
+//! See `docs/webclient/version-drift.md`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -347,7 +347,7 @@ fn report_markdown(
         s,
         "### Next steps\n\n\
          1. Reproduce locally: `just abi-check {v}` (downloads the build into `.cache/`).\n\
-         2. Port the changes in `charon-host` (see `docs/version-drift.md`).\n\
+         2. Port the changes in `charon-host` (see `docs/webclient/version-drift.md`).\n\
          3. Join a game on it (`just play <place> 0 --client-version {v} --allow-abi-drift`), then run `just abi-baseline {v}` and commit `compat/`.\n\n\
          <sub>Opened by the `abi-watch` workflow. Only signatures and hashes are stored; the binary was deleted after the check.</sub>",
         v = new.version
