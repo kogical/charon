@@ -18,7 +18,8 @@ wasmparser.workspace = true
 
 [dev-dependencies]
 wasmtime.workspace = true
-wat = "1"
+proptest.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true
