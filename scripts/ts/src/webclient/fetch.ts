@@ -24,7 +24,7 @@ export async function currentVersion(): Promise<ClientVersion> {
 }
 
 /** Download `upload` (files already there are kept) and return its directory. */
-export async function fetchWebclient(upload: string, log = (_: string) => {}): Promise<string> {
+export async function fetchWebclient(upload: string, log: (msg: string) => void = () => {}): Promise<string> {
   const dir = path.join(ROOT, '.cache/webclient', upload);
   const base = `https://setup.rbxcdn.com/webclient/${upload}-RobloxWebClient`;
   await mkdir(dir, { recursive: true });

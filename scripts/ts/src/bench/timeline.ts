@@ -51,12 +51,11 @@ for (const file of files) {
 
   const milestones = ['wasm_ready', 'instantiated', 'main_loop', 'first_frame'];
   console.log(
-    'start-up: ' +
-      milestones
-        .map((m) => first(m))
-        .filter((e): e is Ev => !!e)
-        .map((e) => `${e.event} ${fmt(e.t_ms / 1000, 2)}s`)
-        .join(', '),
+    `start-up: ${milestones
+      .map((m) => first(m))
+      .filter((e): e is Ev => !!e)
+      .map((e) => `${e.event} ${fmt(e.t_ms / 1000, 2)}s`)
+      .join(', ')}`,
   );
 
   const ticks = events.filter((e) => e.event === 'tick');
