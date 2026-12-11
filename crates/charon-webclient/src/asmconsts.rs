@@ -80,7 +80,8 @@ fn parse_key(b: &[u8], mut i: usize) -> Option<(u32, usize)> {
     Some((u32::try_from(value).ok()?, i))
 }
 
-/// Position of the first key of the next `{<digits>:<arrow function>` literal after `from`.
+/// Position of the first key of the next `{<address>:<arrow function>` literal after `from`, where
+/// the address is at least 1000.
 fn find_table(b: &[u8], from: usize) -> Option<usize> {
     let mut i = from;
     while i + 1 < b.len() {
@@ -90,11 +91,9 @@ fn find_table(b: &[u8], from: usize) -> Option<usize> {
                 j += 1;
             }
             let k = j;
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j - k >= 4
-                && b.get(j) == Some(&b':')
+            // The first key may be minified with an exponent too (`1e7:`).
+            if let Some((key, j)) = parse_key(b, k)
+                && key >= 1_000
                 && b[j + 1..]
                     .iter()
                     .find(|c| !c.is_ascii_whitespace())
@@ -166,5 +165,51 @@ mod tests {
     #[test]
     fn missing_table_is_empty() {
         assert!(parse_asm_consts("var a={1:2};").is_empty());
+    }
+
+    /// The shortest form a minifier prints `n` in (`9410000` → `941e4`).
+    fn minified_key(n: u32) -> String {
+        let plain = n.to_string();
+        let zeros = plain.len() - plain.trim_end_matches('0').len();
+        if n != 0 && zeros > 2 {
+            format!("{}e{zeros}", &plain[..plain.len() - zeros])
+        } else {
+            plain
+        }
+    }
+
+    proptest::proptest! {
+        /// Any table of arrow functions comes back out, whatever its keys and bodies hold.
+        #[test]
+        fn finds_any_generated_table(
+            entries in proptest::collection::btree_map(
+                1_000u32..20_000_000,
+                proptest::sample::select(vec![
+                    "()=>1", "e=>e", "(e,r)=>{f(e,r)}", r#"()=>{g("a,}b")}"#,
+                    "e=>`${e},}`", "()=>(d.x?[1,2]:{a:3})", "e=>{x='}'+e}",
+                ]),
+                1..12,
+            ),
+            round in 1_000u32..2_000,
+            noise in "[a-z={}:, ]{0,40}",
+        ) {
+            let mut entries = entries;
+            // Make one address round, so the minifier prints it with an exponent.
+            entries.insert(round * 10_000, "()=>{f()}");
+            let body: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| format!("{}:{v}", minified_key(*k)))
+                .collect();
+            let js = format!("var x={{a:1}};{noise};var Gr={{{}}};function f(){{}}", body.join(","));
+            let m = parse_asm_consts(&js);
+            let want: HashMap<u32, String> =
+                entries.into_iter().map(|(k, v)| (k, v.to_owned())).collect();
+            proptest::prop_assert_eq!(m, want);
+        }
+
+        #[test]
+        fn never_panics(js in "[0-9a-z{}():=>,`'\"\\\\ e]{0,200}") {
+            let _ = parse_asm_consts(&js);
+        }
     }
 }

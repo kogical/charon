@@ -15,7 +15,8 @@ thiserror.workspace = true
 wasmparser.workspace = true
 
 [dev-dependencies]
-wat = "1"
+proptest.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true

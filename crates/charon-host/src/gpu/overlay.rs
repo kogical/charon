@@ -135,7 +135,8 @@ fn summarize(durations_ms: &VecDeque<f32>) -> Numbers {
     Numbers {
         fps: if avg_ms > 0.001 { 1000.0 / avg_ms } else { 0.0 },
         avg_ms,
-        p99_ms: sorted[(n - 1) * 99 / 100],
+        // Nearest rank: the smallest sample with at least 99 % of samples at or below it.
+        p99_ms: sorted[(n * 99).div_ceil(100) - 1],
     }
 }
 
@@ -508,11 +509,11 @@ fn clamp_rect(r: [f32; 4], tw: u32, th: u32) -> Option<[u32; 4]> {
     let y0 = r[1].floor().max(0.0) as u32;
     let x1 = ((r[0] + r[2]).ceil().max(0.0) as u32)
         .min(tw)
-        .min(x0 + u32::from(u16::MAX));
+        .min(x0.saturating_add(u32::from(u16::MAX)));
     let y1 = ((r[1] + r[3]).ceil().max(0.0) as u32)
         .min(th)
-        .min(y0 + u32::from(u16::MAX));
-    (x1 > x0 + 1 && y1 > y0 + 1).then(|| [x0, y0, x1 - x0, y1 - y0])
+        .min(y0.saturating_add(u32::from(u16::MAX)));
+    (x1 > x0.saturating_add(1) && y1 > y0.saturating_add(1)).then(|| [x0, y0, x1 - x0, y1 - y0])
 }
 
 // ---- Focused TextBox -------------------------------------------------------------------------
@@ -867,7 +868,16 @@ mod tests {
         let n = summarize(&d);
         assert!((n.avg_ms - 20.0).abs() < 1e-4);
         assert!((n.fps - 50.0).abs() < 1e-3);
-        assert!((n.p99_ms - 10.0).abs() < 1e-4 || (n.p99_ms - 50.0).abs() < 1e-4);
+        assert!(
+            (n.p99_ms - 50.0).abs() < 1e-4,
+            "one slow frame in four is above p99"
+        );
+        let mut d: VecDeque<f32> = std::iter::repeat_n(10.0, 99).collect();
+        d.push_back(50.0);
+        assert!(
+            (summarize(&d).p99_ms - 10.0).abs() < 1e-4,
+            "1 % of frames may be slower"
+        );
         assert_eq!(summarize(&VecDeque::new()), Numbers::default());
     }
 
@@ -883,5 +893,20 @@ mod tests {
         );
         assert_eq!(clamp_rect([200.0, 0.0, 10.0, 10.0], 100, 100), None);
         assert_eq!(clamp_rect([f32::NAN, 0.0, 10.0, 10.0], 100, 100), None);
+    }
+
+    proptest::proptest! {
+        /// Whatever the engine sends, the clamped rect is non-empty and inside the target.
+        #[test]
+        fn clamp_rect_stays_inside(
+            r in proptest::array::uniform4(proptest::num::f32::ANY),
+            tw in 0u32..10_000,
+            th in 0u32..10_000,
+        ) {
+            if let Some([x, y, w, h]) = clamp_rect(r, tw, th) {
+                proptest::prop_assert!(w > 1 && h > 1);
+                proptest::prop_assert!(x + w <= tw && y + h <= th);
+            }
+        }
     }
 }
