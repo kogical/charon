@@ -454,7 +454,7 @@ impl Manager {
         }
     }
 
-    /// Saves settings asynchronously into Turso after a change and re-renders.
+    /// Saves settings asynchronously into the state database after a change and re-renders.
     fn changed(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(db) = self.db.clone() {
             let settings = self.settings.clone();
