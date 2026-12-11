@@ -119,7 +119,7 @@ async function supervise(): Promise<void> {
     const pump = async (s: ReadableStream<Uint8Array>) => {
       for await (const chunk of s) {
         process.stdout.write(chunk);
-        log.write(chunk);
+        void log.write(chunk);
       }
     };
     await Promise.all([pump(proc.stdout), pump(proc.stderr)]);
@@ -132,8 +132,7 @@ async function supervise(): Promise<void> {
     }
     const lastError = ((await tail(LOG, Number.MAX_SAFE_INTEGER)) ?? '')
       .split('\n')
-      .filter((l) => /panic|error/i.test(l))
-      .at(-1);
+      .findLast((l) => /panic|error/i.test(l));
     await logEvent(`CRASH: rojo serve exited with code ${code}${lastError ? ` — ${lastError}` : ''}`);
     const next = afterCrash(crashes, Date.now() / 1000);
     crashes = next.crashes;
