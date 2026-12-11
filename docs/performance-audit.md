@@ -157,6 +157,7 @@ Save the benchmarking agent from dead ends:
 - **Host-side redundant render-pass state filtering**: `wgpu-core` already skips redundant pipeline/bind-group sets (`wgpu-core-31*/src/command/render.rs:3628, 3668`); splitting `Objects` (1.5) already eliminates the `Arc` clone.
 - **`wasm-opt -O3` pre-pass before Cranelift**: Deprioritized — `emcc` already ran `wasm-opt`, a second pass on 104 MB takes tens of minutes + huge RAM, and global-rewriting passes break Charon's hardcoded global indices (`globals::0..14` in `crates/charon-host/src/runtime.rs:264-274`). Use Cranelift `Inlining::Yes` + threshold sweep (1.3) first.
 - **`Collector::Null` for `exnref`**: Never frees GC-allocated exception objects → OOM leak in long sessions.
+- **Widening the LLVM `-O3` hot set** (tested 2026-12-11, Brookhaven): compiling all 48,824 functions that loop or are called in a loop at `-O3` covers ~91% of measured engine time, against ~42% for the static heuristic, yet gave 135.2 FPS vs 141.1 for the Brookhaven-profiled build. Compile time rose from 150 s to 228 s (Ryzen 7 7700), with 1.8 GB peak RSS. More `-O3` coverage costs compile time and isn't the bottleneck. Look at per-function overheads and the main-thread work split instead.
 - **`-C target-cpu=native` / `audio.rs` per-sample bounds checks**: Cranelift already targets host CPU features for JIT code; `audio.rs` is ~100k cheap checks/s (<1 ms/s) on the audio thread.
 
 ---

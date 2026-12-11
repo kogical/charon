@@ -33,14 +33,14 @@ use crate::llvm_sys::{
     LLVMConstArray2, LLVMConstInt, LLVMConstNull, LLVMConstPointerNull, LLVMConstReal,
     LLVMContextRef, LLVMDoubleTypeInContext, LLVMFastMathAllowContract, LLVMFastMathMinMaxF32,
     LLVMFastMathSafeF32, LLVMFastMathSqrtF32, LLVMFloatTypeInContext, LLVMFunctionType,
-    LLVMGetFirstInstruction, LLVMGetInsertBlock, LLVMGetIntrinsicDeclaration,
-    LLVMGetMDKindIDInContext, LLVMGetNamedFunction, LLVMGetParam, LLVMGetUndef,
-    LLVMGlobalUnnamedAddr, LLVMHiddenVisibility, LLVMInitialExecTLSModel, LLVMInt1TypeInContext,
-    LLVMInt8TypeInContext, LLVMInt16TypeInContext, LLVMInt32TypeInContext, LLVMInt64TypeInContext,
-    LLVMIntEQ, LLVMIntNE, LLVMIntSGE, LLVMIntSGT, LLVMIntSLE, LLVMIntSLT, LLVMIntTypeInContext,
-    LLVMIntUGE, LLVMIntUGT, LLVMIntULE, LLVMIntULT, LLVMIntrinsicGetType, LLVMLocalDynamicTLSModel,
-    LLVMLookupIntrinsicID, LLVMMDNodeInContext2, LLVMMetadataAsValue, LLVMModuleRef,
-    LLVMPointerTypeInContext, LLVMPositionBuilderAtEnd, LLVMPositionBuilderBefore,
+    LLVMGetBasicBlockTerminator, LLVMGetFirstInstruction, LLVMGetInsertBlock,
+    LLVMGetIntrinsicDeclaration, LLVMGetMDKindIDInContext, LLVMGetNamedFunction, LLVMGetParam,
+    LLVMGetUndef, LLVMGlobalUnnamedAddr, LLVMHiddenVisibility, LLVMInitialExecTLSModel,
+    LLVMInt1TypeInContext, LLVMInt8TypeInContext, LLVMInt16TypeInContext, LLVMInt32TypeInContext,
+    LLVMInt64TypeInContext, LLVMIntEQ, LLVMIntNE, LLVMIntSGE, LLVMIntSGT, LLVMIntSLE, LLVMIntSLT,
+    LLVMIntTypeInContext, LLVMIntUGE, LLVMIntUGT, LLVMIntULE, LLVMIntULT, LLVMIntrinsicGetType,
+    LLVMLocalDynamicTLSModel, LLVMLookupIntrinsicID, LLVMMDNodeInContext2, LLVMMetadataAsValue,
+    LLVMModuleRef, LLVMPointerTypeInContext, LLVMPositionBuilderAtEnd, LLVMPositionBuilderBefore,
     LLVMPrivateLinkage, LLVMRealOEQ, LLVMRealOGE, LLVMRealOGT, LLVMRealOLE, LLVMRealOLT,
     LLVMRealUNE, LLVMRealUNO, LLVMSetAlignment, LLVMSetFastMathFlags, LLVMSetGlobalConstant,
     LLVMSetInitializer, LLVMSetIsInBounds, LLVMSetLinkage, LLVMSetMetadata, LLVMSetNSW, LLVMSetNUW,
@@ -98,6 +98,7 @@ pub struct ChunkBuilder<'m> {
     pub contract_f32: bool,
     pub fast_math_f32: bool,
     pub explicit_bounds_checks: bool,
+    pub unchecked_indirect_calls: bool,
 
     // Primitive types
     pub ty_i1: LLVMTypeRef,
@@ -168,6 +169,7 @@ impl<'m> ChunkBuilder<'m> {
         fast_math_f32: bool,
         explicit_bounds_checks: bool,
         initial_exec_tls: bool,
+        unchecked_indirect_calls: bool,
     ) -> Self {
         unsafe {
             let ty_void = LLVMVoidTypeInContext(ctx);
@@ -277,6 +279,7 @@ impl<'m> ChunkBuilder<'m> {
                 contract_f32,
                 fast_math_f32,
                 explicit_bounds_checks,
+                unchecked_indirect_calls,
                 ty_i1,
                 ty_i8,
                 ty_i16,
@@ -486,6 +489,7 @@ impl<'m> ChunkBuilder<'m> {
                 frames: Vec::with_capacity(32),
                 lpad_stack: Vec::new(),
                 has_eh: false,
+                mem_base: std::ptr::null_mut(),
             };
 
             let ret_allocas = ft.alloc_slots(&sig.results);
@@ -647,6 +651,8 @@ pub(crate) struct FuncTranslator<'a, 'm> {
     frames: Vec<ControlFrame>,
     lpad_stack: Vec<LLVMBasicBlockRef>,
     has_eh: bool,
+    /// Linear-memory base, loaded once in `entry_bb` on first use (null until then).
+    mem_base: LLVMValueRef,
 }
 
 impl FuncTranslator<'_, '_> {
@@ -830,11 +836,25 @@ impl FuncTranslator<'_, '_> {
         }
     }
 
-    /// Load linear memory base pointer (marked invariant for LICM hoisting).
-    pub(crate) unsafe fn load_mem_base(&self) -> LLVMValueRef {
+    /// Linear memory base pointer. Loaded once per function in `entry_bb` (the base never moves:
+    /// shared memory lives in a fixed reservation), so every access is dominated by a single
+    /// load even at `WarmO1`, which runs no LICM.
+    pub(crate) unsafe fn load_mem_base(&mut self) -> LLVMValueRef {
+        if !self.mem_base.is_null() {
+            return self.mem_base;
+        }
         unsafe {
+            let saved_bb = LLVMGetInsertBlock(self.b());
+            let term = LLVMGetBasicBlockTerminator(self.entry_bb);
+            if term.is_null() {
+                LLVMPositionBuilderAtEnd(self.b(), self.entry_bb);
+            } else {
+                LLVMPositionBuilderBefore(self.b(), term);
+            }
             let base = LLVMBuildLoad2(self.b(), self.cb.ty_ptr, self.cb.gv_mem_base, EMPTY);
             self.cb.mark_invariant_load(base);
+            LLVMPositionBuilderAtEnd(self.b(), saved_bb);
+            self.mem_base = base;
             base
         }
     }
@@ -1684,45 +1704,50 @@ impl FuncTranslator<'_, '_> {
                     let expected_canon = self.cb.parsed.canon_type_ids[type_index as usize];
                     let mut args = self.pop_n(sig.params.len())?;
 
-                    // 1. Bounds check against table_len
                     let tlen = self.cb.parsed.table_len;
-                    let oob = LLVMBuildICmp(
-                        self.b(),
-                        LLVMIntUGE,
-                        elem_idx,
-                        LLVMConstInt(self.cb.ty_i32, u64::from(tlen), 0),
-                        EMPTY,
-                    );
-                    self.emit_trap_if(oob, TRAP_OUT_OF_BOUNDS_TABLE);
+                    let checked = !self.cb.unchecked_indirect_calls;
+                    // 1. Bounds check against table_len
+                    if checked {
+                        let oob = LLVMBuildICmp(
+                            self.b(),
+                            LLVMIntUGE,
+                            elem_idx,
+                            LLVMConstInt(self.cb.ty_i32, u64::from(tlen), 0),
+                            EMPTY,
+                        );
+                        self.emit_trap_if(oob, TRAP_OUT_OF_BOUNDS_TABLE);
+                    }
 
                     let idx64 = LLVMBuildZExt(self.b(), elem_idx, self.cb.ty_i64, EMPTY);
                     let tbl_ty = LLVMArrayType2(self.cb.ty_table_entry, tlen.max(1) as u64);
 
                     // 2. Signature check (interleaved `{ ptr, i64 }` keeps sig and fn_ptr in the
                     // same 16-byte cache-line slot; empty slots hold `sig = u32::MAX`).
-                    let mut sig_idxs = [
-                        LLVMConstInt(self.cb.ty_i64, 0, 0),
-                        idx64,
-                        LLVMConstInt(self.cb.ty_i32, 1, 0),
-                    ];
-                    let sig_ptr = LLVMBuildGEP2(
-                        self.b(),
-                        tbl_ty,
-                        self.cb.gv_table,
-                        sig_idxs.as_mut_ptr(),
-                        3,
-                        EMPTY,
-                    );
-                    let actual_sig = LLVMBuildLoad2(self.b(), self.cb.ty_i64, sig_ptr, EMPTY);
-                    self.cb.mark_invariant_load(actual_sig);
-                    let bad_sig = LLVMBuildICmp(
-                        self.b(),
-                        LLVMIntNE,
-                        actual_sig,
-                        LLVMConstInt(self.cb.ty_i64, u64::from(expected_canon), 0),
-                        EMPTY,
-                    );
-                    self.emit_trap_if(bad_sig, TRAP_INDIRECT_CALL_TYPE_MISMATCH);
+                    if checked {
+                        let mut sig_idxs = [
+                            LLVMConstInt(self.cb.ty_i64, 0, 0),
+                            idx64,
+                            LLVMConstInt(self.cb.ty_i32, 1, 0),
+                        ];
+                        let sig_ptr = LLVMBuildGEP2(
+                            self.b(),
+                            tbl_ty,
+                            self.cb.gv_table,
+                            sig_idxs.as_mut_ptr(),
+                            3,
+                            EMPTY,
+                        );
+                        let actual_sig = LLVMBuildLoad2(self.b(), self.cb.ty_i64, sig_ptr, EMPTY);
+                        self.cb.mark_invariant_load(actual_sig);
+                        let bad_sig = LLVMBuildICmp(
+                            self.b(),
+                            LLVMIntNE,
+                            actual_sig,
+                            LLVMConstInt(self.cb.ty_i64, u64::from(expected_canon), 0),
+                            EMPTY,
+                        );
+                        self.emit_trap_if(bad_sig, TRAP_INDIRECT_CALL_TYPE_MISMATCH);
+                    }
 
                     // 3. Load target pointer from the same slot and call/invoke
                     let mut ptr_idxs = [

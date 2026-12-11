@@ -134,6 +134,8 @@ fn llvm_compile_config() -> charon_llvm::CompileConfig {
         fast_math_f32: false,
         explicit_bounds_checks: false,
         initial_exec_tls: true,
+        unchecked_indirect_calls: std::env::var("CHARON_LLVM_CHECKED_CALLS")
+            .map_or(true, |v| v == "0"),
         verify_ir: false,
         ..charon_llvm::CompileConfig::default()
     };

@@ -39,6 +39,7 @@
 
 pub mod compiler;
 pub mod eh;
+mod hugetext;
 mod llvm_sys;
 pub mod profile;
 pub mod runtime;
