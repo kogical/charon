@@ -18,7 +18,7 @@ export type ItemConfig = {
 export type EnemyState =
 	| { read kind: "Idle" }
 	| { read kind: "Patrolling", read waypointIndex: number }
-	| { read kind: "Chasing", read targetUserId: number }
+	| { read kind: "Chasing", read target: User }
 
 const ITEM_CATALOG: { [number]: ItemConfig } = {
 	[1] = {
@@ -55,7 +55,7 @@ function module.describeEnemyState(state: EnemyState): string
 	elseif state.kind == "Patrolling" then
 		return `Patrolling to waypoint {state.waypointIndex}`
 	else
-		return `Chasing player {state.targetUserId}`
+		return `Chasing player {state.target.Id}`
 	end
 end
 

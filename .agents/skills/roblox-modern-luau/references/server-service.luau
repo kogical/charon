@@ -12,9 +12,11 @@ const Trove = require("@game/ReplicatedStorage/Packages/Trove")
 type Trove = typeof(Trove.new())
 
 export type Session = {
-	read userId: number,
+	read user: User,
 	coins: number,
 }
+
+const MAX_DEPOSIT = 1_000_000
 
 local stopObservingPlayers: (() -> ())? = nil
 const sessions: { [Player]: Session } = {}
@@ -64,7 +66,7 @@ module.coinsDeposited = LemonSignal.new() :: LemonSignal.Signal<Player, number>
 
 function module.init()
 	stopObservingPlayers = observePlayers(function(player, playerTrove)
-		sessions[player] = { userId = player.UserId, coins = 0 }
+		sessions[player] = { user = player.User, coins = 0 }
 
 		playerTrove:Add(function()
 			sessions[player] = nil
@@ -73,8 +75,8 @@ function module.init()
 end
 
 function module.depositCoins(player: Player, amount: number): boolean
-	-- Reject NaN, zero and negative amounts.
-	if amount ~= amount or amount <= 0 then
+	-- Reject NaN, infinity, amounts below one coin, and anything over the cap.
+	if amount ~= amount or amount < 1 or amount > MAX_DEPOSIT then
 		return false
 	end
 

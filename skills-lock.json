@@ -111,8 +111,8 @@
       "sourceType": "github"
     },
     "roblox-modern-luau": {
-      "commit": "0140755ce97eadef2d7b3265489875f3c30c8e0f",
-      "computedHash": "bfefcbb244ab3bbf832c3c6ddd7e921ab8ca4be6a4e02f04f988d3a5dc033a36",
+      "commit": "41c2c98fcd436e7b2f6fb14ee01946cb6d9c1a59",
+      "computedHash": "0514c8cb215452e408f5af4970a5055d1b1658f329ced71cc84150d29c3f3661",
       "skillPath": "skills/roblox-modern-luau/SKILL.md",
       "source": "kogical/roblox-skills",
       "sourceType": "github"
