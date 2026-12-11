@@ -11,6 +11,7 @@ Start here. Each file is short and covers one topic; the code is the full refere
 | Understand how charon works at all | [overview/architecture.md](overview/architecture.md) |
 | Build, run, lint, set up the machine | [dev/setup.md](dev/setup.md) |
 | Run the player by hand, script input, get a login cookie | [dev/running.md](dev/running.md) |
+| Edit the user-facing `README.md` | [dev/readme.md](dev/readme.md) |
 | Change how wasm is compiled (LLVM / Wasmtime) | [host/backends.md](host/backends.md) |
 | Touch threads, fibers or wasm globals | [host/threads-and-fibers.md](host/threads-and-fibers.md) |
 | Touch WebGPU, the window or host overlays | [host/rendering.md](host/rendering.md) |
@@ -30,7 +31,7 @@ Start here. Each file is short and covers one topic; the code is the full refere
 
 - [WRITING.md](WRITING.md): rules for writing and keeping these docs
 - overview/: [architecture.md](overview/architecture.md)
-- dev/: [setup.md](dev/setup.md), [running.md](dev/running.md)
+- dev/: [setup.md](dev/setup.md), [running.md](dev/running.md), [readme.md](dev/readme.md)
 - host/: [backends.md](host/backends.md), [threads-and-fibers.md](host/threads-and-fibers.md), [rendering.md](host/rendering.md), [io.md](host/io.md)
 - webclient/: [boot-chain.md](webclient/boot-chain.md), [files-and-endpoints.md](webclient/files-and-endpoints.md), [wasm-module.md](webclient/wasm-module.md), [engine-api.md](webclient/engine-api.md), [version-drift.md](webclient/version-drift.md)
 - app/: [overview.md](app/overview.md)
