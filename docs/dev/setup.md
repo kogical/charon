@@ -7,7 +7,7 @@ Toolchain, everyday recipes, repo layout and lint policy.
 ## Toolchain
 
 - Rust is pinned in `rust-toolchain.toml`; rustup installs it on the first `cargo` run.
-- `just setup` checks the system libraries (clang, cmake, audio, Wayland/X11, fonts, Vulkan); `just setup --install` installs missing ones with pacman, apt or dnf.
+- `just setup` checks the system libraries (clang, cmake, audio, Wayland/X11, fonts, Vulkan, SQLite); `just setup --install` installs missing ones with pacman, apt or dnf.
 - Also used: [just](https://github.com/casey/just), [taplo](https://taplo.tamasfe.dev) for TOML, [Bun](https://bun.sh) for the scripts in `scripts/ts/` (see [scripts.md](scripts.md)), and [Rokit](https://github.com/rojo-rbx/rokit) (`rokit install`) for the Luau tools in `bench/` (pinned in `rokit.toml`).
 - The LLVM backend needs libLLVM ≥ 20 and `ld.lld` at run time only.
 

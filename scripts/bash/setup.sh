@@ -22,6 +22,7 @@ declare -A LIBS=(
     [xcb]="windows on X11"
     [fontconfig]="font lookup (manager UI)"
     [freetype2]="font rendering (manager UI)"
+    [sqlite3]="app state database"
 )
 TOOLS=(cc clang cmake pkg-config just taplo bun)
 
@@ -60,17 +61,17 @@ fi
 
 if command -v pacman >/dev/null; then
     sudo pacman -S --needed base-devel clang cmake pkgconf alsa-lib pipewire libxkbcommon \
-        libxkbcommon-x11 wayland libx11 libxcb fontconfig freetype2 vulkan-icd-loader \
+        libxkbcommon-x11 wayland libx11 libxcb fontconfig freetype2 vulkan-icd-loader sqlite \
         just taplo-cli
 elif command -v apt-get >/dev/null; then
     sudo apt-get install -y build-essential clang cmake pkg-config libasound2-dev \
         libpipewire-0.3-dev libspa-0.2-dev libxkbcommon-dev libxkbcommon-x11-dev \
         libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
-        libfreetype-dev libvulkan1
+        libfreetype-dev libvulkan1 libsqlite3-dev
 elif command -v dnf >/dev/null; then
     sudo dnf install -y gcc gcc-c++ clang cmake pkgconf-pkg-config alsa-lib-devel \
         pipewire-devel libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libX11-devel \
-        libxcb-devel fontconfig-devel freetype-devel vulkan-loader just
+        libxcb-devel fontconfig-devel freetype-devel vulkan-loader sqlite-devel just
 else
     echo "Unknown package manager; install the items above by hand." >&2
     exit 1
