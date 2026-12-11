@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="../docs/brand/styx/styx-banner-links.svg" alt="Styx: open-source performance benchmark for Roblox" width="100%">
+  <img src="../assets/brand/styx/styx-banner-links.svg" alt="Styx: open-source performance benchmark for Roblox" width="100%">
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../docs/brand/styx/styx-logotype-on-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="../docs/brand/styx/styx-logotype-on-light.svg">
-    <img src="../docs/brand/styx/styx-logotype-on-light.svg" alt="Styx" width="220">
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/brand/styx/styx-logotype-on-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../assets/brand/styx/styx-logotype-on-light.svg">
+    <img src="../assets/brand/styx/styx-logotype-on-light.svg" alt="Styx" width="220">
   </picture>
 </p>
 
@@ -27,7 +27,7 @@ Each render scene runs a 5-second warm-up followed by a 30-second measured camer
 - **Replication** — How long a client stalls when a lot arrives at once: thousands of parts parented in one step, or a volley of remote events. This measures what replication costs the client, not ping or network latency, which depend on your region and connection. It is reported on its own, outside the overall score.
 - **Luau** — Microbenchmarks covering allocation and GC, coroutines and task scheduling, engine API calls, and pure compute, reported in operations per second.
 
-Geometry, physics and replication also have lighter sizes, used for profiling charon rather than comparing clients; see the [benchmarking guide](../docs/benchmarking.md#variants).
+Geometry, physics and replication also have lighter sizes, used for profiling charon rather than comparing clients; see the [benchmarking guide](../docs/bench/styx-place.md).
 
 ## Running Styx
 
@@ -50,8 +50,8 @@ just bench-run      # run Styx (88977160148247) in charon with timeline and impo
 
 ## Documentation
 
-- [Benchmarking guide](../docs/benchmarking.md) — full scene details, `launchData` schema, metrics, host flags, and publishing checklist
-- [Brand assets](../docs/brand/styx/README.md) — Styx SVGs, colour palette, and usage notes
+- [Benchmarking guide](../docs/bench/styx-place.md) — code layout, `launchData`, variants, output and publishing checklist
+- [Brand assets](../assets/brand/styx/README.md) — Styx SVGs, colour palette, and usage notes
 
 ## License
 

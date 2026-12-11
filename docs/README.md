@@ -1,23 +1,40 @@
 # charon docs
 
-All technical detail lives here. `AGENTS.md` at the repo root only holds what nearly every contributor needs.
+Verified: 2026-12-11
 
-| Doc | What it covers |
+Start here. Each file is short and covers one topic; the code is the full reference. Before editing anything in `docs/`, read [WRITING.md](WRITING.md).
+
+## Where to look
+
+| I want to… | Read |
 |---|---|
-| [architecture.md](architecture.md) | How charon hosts the web client natively; crate layout; open problems |
-| [host.md](host.md) | The native engine host: status, threads, fibers, globals, EM_ASM, fetch |
-| [version-drift.md](version-drift.md) | How new client builds are detected and checked (ABI fingerprint, preflight, CI watcher) |
-| [app.md](app.md) | The core `charon` app: accounts, XDG storage, settings, builds, launching the player |
-| [benchmarking.md](benchmarking.md) | Styx benchmarking: present modes, per-import timing, timelines, samply/Tracy profiling |
-| [benchmark-methodology.md](benchmark-methodology.md) | Cross-client Styx runs: fairness rules, passes, start-up, output, reading the tables |
-| [performance-audit.md](performance-audit.md) | Prioritized CPU performance audit and optimization roadmap (Tiers 0–3, cross-checked) |
-| [FINDINGS.md](FINDINGS.md) | Verified LLVM AOT & host runtime performance findings, parity guardrails, and next steps |
-| [development.md](development.md) | Toolchain, `just` recipes, lint/format setup, debug Chrome |
-| [brand/README.md](brand/README.md) | Vector brand assets (mark, logotypes, app icons, README banner) |
-| [webclient/boot-chain.md](webclient/boot-chain.md) | How `play.roblox.com` loads and starts the engine, step by step |
-| [webclient/downloads.md](webclient/downloads.md) | Every file and HTTP endpoint the web client touches |
-| [webclient/wasm-module.md](webclient/wasm-module.md) | The `WebClient.wasm` binary: features, memory, threads, import groups |
-| [webclient/engine-api.md](webclient/engine-api.md) | Functions the page calls into the engine (embind + exports) and launch params |
-| [webclient/imports-exports.md](webclient/imports-exports.md) | Generated full list of wasm imports/exports |
+| Understand how charon works at all | [overview/architecture.md](overview/architecture.md) |
+| Build, run, lint, set up the machine | [dev/setup.md](dev/setup.md) |
+| Run the player by hand, script input, get a login cookie | [dev/running.md](dev/running.md) |
+| Change how wasm is compiled (LLVM / Wasmtime) | [host/backends.md](host/backends.md) |
+| Touch threads, fibers or wasm globals | [host/threads-and-fibers.md](host/threads-and-fibers.md) |
+| Touch WebGPU, the window or host overlays | [host/rendering.md](host/rendering.md) |
+| Touch fetch, WebSocket, WebTransport, audio or input | [host/io.md](host/io.md) |
+| Know what the browser page does to start the engine | [webclient/boot-chain.md](webclient/boot-chain.md) |
+| Know which files and endpoints the web client uses | [webclient/files-and-endpoints.md](webclient/files-and-endpoints.md) |
+| Know the shape of `WebClient.wasm` | [webclient/wasm-module.md](webclient/wasm-module.md) |
+| Know what the host calls on the engine | [webclient/engine-api.md](webclient/engine-api.md) |
+| Handle a new client build / ABI change | [webclient/version-drift.md](webclient/version-drift.md) |
+| Work on the desktop app (`crates/charon`) | [app/overview.md](app/overview.md) |
+| Profile charon or read a timeline | [perf/profiling.md](perf/profiling.md) |
+| Claim a speed-up without breaking things | [perf/guardrails.md](perf/guardrails.md) |
+| Work on the Styx benchmark place | [bench/styx-place.md](bench/styx-place.md) |
+| Compare charon with other clients | [bench/methodology.md](bench/methodology.md) |
 
-Facts in `webclient/` were captured from client `version-aef21dbbee1e453e` (0.749.0.7491426) on 2026-12-05. The web client is in beta and changes often; re-verify against a fresh download (`just webclient-fetch`) before relying on details.
+## All files
+
+- [WRITING.md](WRITING.md): rules for writing and keeping these docs
+- overview/: [architecture.md](overview/architecture.md)
+- dev/: [setup.md](dev/setup.md), [running.md](dev/running.md)
+- host/: [backends.md](host/backends.md), [threads-and-fibers.md](host/threads-and-fibers.md), [rendering.md](host/rendering.md), [io.md](host/io.md)
+- webclient/: [boot-chain.md](webclient/boot-chain.md), [files-and-endpoints.md](webclient/files-and-endpoints.md), [wasm-module.md](webclient/wasm-module.md), [engine-api.md](webclient/engine-api.md), [version-drift.md](webclient/version-drift.md)
+- app/: [overview.md](app/overview.md)
+- perf/: [profiling.md](perf/profiling.md), [guardrails.md](perf/guardrails.md)
+- bench/: [styx-place.md](bench/styx-place.md), [methodology.md](bench/methodology.md)
+
+Brand assets and their notes live in `assets/brand/`, not here.

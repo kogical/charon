@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Summarise one or more `charon-player --timeline` files (see docs/benchmarking.md).
+// Summarise one or more `charon-player --timeline` files (see docs/perf/profiling.md).
 //
 //   node scripts/js/timeline-summary.mjs [--skip SECONDS] [--imports N] timeline.jsonl...
 //

@@ -1,6 +1,6 @@
 //! Locating, downloading and indexing the web client build.
 //!
-//! See `docs/webclient/downloads.md`.
+//! See `docs/webclient/files-and-endpoints.md`.
 
 pub mod abi;
 mod asmconsts;

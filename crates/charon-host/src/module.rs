@@ -2,7 +2,7 @@
 //!
 //! The module is patched in memory before compilation: every wasm global gets an extra export
 //! named `__charon_global_<index>`. The host needs them to clone a thread's TLS and thread
-//! state into fiber instances (see `docs/architecture.md`). Nothing else changes.
+//! state into fiber instances (see `docs/host/threads-and-fibers.md`). Nothing else changes.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
