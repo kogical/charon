@@ -8,7 +8,7 @@ Toolchain, everyday recipes, repo layout and lint policy.
 
 - Rust is pinned in `rust-toolchain.toml`; rustup installs it on the first `cargo` run.
 - `just setup` checks the system libraries (clang, cmake, audio, Wayland/X11, fonts, Vulkan); `just setup --install` installs missing ones with pacman, apt or dnf.
-- Also used: [just](https://github.com/casey/just), [taplo](https://taplo.tamasfe.dev) for TOML, Node.js for `scripts/js/`, and [Rokit](https://github.com/rojo-rbx/rokit) (`rokit install`) for the Luau tools in `bench/` (pinned in `rokit.toml`).
+- Also used: [just](https://github.com/casey/just), [taplo](https://taplo.tamasfe.dev) for TOML, [Bun](https://bun.sh) for the scripts in `scripts/ts/` (see [scripts.md](scripts.md)), and [Rokit](https://github.com/rojo-rbx/rokit) (`rokit install`) for the Luau tools in `bench/` (pinned in `rokit.toml`).
 - The LLVM backend needs libLLVM ≥ 20 and `ld.lld` at run time only.
 
 ## Recipes
@@ -18,7 +18,7 @@ Toolchain, everyday recipes, repo layout and lint policy.
 | Recipe | Does |
 |---|---|
 | `just fmt` | Format Rust, TOML and Luau |
-| `just ci` | The checks CI runs (CI also builds packages for releases): lint (clippy `-D warnings`), Luau checks, docs check, tests |
+| `just ci` | The checks CI runs (CI also builds packages for releases): lint (clippy `-D warnings`, script type check), Luau checks, docs check, tests |
 | `just run` | Build the player and open the desktop app |
 | `just play [place] [seconds]` | Run a game in a window |
 | `just engine [place] [seconds]` | Run a game headless (add `--stats` for import hit counts) |
@@ -33,7 +33,7 @@ bench/              Styx benchmark place (Rojo, Luau) and saved results
 compat/             ABI baseline and build history
 assets/brand/       logos, icons, banners (see its README)
 docs/               these docs
-scripts/bash|js|just
+scripts/just|ts     recipes, and the TypeScript they run (see scripts.md)
 .cache/ .secrets/ .chrome-debug/   local only, never committed
 ```
 

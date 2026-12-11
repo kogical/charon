@@ -1,6 +1,6 @@
 # Writing docs
 
-Verified: 2026-12-11 · Covers: `scripts/js/docs-check.mjs`
+Verified: 2026-12-11 · Covers: `scripts/ts/src/docs/check.ts`
 
 Rules for everything under `docs/`. `just docs-check` (part of `just ci`) enforces the mechanical ones.
 

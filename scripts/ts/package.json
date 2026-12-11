@@ -1,0 +1,9 @@
+{
+  "name": "charon-scripts",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "devDependencies": {
+    "@types/bun": "1.4.5"
+  }
+}

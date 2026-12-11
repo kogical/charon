@@ -87,7 +87,7 @@ jobs:
           echo "is_prerelease=$is_pre" >>"$GITHUB_OUTPUT"
           echo "should_package=$should_pkg" >>"$GITHUB_OUTPUT"
 
-  # Stage 2a: Full `just ci` (fmt, taplo, clippy -D warnings, cargo test --workspace).
+  # Stage 2a: Full `just ci` (fmt, taplo, clippy -D warnings, scripts type check, docs check, tests).
   ci:
     name: just ci
     needs: check-fast
@@ -99,6 +99,10 @@ jobs:
       - uses: ./.github/actions/setup-rust-env
         with:
           cache-key: ci
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: scripts/ts/package.json
 
       - name: Install Luau tools from rokit.toml (benchmark place checks)
         uses: CompeyDev/setup-rokit@v0.2.1
@@ -142,13 +146,17 @@ jobs:
           cache-key: release
           extra-apt-packages: librsvg2-bin desktop-file-utils
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: scripts/ts/package.json
+
       - name: Build charon and charon-player (release)
         run: cargo build --release --locked -p charon -p charon-player
 
       - name: Strip binaries and build icons/desktop entries
         run: |
           strip target/release/charon target/release/charon-player
-          scripts/bash/icons.sh build
+          bun scripts/ts/src/icons/icons.ts build
           mkdir -p bundle/bin
           cp target/release/charon target/release/charon-player bundle/bin/
           cp -r .cache/icons bundle/icons
@@ -200,6 +208,10 @@ jobs:
           fi
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: scripts/ts/package.json
+
       - name: Build .deb
         env:
           CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
@@ -209,7 +221,7 @@ jobs:
         run: |
           mkdir -p bundle
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
-          scripts/bash/package-nfpm.sh deb
+          bun scripts/ts/src/release/package.ts deb
 
       - uses: actions/upload-artifact@v4
         with:
@@ -254,6 +266,10 @@ jobs:
           fi
           echo "$HOME/.local/bin" >>"$GITHUB_PATH"
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: scripts/ts/package.json
+
       - name: Build .rpm
         env:
           CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
@@ -263,7 +279,7 @@ jobs:
         run: |
           mkdir -p bundle
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
-          scripts/bash/package-nfpm.sh rpm
+          bun scripts/ts/src/release/package.ts rpm
 
       - uses: actions/upload-artifact@v4
         with:
@@ -312,6 +328,10 @@ jobs:
             -o ~/.local/bin/appimagetool
           chmod +x ~/.local/bin/appimagetool
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: scripts/ts/package.json
+
       - name: Build AppImage
         env:
           CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
@@ -321,7 +341,7 @@ jobs:
         run: |
           mkdir -p bundle
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
-          APPIMAGETOOL="$HOME/.local/bin/appimagetool" scripts/bash/package-appimage.sh
+          APPIMAGETOOL="$HOME/.local/bin/appimagetool" bun scripts/ts/src/release/package.ts appimage
 
       - uses: actions/upload-artifact@v4
         with:
@@ -374,6 +394,10 @@ jobs:
             "org.freedesktop.Platform/${{ matrix.rust_arch }}/24.08" \
             "org.freedesktop.Sdk/${{ matrix.rust_arch }}/24.08"
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: scripts/ts/package.json
+
       - name: Build Flatpak bundle
         env:
           CHARON_VERSION: ${{ needs.check-fast.outputs.version }}
@@ -383,7 +407,7 @@ jobs:
         run: |
           mkdir -p bundle
           tar --zstd -xf "release-bundle-${{ matrix.arch }}.tar.zst" -C bundle
-          scripts/bash/package-flatpak.sh
+          bun scripts/ts/src/release/package.ts flatpak
 
       - uses: actions/upload-artifact@v4
         with:
