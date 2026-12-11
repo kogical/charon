@@ -35,6 +35,7 @@ runs:
           libfontconfig-dev \
           libfreetype-dev \
           libvulkan1 \
+          libsqlite3-dev \
           ${{ inputs.extra-apt-packages }}
 
     - name: Install Rust toolchain from rust-toolchain.toml
