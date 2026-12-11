@@ -53,7 +53,7 @@ tokio = { version = "1.54", features = [
     "process",
 ] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
-turso = { version = "0.8.4", default-features = false }
+rusqlite = { version = "0.44.0", default-features = false }
 wasmtime = { version = "51.0.1", default-features = false, features = [
     "addr2line",
     "anyhow",

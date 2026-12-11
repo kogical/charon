@@ -47,7 +47,7 @@ pub(crate) fn logs_dir() -> PathBuf {
         .join("logs")
 }
 
-/// Embedded Turso state database: `$XDG_DATA_HOME/com.kogical.charon/state.db`.
+/// SQLite state database: `$XDG_DATA_HOME/com.kogical.charon/state.db`.
 pub(crate) fn state_db_path() -> PathBuf {
     data_dir().join("state.db")
 }

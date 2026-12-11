@@ -95,6 +95,7 @@ overrides:
       - "libfontconfig1"
       - "libfreetype6"
       - "libvulkan1"
+      - "libsqlite3-0"
     # The LLVM engine loads libLLVM (>= 20) and runs ld.lld; without them Charon uses Wasmtime.
     recommends:
       - "lld-23 | lld-22 | lld-21 | lld-20"
@@ -110,6 +111,7 @@ overrides:
       - "fontconfig"
       - "freetype"
       - "vulkan-loader"
+      - "sqlite-libs"
     recommends:
       - "lld"
       - "llvm-libs"

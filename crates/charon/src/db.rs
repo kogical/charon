@@ -1,5 +1,5 @@
-//! Pure-Rust embedded Turso state database (`state.db`), versioned SQL migrations, and shared
-//! async Tokio runtime bridge.
+//! Embedded SQLite state database (`state.db`, the system `libsqlite3`), versioned SQL
+//! migrations, and the shared async Tokio runtime bridge.
 //!
 //! Stores preferences, cached client build slots, and multi-account metadata.
 //! Raw `.ROBLOSECURITY` cookies are never stored here; they live exclusively in
@@ -8,11 +8,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, anyhow};
-use turso::Builder;
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::auth::AuthenticatedUser;
 use crate::paths;
@@ -25,7 +25,10 @@ static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 const MIGRATIONS: &[(i64, &str, &str)] =
     &[(1, "0001_init", include_str!("../migrations/0001_init.sql"))];
 
-/// Shared multi-threaded Tokio runtime used by `turso`, `reqwest`, and CDP `WebSockets`.
+const UPSERT_PREFERENCE: &str = "INSERT INTO preferences (key, value) VALUES (?1, ?2)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+
+/// Shared multi-threaded Tokio runtime used by the state database, `reqwest`, and CDP `WebSockets`.
 pub(crate) fn tokio_handle() -> &'static tokio::runtime::Handle {
     TOKIO_RT
         .get_or_init(|| {
@@ -69,10 +72,12 @@ pub(crate) struct StoredAccount {
     pub(crate) is_active: bool,
 }
 
-/// Handle to the local Turso database (`$XDG_DATA_HOME/com.kogical.charon/state.db`).
+/// Handle to the local state database (`$XDG_DATA_HOME/com.kogical.charon/state.db`).
+///
+/// `rusqlite` is synchronous, so every call runs on Tokio's blocking pool.
 #[derive(Clone)]
 pub(crate) struct ManagerDb {
-    db: Arc<turso::Database>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl std::fmt::Debug for ManagerDb {
@@ -87,289 +92,83 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+fn to_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
 impl ManagerDb {
     /// Default database path: `$XDG_DATA_HOME/com.kogical.charon/state.db`.
     pub(crate) fn default_path() -> PathBuf {
         paths::state_db_path()
     }
 
-    /// Opens (or creates) the local Turso database and applies any pending SQL migrations.
+    /// Opens (or creates) the local database and applies any pending SQL migrations.
     pub(crate) async fn open(path: &Path) -> anyhow::Result<Self> {
-        if let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(dir)
-                .await
-                .with_context(|| format!("creating {}", dir.display()))?;
-        }
-        let path_str = path.to_string_lossy().into_owned();
-        let db = Builder::new_local(&path_str)
-            .build()
+        let path = path.to_path_buf();
+        let conn = tokio_handle()
+            .spawn_blocking(move || -> anyhow::Result<Connection> {
+                if let Some(dir) = path.parent()
+                    && !dir.as_os_str().is_empty()
+                {
+                    std::fs::create_dir_all(dir)
+                        .with_context(|| format!("creating {}", dir.display()))?;
+                }
+                let mut conn = Connection::open(&path)
+                    .with_context(|| format!("opening state database at {}", path.display()))?;
+                // Files written by earlier releases (Turso) are already in WAL mode.
+                conn.pragma_update(None, "journal_mode", "WAL")
+                    .context("enabling WAL")?;
+                run_migrations(&mut conn)?;
+                Ok(conn)
+            })
             .await
-            .with_context(|| format!("opening turso database at {}", path.display()))?;
-
-        let this = Self { db: Arc::new(db) };
-        this.run_migrations().await?;
-        Ok(this)
+            .context("state database task panicked")??;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
-    async fn run_migrations(&self) -> anyhow::Result<()> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY NOT NULL,
-                name TEXT NOT NULL,
-                applied_at INTEGER NOT NULL
-            )",
-            (),
-        )
-        .await
-        .context("creating schema_migrations table")?;
-
-        let mut applied = HashSet::new();
-        let mut rows = conn
-            .query("SELECT version FROM schema_migrations", ())
+    /// Runs `f` with the connection on Tokio's blocking pool.
+    async fn with_conn<T, F>(&self, f: F) -> anyhow::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
+    {
+        let conn = Arc::clone(&self.conn);
+        tokio_handle()
+            .spawn_blocking(move || {
+                let mut conn = conn
+                    .lock()
+                    .map_err(|_| anyhow!("state database lock poisoned"))?;
+                f(&mut conn)
+            })
             .await
-            .context("querying schema_migrations")?;
-        while let Some(row) = rows.next().await.context("reading migration row")? {
-            let version: i64 = row.get(0).context("reading migration version")?;
-            applied.insert(version);
-        }
-
-        for &(version, name, sql) in MIGRATIONS {
-            if applied.contains(&version) {
-                continue;
-            }
-            conn.execute("BEGIN", ())
-                .await
-                .with_context(|| format!("starting transaction for migration {name}"))?;
-            let result: anyhow::Result<()> = async {
-                for stmt in split_sql_statements(sql) {
-                    conn.execute(stmt, ())
-                        .await
-                        .with_context(|| format!("applying migration {name}: {stmt}"))?;
-                }
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
-                    (version, name, unix_now()),
-                )
-                .await
-                .with_context(|| format!("recording migration {name}"))?;
-                Ok(())
-            }
-            .await;
-
-            match result {
-                Ok(()) => {
-                    conn.execute("COMMIT", ())
-                        .await
-                        .with_context(|| format!("committing migration {name}"))?;
-                }
-                Err(e) => {
-                    let _ = conn.execute("ROLLBACK", ()).await;
-                    return Err(e);
-                }
-            }
-        }
-        Ok(())
+            .context("state database task panicked")?
     }
 
-    /// Loads saved settings from Turso, falling back to defaults for any unset keys.
+    /// Loads saved settings, falling back to defaults for any unset keys.
     pub(crate) async fn load_settings(&self, cache_dir: &Path) -> anyhow::Result<Settings> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        let mut settings = Settings::default();
-
-        let mut rows = conn
-            .query("SELECT key, value FROM preferences", ())
-            .await
-            .context("querying preferences")?;
-        while let Some(row) = rows.next().await.context("reading preference row")? {
-            let key: String = row.get(0).context("reading preference key")?;
-            let value: String = row.get(1).context("reading preference value")?;
-            match key.as_str() {
-                "place" => {
-                    if let Ok(place) = value.parse::<u64>()
-                        && place > 0
-                    {
-                        settings.place = place;
-                    }
-                }
-                "channel" => {
-                    settings.channel = match value.as_str() {
-                        "previous" => Channel::Previous,
-                        _ => Channel::Latest,
-                    };
-                }
-                "memory_mb" => {
-                    if let Ok(mb) = value.parse::<u32>() {
-                        settings.memory_mb = mb;
-                    }
-                }
-                "show_debug" => settings.show_debug = value == "true",
-                "max_fps" => settings.max_fps = value.parse::<u32>().ok(),
-                "backend" => {
-                    settings.backend = match value.as_str() {
-                        "wasmtime" => Backend::Wasmtime,
-                        _ => Backend::Llvm,
-                    };
-                }
-                "llvm_notice_dismissed" => settings.llvm_notice_dismissed = Some(value),
-                "graphics_off" => {
-                    if let Ok(map) = serde_json::from_str::<BTreeMap<String, bool>>(&value) {
-                        settings.graphics_off = map;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let mut vrows = conn
-            .query("SELECT slot, upload, seen_at FROM client_versions", ())
-            .await
-            .context("querying client_versions")?;
-        while let Some(row) = vrows.next().await.context("reading version row")? {
-            let slot: String = row.get(0).context("reading version slot")?;
-            let upload: String = row.get(1).context("reading version upload")?;
-            let seen_at: i64 = row.get(2).context("reading version seen_at")?;
-            let build = Build {
-                upload,
-                seen_at: u64::try_from(seen_at).unwrap_or(0),
-            };
-            match slot.as_str() {
-                "current" => settings.versions.current = Some(build),
-                "previous" => settings.versions.previous = Some(build),
-                _ => {}
-            }
-        }
-
+        let mut settings = self.with_conn(load_settings_on).await?;
         settings.versions.sync_with_cache(cache_dir);
         Ok(settings)
     }
 
-    /// Persists all settings and version slots into Turso.
+    /// Persists all settings and version slots in one transaction.
     pub(crate) async fn save_settings(&self, settings: &Settings) -> anyhow::Result<()> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        let channel = match settings.channel {
-            Channel::Latest => "latest",
-            Channel::Previous => "previous",
-        };
-        let graphics_off =
-            serde_json::to_string(&settings.graphics_off).context("serializing graphics_off")?;
-
-        let pairs: [(&str, String); 6] = [
-            ("place", settings.place.to_string()),
-            ("channel", channel.to_owned()),
-            ("memory_mb", settings.memory_mb.to_string()),
-            (
-                "show_debug",
-                if settings.show_debug { "true" } else { "false" }.to_owned(),
-            ),
-            ("graphics_off", graphics_off),
-            ("backend", settings.backend.as_arg().to_owned()),
-        ];
-        // Optional preferences: a `None` deletes the row, so loading leaves the default.
-        let optional: [(&str, Option<String>); 2] = [
-            ("max_fps", settings.max_fps.map(|fps| fps.to_string())),
-            (
-                "llvm_notice_dismissed",
-                settings.llvm_notice_dismissed.clone(),
-            ),
-        ];
-
-        for (key, value) in pairs {
-            conn.execute(
-                "INSERT INTO preferences (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, value),
-            )
-            .await
-            .with_context(|| format!("saving preference {key}"))?;
-        }
-        for (key, value) in optional {
-            let result = match value {
-                Some(value) => {
-                    conn.execute(
-                        "INSERT INTO preferences (key, value) VALUES (?1, ?2)
-                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (key, value),
-                    )
-                    .await
-                }
-                None => {
-                    conn.execute("DELETE FROM preferences WHERE key = ?1", [key])
-                        .await
-                }
-            };
-            result.with_context(|| format!("saving preference {key}"))?;
-        }
-
-        self.save_version_slot(&conn, "current", settings.versions.current.as_ref())
-            .await?;
-        self.save_version_slot(&conn, "previous", settings.versions.previous.as_ref())
-            .await?;
-        Ok(())
-    }
-
-    async fn save_version_slot(
-        &self,
-        conn: &turso::Connection,
-        slot: &str,
-        build: Option<&Build>,
-    ) -> anyhow::Result<()> {
-        match build {
-            Some(b) => {
-                let seen_at = i64::try_from(b.seen_at).unwrap_or(i64::MAX);
-                conn.execute(
-                    "INSERT INTO client_versions (slot, upload, seen_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(slot) DO UPDATE SET upload = excluded.upload, seen_at = excluded.seen_at",
-                    (slot, b.upload.as_str(), seen_at),
-                )
-                .await
-                .with_context(|| format!("saving version slot {slot}"))?;
-            }
-            None => {
-                conn.execute("DELETE FROM client_versions WHERE slot = ?1", [slot])
-                    .await
-                    .with_context(|| format!("clearing version slot {slot}"))?;
-            }
-        }
-        Ok(())
+        let settings = settings.clone();
+        self.with_conn(move |conn| {
+            let tx = conn
+                .transaction()
+                .context("starting settings transaction")?;
+            save_settings_on(&tx, &settings)?;
+            tx.commit().context("committing settings")
+        })
+        .await
     }
 
     /// Lists all stored accounts, active account first, then most recently validated.
     pub(crate) async fn list_accounts(&self) -> anyhow::Result<Vec<StoredAccount>> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        Self::list_accounts_on(&conn).await
-    }
-
-    async fn list_accounts_on(conn: &turso::Connection) -> anyhow::Result<Vec<StoredAccount>> {
-        let mut rows = conn
-            .query(
-                "SELECT user_id, username, display_name, validated_at, is_active
-                 FROM accounts
-                 ORDER BY is_active DESC, validated_at DESC",
-                (),
-            )
-            .await
-            .context("querying accounts")?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await.context("reading account row")? {
-            let user_id: i64 = row.get(0).context("reading user_id")?;
-            let username: String = row.get(1).context("reading username")?;
-            let display_name: String = row.get(2).context("reading display_name")?;
-            let validated_at: i64 = row.get(3).context("reading validated_at")?;
-            let is_active: i64 = row.get(4).context("reading is_active")?;
-            out.push(StoredAccount {
-                user: AuthenticatedUser {
-                    id: u64::try_from(user_id).unwrap_or(0),
-                    name: username,
-                    display_name,
-                },
-                validated_at: u64::try_from(validated_at).unwrap_or(0),
-                is_active: is_active != 0,
-            });
-        }
-        Ok(out)
+        self.with_conn(|conn| list_accounts_on(conn)).await
     }
 
     /// Inserts or updates an account and marks it as the sole active account.
@@ -377,25 +176,26 @@ impl ManagerDb {
         &self,
         user: &AuthenticatedUser,
     ) -> anyhow::Result<Vec<StoredAccount>> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        let now = unix_now();
-        let user_id = i64::try_from(user.id).unwrap_or(i64::MAX);
-        conn.execute("UPDATE accounts SET is_active = 0", ())
-            .await
-            .context("clearing active account flag")?;
-        conn.execute(
-            "INSERT INTO accounts (user_id, username, display_name, validated_at, is_active)
-             VALUES (?1, ?2, ?3, ?4, 1)
-             ON CONFLICT(user_id) DO UPDATE SET
-               username = excluded.username,
-               display_name = excluded.display_name,
-               validated_at = excluded.validated_at,
-               is_active = 1",
-            (user_id, user.name.as_str(), user.display_name.as_str(), now),
-        )
+        let user = user.clone();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().context("starting account transaction")?;
+            tx.execute("UPDATE accounts SET is_active = 0", [])
+                .context("clearing active account flag")?;
+            tx.execute(
+                "INSERT INTO accounts (user_id, username, display_name, validated_at, is_active)
+                 VALUES (?1, ?2, ?3, ?4, 1)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                   username = excluded.username,
+                   display_name = excluded.display_name,
+                   validated_at = excluded.validated_at,
+                   is_active = 1",
+                params![to_i64(user.id), user.name, user.display_name, unix_now()],
+            )
+            .context("upserting account metadata")?;
+            tx.commit().context("committing account")?;
+            list_accounts_on(conn)
+        })
         .await
-        .context("upserting account metadata")?;
-        Self::list_accounts_on(&conn).await
     }
 
     /// Switches the active account to `user_id`.
@@ -403,44 +203,238 @@ impl ManagerDb {
         &self,
         user_id: u64,
     ) -> anyhow::Result<Vec<StoredAccount>> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        let uid = i64::try_from(user_id).unwrap_or(i64::MAX);
-        conn.execute("UPDATE accounts SET is_active = 0", ())
-            .await
-            .context("clearing active account flag")?;
-        conn.execute(
-            "UPDATE accounts SET is_active = 1 WHERE user_id = ?1",
-            [uid],
-        )
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().context("starting account transaction")?;
+            tx.execute("UPDATE accounts SET is_active = 0", [])
+                .context("clearing active account flag")?;
+            tx.execute(
+                "UPDATE accounts SET is_active = 1 WHERE user_id = ?1",
+                [to_i64(user_id)],
+            )
+            .context("activating account")?;
+            tx.commit().context("committing active account")?;
+            list_accounts_on(conn)
+        })
         .await
-        .context("activating account")?;
-        Self::list_accounts_on(&conn).await
     }
 
     /// Removes an account from `state.db`. If it was active and another account exists, the most
     /// recently validated remaining account becomes active.
     pub(crate) async fn remove_account(&self, user_id: u64) -> anyhow::Result<Vec<StoredAccount>> {
-        let conn = self.db.connect().context("connecting to turso db")?;
-        let uid = i64::try_from(user_id).unwrap_or(i64::MAX);
-        conn.execute("DELETE FROM accounts WHERE user_id = ?1", [uid])
-            .await
-            .context("removing account metadata")?;
-
-        let accounts = Self::list_accounts_on(&conn).await?;
-        if !accounts.iter().any(|a| a.is_active)
-            && let Some(next) = accounts.first()
-        {
-            let next_uid = i64::try_from(next.user.id).unwrap_or(i64::MAX);
-            conn.execute(
-                "UPDATE accounts SET is_active = 1 WHERE user_id = ?1",
-                [next_uid],
-            )
-            .await
-            .context("promoting fallback active account")?;
-            return Self::list_accounts_on(&conn).await;
-        }
-        Ok(accounts)
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().context("starting account transaction")?;
+            tx.execute("DELETE FROM accounts WHERE user_id = ?1", [to_i64(user_id)])
+                .context("removing account metadata")?;
+            let has_active = tx
+                .query_row(
+                    "SELECT 1 FROM accounts WHERE is_active = 1 LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()
+                .context("checking active account")?
+                .is_some();
+            if !has_active {
+                tx.execute(
+                    "UPDATE accounts SET is_active = 1 WHERE user_id =
+                       (SELECT user_id FROM accounts ORDER BY validated_at DESC LIMIT 1)",
+                    [],
+                )
+                .context("promoting fallback active account")?;
+            }
+            tx.commit().context("committing account removal")?;
+            list_accounts_on(conn)
+        })
+        .await
     }
+}
+
+fn run_migrations(conn: &mut Connection) -> anyhow::Result<()> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL,
+            applied_at INTEGER NOT NULL
+        )",
+        [],
+    )
+    .context("creating schema_migrations table")?;
+
+    let applied: HashSet<i64> = conn
+        .prepare("SELECT version FROM schema_migrations")
+        .context("querying schema_migrations")?
+        .query_map([], |row| row.get(0))
+        .context("querying schema_migrations")?
+        .collect::<Result<_, _>>()
+        .context("reading migration versions")?;
+
+    for &(version, name, sql) in MIGRATIONS {
+        if applied.contains(&version) {
+            continue;
+        }
+        let tx = conn
+            .transaction()
+            .with_context(|| format!("starting transaction for migration {name}"))?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("applying migration {name}"))?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+            params![version, name, unix_now()],
+        )
+        .with_context(|| format!("recording migration {name}"))?;
+        tx.commit()
+            .with_context(|| format!("committing migration {name}"))?;
+    }
+    Ok(())
+}
+
+fn load_settings_on(conn: &mut Connection) -> anyhow::Result<Settings> {
+    let mut settings = Settings::default();
+
+    let prefs: Vec<(String, String)> = conn
+        .prepare("SELECT key, value FROM preferences")
+        .context("querying preferences")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .context("querying preferences")?
+        .collect::<Result<_, _>>()
+        .context("reading preference rows")?;
+    for (key, value) in prefs {
+        match key.as_str() {
+            "place" => {
+                if let Ok(place) = value.parse::<u64>()
+                    && place > 0
+                {
+                    settings.place = place;
+                }
+            }
+            "channel" => {
+                settings.channel = match value.as_str() {
+                    "previous" => Channel::Previous,
+                    _ => Channel::Latest,
+                };
+            }
+            "memory_mb" => {
+                if let Ok(mb) = value.parse::<u32>() {
+                    settings.memory_mb = mb;
+                }
+            }
+            "show_debug" => settings.show_debug = value == "true",
+            "max_fps" => settings.max_fps = value.parse::<u32>().ok(),
+            "backend" => {
+                settings.backend = match value.as_str() {
+                    "wasmtime" => Backend::Wasmtime,
+                    _ => Backend::Llvm,
+                };
+            }
+            "llvm_notice_dismissed" => settings.llvm_notice_dismissed = Some(value),
+            "graphics_off" => {
+                if let Ok(map) = serde_json::from_str::<BTreeMap<String, bool>>(&value) {
+                    settings.graphics_off = map;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let slots: Vec<(String, String, i64)> = conn
+        .prepare("SELECT slot, upload, seen_at FROM client_versions")
+        .context("querying client_versions")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .context("querying client_versions")?
+        .collect::<Result<_, _>>()
+        .context("reading version rows")?;
+    for (slot, upload, seen_at) in slots {
+        let build = Build {
+            upload,
+            seen_at: u64::try_from(seen_at).unwrap_or(0),
+        };
+        match slot.as_str() {
+            "current" => settings.versions.current = Some(build),
+            "previous" => settings.versions.previous = Some(build),
+            _ => {}
+        }
+    }
+    Ok(settings)
+}
+
+fn save_settings_on(tx: &Transaction<'_>, settings: &Settings) -> anyhow::Result<()> {
+    let channel = match settings.channel {
+        Channel::Latest => "latest",
+        Channel::Previous => "previous",
+    };
+    let graphics_off =
+        serde_json::to_string(&settings.graphics_off).context("serializing graphics_off")?;
+
+    let pairs: [(&str, String); 6] = [
+        ("place", settings.place.to_string()),
+        ("channel", channel.to_owned()),
+        ("memory_mb", settings.memory_mb.to_string()),
+        (
+            "show_debug",
+            if settings.show_debug { "true" } else { "false" }.to_owned(),
+        ),
+        ("graphics_off", graphics_off),
+        ("backend", settings.backend.as_arg().to_owned()),
+    ];
+    for (key, value) in pairs {
+        tx.execute(UPSERT_PREFERENCE, params![key, value])
+            .with_context(|| format!("saving preference {key}"))?;
+    }
+
+    // Optional preferences: a `None` deletes the row, so loading leaves the default.
+    let optional: [(&str, Option<String>); 2] = [
+        ("max_fps", settings.max_fps.map(|fps| fps.to_string())),
+        (
+            "llvm_notice_dismissed",
+            settings.llvm_notice_dismissed.clone(),
+        ),
+    ];
+    for (key, value) in optional {
+        match value {
+            Some(value) => tx.execute(UPSERT_PREFERENCE, params![key, value]),
+            None => tx.execute("DELETE FROM preferences WHERE key = ?1", [key]),
+        }
+        .with_context(|| format!("saving preference {key}"))?;
+    }
+
+    for (slot, build) in [
+        ("current", settings.versions.current.as_ref()),
+        ("previous", settings.versions.previous.as_ref()),
+    ] {
+        match build {
+            Some(b) => tx.execute(
+                "INSERT INTO client_versions (slot, upload, seen_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(slot) DO UPDATE SET upload = excluded.upload, seen_at = excluded.seen_at",
+                params![slot, b.upload, to_i64(b.seen_at)],
+            ),
+            None => tx.execute("DELETE FROM client_versions WHERE slot = ?1", [slot]),
+        }
+        .with_context(|| format!("saving version slot {slot}"))?;
+    }
+    Ok(())
+}
+
+fn list_accounts_on(conn: &Connection) -> anyhow::Result<Vec<StoredAccount>> {
+    conn.prepare(
+        "SELECT user_id, username, display_name, validated_at, is_active
+         FROM accounts
+         ORDER BY is_active DESC, validated_at DESC",
+    )
+    .context("querying accounts")?
+    .query_map([], |row| {
+        Ok(StoredAccount {
+            user: AuthenticatedUser {
+                id: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                name: row.get(1)?,
+                display_name: row.get(2)?,
+            },
+            validated_at: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+            is_active: row.get::<_, i64>(4)? != 0,
+        })
+    })
+    .context("querying accounts")?
+    .collect::<Result<_, _>>()
+    .context("reading account rows")
 }
 
 #[cfg(test)]
@@ -450,24 +444,13 @@ fn s_with_synced_versions(s: &Settings, cache_dir: &Path) -> Settings {
     s
 }
 
-fn split_sql_statements(sql: &str) -> Vec<&str> {
-    sql.split(';')
-        .map(str::trim)
-        .filter(|s| {
-            !s.is_empty()
-                && s.lines()
-                    .any(|l| !l.trim().is_empty() && !l.trim().starts_with("--"))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn round_trips_settings_and_multi_account_in_turso() {
-        let dir = std::env::temp_dir().join(format!("charon-turso-test-{}", std::process::id()));
+    async fn round_trips_settings_and_multi_account() {
+        let dir = std::env::temp_dir().join(format!("charon-state-db-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("state.db");
         let cache_dir = dir.join("cache");

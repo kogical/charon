@@ -30,7 +30,7 @@ Always XDG, under `com.kogical.charon`, even from a source checkout:
 
 | What | Where |
 |---|---|
-| State DB (`state.db`, Turso): preferences, build slots, account metadata | `$XDG_DATA_HOME/…/state.db` |
+| State DB (`state.db`, system SQLite via `rusqlite`; Turso wrote the same file format): preferences, build slots, account metadata | `$XDG_DATA_HOME/…/state.db` |
 | Per-account cookies (dir `0700`, files `0600`; never in the DB) | `$XDG_DATA_HOME/…/secrets/<user_id>` |
 | Client builds, compiled engines, OPFS | `$XDG_CACHE_HOME/…/` |
 | Player logs (newest 10, `latest.log` links the newest) | `$XDG_STATE_HOME/…/logs/` |
