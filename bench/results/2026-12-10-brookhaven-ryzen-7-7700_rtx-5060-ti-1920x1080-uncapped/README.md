@@ -18,6 +18,17 @@ Per pass (average FPS / 1 % low):
 
 ¹ MangoHud's log was stopped by Shift+F2 after 5.9 s; the average comes from charon's own timeline (`tick` events over the same window), which agreed with MangoHud within 0.2 FPS on every other pass. The profiled build's 1 % low is the median of passes 1 and 2.
 
+## Sober's graphics optimization mode
+
+Sober's `graphics_optimization_mode` defaults to `"balanced"`, which its documentation describes as between high and low graphics quality; only `"quality"` is "desktop-like". Re-run on 2026-12-11 with `"quality"` (same machine, windows on the second monitor):
+
+| Sober mode | Passes (average FPS / 1 % low) | Median FPS | Median 1 % low |
+|---|---|---:|---:|
+| balanced (above) | 195.26 / 108.21, 200.09 / 94.78, 212.92 / 119.52 | 200.09 | 108.21 |
+| quality | 214.83 / 103.53, 211.32 / 106.48, 188.00 / 75.40 | 211.32 | 103.53 |
+
+The same within server-to-server noise (the 188 FPS pass had a 154 ms hitch), so `"balanced"` did not make Sober's work lighter at spawn and the comparison above is fair.
+
 ## Culling off the main thread (preliminary)
 
 The web client's settings set `FFlagRenderFrustumQueriesOnMainThreadLowCore` and `FFlagRenderShadowCullJobInlineLowCore` to `True` with a "low core" threshold of 256 logical cores, so frustum and shadow culling run on the main thread on every machine. With both overridden to `False` (`--fflag`) on the profiled build, rendering looked correct while panning the city:

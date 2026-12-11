@@ -121,6 +121,11 @@ async function runSober(opts, passDir) {
   await sleep(opts.seconds * 1000);
   await tryRun('flatpak', ['kill', SOBER]);
   await proc.kill();
+  // A new launch while the old instance is still exiting hands off to it and quits at once.
+  for (let i = 0; i < 30; i++) {
+    if (!(await tryRun('flatpak', ['ps', '--columns=application']))?.includes(SOBER)) break;
+    await sleep(1000);
+  }
 }
 
 // Frame times (ms) from the MangoHud CSV in `dir`, with each frame's end time (s since start).
