@@ -1,19 +1,19 @@
-# Format Rust, TOML and the benchmark place's Luau
+# Format Rust, TOML, the TypeScript scripts and the benchmark place's Luau
 [group('rust')]
-fmt: luau-fmt
+fmt: luau-fmt scripts-fmt
     cargo fmt --all
     taplo fmt
 
-# Check formatting, run clippy (warnings are errors) and lint/type-check the benchmark place
+# Check formatting, run clippy (warnings are errors), and type-check the scripts and the benchmark place
 [group('rust')]
-lint: luau-lint
+lint: luau-lint scripts-lint
     cargo fmt --all --check
     taplo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
 
-# Run all tests
+# Run all tests (Rust and the scripts)
 [group('rust')]
-test:
+test: scripts-test
     cargo test --workspace
 
 # Everything CI runs
