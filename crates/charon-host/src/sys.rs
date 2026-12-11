@@ -367,4 +367,27 @@ mod tests {
         }
         assert_eq!(civil_from_days(20_427), (2025, 11, 5)); // 2025-12-05
     }
+
+    proptest::proptest! {
+        /// Within ±1 million years, every day maps to a valid date and back, and consecutive days
+        /// are consecutive dates.
+        #[test]
+        fn civil_dates_are_a_bijection(d in -365_000_000i64..365_000_000) {
+            let (y, m, dd) = civil_from_days(d);
+            proptest::prop_assert!(m < 12 && dd >= 1);
+            let month_len = [31, if is_leap(y) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+            proptest::prop_assert!(dd <= month_len[m as usize]);
+            proptest::prop_assert_eq!(days_from_civil(y, i64::from(m), i64::from(dd)), d);
+
+            let next = civil_from_days(d + 1);
+            let expected = if dd < month_len[m as usize] {
+                (y, m, dd + 1)
+            } else if m < 11 {
+                (y, m + 1, 1)
+            } else {
+                (y + 1, 0, 1)
+            };
+            proptest::prop_assert_eq!(next, expected);
+        }
+    }
 }

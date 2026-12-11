@@ -85,11 +85,17 @@ mod tests {
     }
 
     #[test]
-    fn lookup_and_flatten() {
+    fn every_override_has_flags() {
+        for o in GRAPHICS_OVERRIDES {
+            assert!(!o.flags.is_empty(), "{} sets nothing", o.id);
+            assert_eq!(graphics_override(o.id).map(|f| f.id), Some(o.id));
+        }
         assert_eq!(
-            graphics_override("native-resolution").map(|o| o.flags.len()),
-            Some(3)
+            all_graphics_flags().count(),
+            GRAPHICS_OVERRIDES
+                .iter()
+                .map(|o| o.flags.len())
+                .sum::<usize>()
         );
-        assert_eq!(all_graphics_flags().count(), 9);
     }
 }

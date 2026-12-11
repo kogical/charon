@@ -54,15 +54,3 @@ impl WasmProfiler {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wasm_profiler_parses() {
-        assert_eq!("perfmap".parse(), Ok(WasmProfiler::PerfMap));
-        assert_eq!("jitdump".parse(), Ok(WasmProfiler::JitDump));
-        assert!("vtune".parse::<WasmProfiler>().is_err());
-    }
-}

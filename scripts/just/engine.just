@@ -13,3 +13,8 @@ engine-instantiate:
 [group('engine')]
 play place='88977160148247' seconds='0' *args='':
     cargo run -p charon-player -- run --window --cache .cache --cookie-file .secrets/roblosecurity --place {{place}} {{ if seconds == "0" { "" } else { "--seconds " + seconds } }} {{args}}
+
+# End-to-end smoke test: instantiate the engine, then (with a login) join Styx headless until it renders a scene
+[group('engine')]
+smoke *args='':
+    bun scripts/ts/src/engine/smoke.ts {{args}}

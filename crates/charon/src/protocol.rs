@@ -362,6 +362,17 @@ mod tests {
         );
     }
 
+    proptest::proptest! {
+        /// Launch URIs come from a browser; nothing in them may crash the app.
+        #[test]
+        fn parse_never_panics(
+            scheme in proptest::sample::select(vec!["roblox-player:", "roblox://", "x:"]),
+            rest in "[a-z0-9:+%&=?/._-]{0,80}",
+        ) {
+            let _ = LaunchUri::parse(&format!("{scheme}{rest}"));
+        }
+    }
+
     #[test]
     fn rejects_unrelated_args() {
         assert!(LaunchUri::parse("--settings=launch").is_none());

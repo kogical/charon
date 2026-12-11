@@ -954,4 +954,162 @@ mod tests {
         assert!(apply_key(&mut s, &key("x", Some("x")), none));
         assert_eq!(s.value, "x");
     }
+
+    #[derive(Debug, Clone)]
+    enum Act {
+        Type(String),
+        Key(&'static str, Modifiers),
+    }
+
+    fn act() -> impl proptest::strategy::Strategy<Value = Act> {
+        use proptest::prelude::*;
+        let mods = (any::<bool>(), any::<bool>()).prop_map(|(ctrl, shift)| Modifiers {
+            ctrl,
+            shift,
+            ..Default::default()
+        });
+        prop_oneof![
+            proptest::sample::select(vec!["a", "é", "日本", " ", "x y", "🦀", "\t", "a\u{7}b"])
+                .prop_map(|t| Act::Type(t.to_owned())),
+            (
+                proptest::sample::select(vec![
+                    "Backspace",
+                    "Delete",
+                    "ArrowLeft",
+                    "ArrowRight",
+                    "Home",
+                    "End",
+                    "Enter",
+                    "a",
+                ]),
+                mods,
+            )
+                .prop_map(|(k, m)| Act::Key(k, m)),
+        ]
+    }
+
+    /// A deliberately naive editor over chars, for the keys without word jumps.
+    #[derive(Debug, Default)]
+    struct Model {
+        text: Vec<char>,
+        start: usize,
+        end: usize,
+    }
+
+    impl Model {
+        fn replace_sel(&mut self, with: &str) {
+            self.text.splice(self.start..self.end, with.chars());
+            self.start += with.chars().count();
+            self.end = self.start;
+        }
+
+        /// Applies `a`, or returns `false` if the model doesn't cover it (word jumps).
+        fn apply(&mut self, a: &Act, multiline: bool) -> bool {
+            let len = self.text.len();
+            let sel = self.start != self.end;
+            match a {
+                Act::Type(t) => {
+                    let t: String = t.chars().filter(|c| !c.is_control()).collect();
+                    if !t.is_empty() {
+                        self.replace_sel(&t);
+                    }
+                }
+                Act::Key(_, m) if m.ctrl && *a_key(a) != *"a" => return false,
+                Act::Key("a", m) if m.ctrl => (self.start, self.end) = (0, len),
+                Act::Key("a", _) => self.replace_sel("a"),
+                Act::Key("Backspace" | "Delete", _) if sel => self.replace_sel(""),
+                Act::Key("Backspace", _) if self.start > 0 => {
+                    self.start -= 1;
+                    self.replace_sel("");
+                }
+                Act::Key("Delete", _) if self.start < len => {
+                    self.end += 1;
+                    self.replace_sel("");
+                }
+                Act::Key("ArrowLeft", m) if m.shift => self.start = self.start.saturating_sub(1),
+                Act::Key("ArrowLeft", _) if sel => self.end = self.start,
+                Act::Key("ArrowLeft", _) => {
+                    self.start = self.start.saturating_sub(1);
+                    self.end = self.start;
+                }
+                Act::Key("ArrowRight", m) if m.shift => self.end = (self.end + 1).min(len),
+                Act::Key("ArrowRight", _) if sel => self.start = self.end,
+                Act::Key("ArrowRight", _) => {
+                    self.end = (self.end + 1).min(len);
+                    self.start = self.end;
+                }
+                Act::Key("Home", m) => {
+                    self.start = 0;
+                    if !m.shift {
+                        self.end = 0;
+                    }
+                }
+                Act::Key("End", m) => {
+                    self.end = len;
+                    if !m.shift {
+                        self.start = len;
+                    }
+                }
+                Act::Key("Enter", _) if multiline => self.replace_sel("\n"),
+                Act::Key(..) => {}
+            }
+            true
+        }
+
+        fn byte(&self, i: usize) -> usize {
+            self.text[..i].iter().map(|c| c.len_utf8()).sum()
+        }
+    }
+
+    fn a_key(a: &Act) -> &str {
+        match a {
+            Act::Key(k, _) => k,
+            Act::Type(_) => "",
+        }
+    }
+
+    proptest::proptest! {
+        /// Random edits keep the selection ordered and on UTF-8 boundaries, report changes
+        /// honestly, and (for keys the model covers) match a naive char-based editor.
+        #[test]
+        fn edits_match_a_naive_model(
+            multiline: bool,
+            acts in proptest::collection::vec(act(), 0..60),
+        ) {
+            let mut s = State { active: true, focused: true, multiline, ..Default::default() };
+            let mut model = Model::default();
+            let mut model_valid = true;
+            for a in &acts {
+                let before = (s.value.clone(), s.sel_start, s.sel_end);
+                let (k, mods) = match a {
+                    Act::Type(t) => (key(t, Some(t)), Modifiers::default()),
+                    Act::Key(name, m) => {
+                        let text = (*name == "a").then_some("a");
+                        (key(name, text), *m)
+                    }
+                };
+                let changed = apply_key(&mut s, &k, mods);
+
+                proptest::prop_assert!(s.sel_start <= s.sel_end && s.sel_end <= s.value.len());
+                proptest::prop_assert!(s.value.is_char_boundary(s.sel_start));
+                proptest::prop_assert!(s.value.is_char_boundary(s.sel_end));
+                proptest::prop_assert_eq!(
+                    changed,
+                    before != (s.value.clone(), s.sel_start, s.sel_end),
+                    "{:?} misreported a change", a
+                );
+
+                model_valid = model_valid && model.apply(a, multiline);
+                if model_valid {
+                    let text: String = model.text.iter().collect();
+                    proptest::prop_assert_eq!(&s.value, &text, "after {:?}", a);
+                    proptest::prop_assert_eq!(
+                        (s.sel_start, s.sel_end),
+                        (model.byte(model.start), model.byte(model.end)),
+                        "after {:?}", a
+                    );
+                }
+            }
+        }
+    }
 }
