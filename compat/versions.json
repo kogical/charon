@@ -2,6 +2,15 @@
   "baseline": "version-caf746c043ce4ed8",
   "versions": [
     {
+      "version": "version-1731910c86384bae",
+      "client_version": "0.750.11.7502045",
+      "status": "abi-changed",
+      "checked": "2026-12-12",
+      "against": "version-caf746c043ce4ed8",
+      "summary": "0 breaking, 8 minor",
+      "issue": "https://github.com/kogical/charon/issues/35"
+    },
+    {
       "version": "version-caf746c043ce4ed8",
       "status": "verified",
       "checked": "2026-12-10"
