@@ -117,7 +117,6 @@ pub struct ChunkBuilder<'m> {
     pub ty_v4f32: LLVMTypeRef,
     pub ty_v2f64: LLVMTypeRef,
     pub ty_lpad: LLVMTypeRef,
-    pub ty_table_entry: LLVMTypeRef,
 
     // Invariant-load metadata node for immutable runtime pointers
     pub md_invariant_kind: c_uint,
@@ -130,6 +129,7 @@ pub struct ChunkBuilder<'m> {
     pub gv_globals: LLVMValueRef,
     pub gv_imports: LLVMValueRef,
     pub gv_table: LLVMValueRef,
+    pub gv_table_sigs: LLVMValueRef,
 
     // Runtime helper functions defined in `meta.o`
     pub fn_trap: LLVMValueRef,
@@ -190,8 +190,6 @@ impl<'m> ChunkBuilder<'m> {
             let ty_v2f64 = LLVMVectorType(ty_f64, 2);
             let mut lpad_fields = [ty_ptr, ty_i32];
             let ty_lpad = LLVMStructTypeInContext(ctx, lpad_fields.as_mut_ptr(), 2, 0);
-            let mut tbl_fields = [ty_ptr, ty_i64];
-            let ty_table_entry = LLVMStructTypeInContext(ctx, tbl_fields.as_mut_ptr(), 2, 0);
 
             let inv_name = c"invariant.load";
             let md_invariant_kind =
@@ -232,8 +230,10 @@ impl<'m> ChunkBuilder<'m> {
             LLVMSetGlobalConstant(gv_imports, 1);
 
             let tlen = parsed.table_len.max(1) as u64;
-            let gv_table = decl_gv("__cw_table", LLVMArrayType2(ty_table_entry, tlen));
+            let gv_table = decl_gv("__cw_table", LLVMArrayType2(ty_ptr, tlen));
             LLVMSetGlobalConstant(gv_table, 1);
+            let gv_table_sigs = decl_gv("__cw_table_sigs", LLVMArrayType2(ty_i32, tlen));
+            LLVMSetGlobalConstant(gv_table_sigs, 1);
 
             // Runtime helper declarations (defined with hidden visibility in `meta.o`)
             let decl_fn = |name: &str, ret: LLVMTypeRef, params: &mut [LLVMTypeRef]| {
@@ -296,7 +296,6 @@ impl<'m> ChunkBuilder<'m> {
                 ty_v4f32,
                 ty_v2f64,
                 ty_lpad,
-                ty_table_entry,
                 md_invariant_kind,
                 md_empty_node,
                 gv_mem_base,
@@ -305,6 +304,7 @@ impl<'m> ChunkBuilder<'m> {
                 gv_globals,
                 gv_imports,
                 gv_table,
+                gv_table_sigs,
                 fn_trap,
                 ty_fn_trap,
                 fn_throw,
@@ -796,14 +796,18 @@ impl FuncTranslator<'_, '_> {
                 LLVMPositionBuilderAtEnd(self.b(), normal_bb);
                 res
             } else {
-                LLVMBuildCall2(
+                // Wasm locals and block results never escape to callees. Allow sibling
+                // calls in tail position even in tiers without LLVM's tailcallelim pass.
+                let call = LLVMBuildCall2(
                     self.b(),
                     fty,
                     callee,
                     args.as_mut_ptr(),
                     args.len() as c_uint,
                     EMPTY,
-                )
+                );
+                crate::llvm_sys::LLVMSetTailCallKind(call, crate::llvm_sys::LLVMTailCallKindTail);
+                call
             }
         }
     }
@@ -1314,20 +1318,20 @@ impl FuncTranslator<'_, '_> {
                     let frame = self.frame_at_depth(relative_depth)?;
                     let n = frame.branch_allocas.len();
                     let target_bb = frame.branch_bb;
-                    let slots = frame.branch_allocas.clone();
-
-                    let taken_bb = LLVMAppendBasicBlockInContext(self.cb.ctx, self.func, EMPTY);
                     let cont_bb = LLVMAppendBasicBlockInContext(self.cb.ctx, self.func, EMPTY);
-                    LLVMBuildCondBr(self.b(), c1, taken_bb, cont_bb);
-
-                    LLVMPositionBuilderAtEnd(self.b(), taken_bb);
-                    if n > 0 {
-                        let start = self.stack.len() - n;
-                        let vals: Vec<LLVMValueRef> = self.stack[start..].to_vec();
-                        self.store_slots(&slots, &vals);
+                    if n == 0 {
+                        LLVMBuildCondBr(self.b(), c1, target_bb, cont_bb);
+                    } else {
+                        // Only the taken edge may overwrite the destination's result slots.
+                        let taken_bb = LLVMAppendBasicBlockInContext(self.cb.ctx, self.func, EMPTY);
+                        LLVMBuildCondBr(self.b(), c1, taken_bb, cont_bb);
+                        LLVMPositionBuilderAtEnd(self.b(), taken_bb);
+                        self.store_slots(
+                            &frame.branch_allocas,
+                            &self.stack[self.stack.len() - n..],
+                        );
+                        LLVMBuildBr(self.b(), target_bb);
                     }
-                    LLVMBuildBr(self.b(), target_bb);
-
                     LLVMPositionBuilderAtEnd(self.b(), cont_bb);
                 }
                 Operator::BrTable { targets } => {
@@ -1719,52 +1723,32 @@ impl FuncTranslator<'_, '_> {
                     }
 
                     let idx64 = LLVMBuildZExt(self.b(), elem_idx, self.cb.ty_i64, EMPTY);
-                    let tbl_ty = LLVMArrayType2(self.cb.ty_table_entry, tlen.max(1) as u64);
-
-                    // 2. Signature check (interleaved `{ ptr, i64 }` keeps sig and fn_ptr in the
-                    // same 16-byte cache-line slot; empty slots hold `sig = u32::MAX`).
-                    if checked {
-                        let mut sig_idxs = [
-                            LLVMConstInt(self.cb.ty_i64, 0, 0),
-                            idx64,
-                            LLVMConstInt(self.cb.ty_i32, 1, 0),
-                        ];
-                        let sig_ptr = LLVMBuildGEP2(
-                            self.b(),
-                            tbl_ty,
-                            self.cb.gv_table,
-                            sig_idxs.as_mut_ptr(),
-                            3,
+                    let load_slot = |this: &Self, array, ty| {
+                        let mut indices = [LLVMConstInt(this.cb.ty_i64, 0, 0), idx64];
+                        let slot = LLVMBuildGEP2(
+                            this.b(),
+                            LLVMArrayType2(ty, tlen.max(1) as u64),
+                            array,
+                            indices.as_mut_ptr(),
+                            2,
                             EMPTY,
                         );
-                        let actual_sig = LLVMBuildLoad2(self.b(), self.cb.ty_i64, sig_ptr, EMPTY);
-                        self.cb.mark_invariant_load(actual_sig);
+                        let value = LLVMBuildLoad2(this.b(), ty, slot, EMPTY);
+                        this.cb.mark_invariant_load(value);
+                        value
+                    };
+                    if checked {
+                        let actual_sig = load_slot(self, self.cb.gv_table_sigs, self.cb.ty_i32);
                         let bad_sig = LLVMBuildICmp(
                             self.b(),
                             LLVMIntNE,
                             actual_sig,
-                            LLVMConstInt(self.cb.ty_i64, u64::from(expected_canon), 0),
+                            LLVMConstInt(self.cb.ty_i32, u64::from(expected_canon), 0),
                             EMPTY,
                         );
                         self.emit_trap_if(bad_sig, TRAP_INDIRECT_CALL_TYPE_MISMATCH);
                     }
-
-                    // 3. Load target pointer from the same slot and call/invoke
-                    let mut ptr_idxs = [
-                        LLVMConstInt(self.cb.ty_i64, 0, 0),
-                        idx64,
-                        LLVMConstInt(self.cb.ty_i32, 0, 0),
-                    ];
-                    let fn_slot = LLVMBuildGEP2(
-                        self.b(),
-                        tbl_ty,
-                        self.cb.gv_table,
-                        ptr_idxs.as_mut_ptr(),
-                        3,
-                        EMPTY,
-                    );
-                    let callee = LLVMBuildLoad2(self.b(), self.cb.ty_ptr, fn_slot, EMPTY);
-                    self.cb.mark_invariant_load(callee);
+                    let callee = load_slot(self, self.cb.gv_table, self.cb.ty_ptr);
                     let fty = self.cb.llvm_func_type(&sig);
                     let res = self.emit_call_or_invoke(fty, callee, &mut args);
                     match sig.results.len() {

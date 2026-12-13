@@ -428,6 +428,13 @@ fn diff_call_indirect_and_traps() {
     )"#;
 
     let (loaded, so) = compile_wat(wat, "indirect_traps", true, vec![]);
+    assert!(loaded.table_entry(0).is_none());
+    assert!(loaded.table_entry(4).is_none());
+    let (inc, sig) = loaded.table_entry_sig(1).unwrap();
+    assert_eq!(sig.params, [charon_llvm::WValType::I32]);
+    assert_eq!(sig.results, [charon_llvm::WValType::I32]);
+    let inc: unsafe extern "C-unwind" fn(i32) -> i32 = unsafe { std::mem::transmute(inc) };
+    assert_eq!(unsafe { inc(41) }, 42);
     let f_disp: unsafe extern "C-unwind" fn(i32, i32) -> i32 =
         unsafe { std::mem::transmute(loaded.export_ptr("dispatch").unwrap()) };
     let f_bad: unsafe extern "C-unwind" fn(i32) =
@@ -730,4 +737,89 @@ fn diff_large_br_table_indirectbr() {
 
     drop(loaded);
     let _ = std::fs::remove_file(so);
+}
+
+#[test]
+fn loop_calls_respect_nested_blocks_and_imports() {
+    let wasm = wat::parse_str(
+        r#"(module
+        (import "env" "host" (func $host))
+        (func $helper)
+        (func
+            call $helper
+            loop
+                call $host
+                block call $helper end
+                loop call $helper end
+                call $helper
+            end
+            call $helper))"#,
+    )
+    .unwrap();
+    let module = ParsedModule::parse(wasm).unwrap();
+    let stats = module.scan_module_stats().unwrap();
+    assert_eq!(stats[0].loop_call_sites, 3);
+    assert_eq!(stats[1].loop_call_sites, 0);
+    assert_eq!(stats[1].loop_count, 2);
+}
+
+#[test]
+fn opcode_profile_ignores_relocations_and_distinguishes_simd_operations() {
+    // The constants use different LEB lengths. The two SIMD instructions
+    // have the same prefix but different subopcodes.
+    let wasm = wat::parse_str(
+        r"(module
+        (func (result i32) i32.const 1)
+        (func (result i32) i32.const 1234567)
+        (func (param v128 v128) (result v128) local.get 0 local.get 1 i32x4.add)
+        (func (param v128 v128) (result v128) local.get 0 local.get 1 i32x4.sub))",
+    )
+    .unwrap();
+    let module = ParsedModule::parse(wasm).unwrap();
+    let stats = module.scan_module_stats().unwrap();
+    assert_eq!(stats[0].opcode_hash, stats[1].opcode_hash);
+    assert_ne!(stats[2].opcode_hash, stats[3].opcode_hash);
+}
+
+#[test]
+fn opcode_profile_is_advisory_and_respects_the_hot_budget() {
+    use charon_llvm::compiler::select_hot_funcs;
+    use charon_llvm::wasm_mod::FuncStats;
+    let hashes: Vec<_> = include_str!("../src/hot-opcodes.txt")
+        .split_whitespace()
+        .map(|h| u64::from_str_radix(h, 16).unwrap())
+        .collect();
+    assert_eq!(
+        hashes
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        hashes.len()
+    );
+    let stats = [
+        FuncStats {
+            op_count: 100,
+            simd_ops: 90,
+            ..FuncStats::default()
+        },
+        FuncStats {
+            op_count: 50,
+            opcode_hash: hashes[1],
+            ..FuncStats::default()
+        },
+        FuncStats {
+            op_count: 100_001,
+            opcode_hash: hashes[0],
+            ..FuncStats::default()
+        },
+    ];
+    let mut config = CompileConfig {
+        max_hot_funcs: 1,
+        ..CompileConfig::default()
+    };
+    assert_eq!(select_hot_funcs(&stats, &config), [1].into());
+    config.max_hot_funcs = 2;
+    assert_eq!(select_hot_funcs(&stats, &config), [0, 1].into());
+    config.hot_funcs = Some([0].into());
+    assert_eq!(select_hot_funcs(&stats, &config), [0].into());
 }

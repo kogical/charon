@@ -76,11 +76,15 @@ pub struct DataSeg {
 #[derive(Debug, Clone, Default)]
 pub struct FuncStats {
     pub op_count: u32,
+    /// FNV-1a of opcodes alone. A match affects optimization priority only.
+    pub opcode_hash: u64,
     pub simd_ops: u32,
     pub fp_ops: u32,
     pub loop_count: u32,
     pub max_br_table: u32,
     pub has_eh: bool,
+    /// Direct calls to this function from loops elsewhere in the module.
+    pub loop_call_sites: u32,
 }
 
 /// Parsed Wasm module ready for streaming chunked compilation.
@@ -379,20 +383,88 @@ impl ParsedModule {
         Ok(wasmparser::FunctionBody::new(reader))
     }
 
-    /// Lightweight pass over one function body to gather complexity metrics for hot-code selection.
+    /// Count calls inside loops in the same pass that measures each body. Only direct
+    /// calls have a known target, and imported functions have no body to optimize.
+    pub fn scan_module_stats(&self) -> Result<Vec<FuncStats>> {
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let sites: Vec<_> = (0..self.num_defined()).map(|_| AtomicU32::new(0)).collect();
+        let mut stats = (0..self.num_defined())
+            .into_par_iter()
+            .map(|i| {
+                self.scan_body(i, |callee| {
+                    if let Some(site) = sites.get(callee) {
+                        site.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (stat, count) in stats.iter_mut().zip(sites) {
+            stat.loop_call_sites = count.into_inner();
+        }
+        Ok(stats)
+    }
+
+    /// Scan one body without module-wide caller information.
     pub fn scan_func_stats(&self, def_idx: usize) -> Result<FuncStats> {
+        self.scan_body(def_idx, |_| {})
+    }
+
+    fn scan_body(&self, def_idx: usize, mut loop_call: impl FnMut(usize)) -> Result<FuncStats> {
         let body = self.body(def_idx)?;
         let mut reader = body.get_operators_reader()?;
-        let mut stats = FuncStats::default();
+        let mut depth = 0;
+        let mut outer_loop = None;
+        let mut stats = FuncStats {
+            opcode_hash: 0xcbf29ce484222325,
+            ..FuncStats::default()
+        };
         while !reader.eof() {
+            let start = reader.original_position() as usize;
             let op = reader.read()?;
+            // Ignore immediates (addresses, function indices, constants, etc.).
+            // Prefixed instructions also need the unsigned LEB subopcode.
+            let bytes = &self.wasm_bytes[start..reader.original_position() as usize];
+            let mut add_byte = |b: u8| {
+                stats.opcode_hash = (stats.opcode_hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+            };
+            add_byte(bytes[0]);
+            if bytes[0] >= 0xfb {
+                for &b in &bytes[1..] {
+                    add_byte(b);
+                    if b < 0x80 {
+                        break;
+                    }
+                }
+            }
             stats.op_count += 1;
             match op {
-                Operator::Loop { .. } => stats.loop_count += 1,
+                Operator::Loop { .. } => {
+                    stats.loop_count += 1;
+                    outer_loop.get_or_insert(depth);
+                    depth += 1;
+                }
+                Operator::Block { .. } | Operator::If { .. } => depth += 1,
+                Operator::TryTable { .. } => {
+                    depth += 1;
+                    stats.has_eh = true;
+                }
+                Operator::End if depth > 0 => {
+                    depth -= 1;
+                    if outer_loop == Some(depth) {
+                        outer_loop = None;
+                    }
+                }
+                Operator::Call { function_index } if outer_loop.is_some() => {
+                    if let Some(callee) = (function_index as usize).checked_sub(self.num_imports())
+                    {
+                        loop_call(callee);
+                    }
+                }
                 Operator::BrTable { targets } => {
                     stats.max_br_table = stats.max_br_table.max(targets.len());
                 }
-                Operator::TryTable { .. } | Operator::Throw { .. } | Operator::ThrowRef => {
+                Operator::Throw { .. } | Operator::ThrowRef => {
                     stats.has_eh = true;
                 }
                 Operator::F32Add

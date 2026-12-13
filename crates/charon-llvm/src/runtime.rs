@@ -452,14 +452,6 @@ unsafe extern "C-unwind" fn rt_atomic_notify(ctx_ptr: *const c_void, addr: u32, 
     if rc < 0 { 0 } else { rc as u32 }
 }
 
-/// Interleaved indirect-table slot emitted by `meta.o` (`{ ptr, u64 }`), keeping both the
-/// signature id and function pointer on the same 16-byte cache-line slot.
-#[repr(C)]
-struct TableEntry {
-    ptr: *const c_void,
-    sig: u64,
-}
-
 /// Loaded AOT `.so` module bound to a [`LinearMemory`] and host import table.
 pub struct LoadedModule {
     _lib: Library,
@@ -471,7 +463,8 @@ pub struct LoadedModule {
     globals_init: Vec<u64>,
     globals_ptr_fn: unsafe extern "C" fn() -> *mut u64,
     catch_boundary_fn: crate::eh::CatchBoundaryFn,
-    table: *const TableEntry,
+    table: *const *const c_void,
+    table_sigs: *const u32,
     table_len: u32,
     start_fn: Option<unsafe extern "C-unwind" fn()>,
     started: AtomicBool,
@@ -594,15 +587,14 @@ impl LoadedModule {
                 .context("__cw_catch_boundary")?
         };
 
-        // SAFETY: interleaved indirect table emitted in `meta.o`.
-        let table = if parsed.table_len > 0 {
-            unsafe {
-                let get_table: libloading::Symbol<'_, unsafe extern "C" fn() -> *const TableEntry> =
-                    lib.get(b"__cw_get_table\0").context("__cw_get_table")?;
-                get_table()
-            }
-        } else {
-            std::ptr::null()
+        // SAFETY: meta.o emits both arrays with at least table_len entries. The
+        // library remains loaded for the entire lifetime of these pointers.
+        let (table, table_sigs) = unsafe {
+            let pointers = lib
+                .get::<unsafe extern "C" fn() -> *const *const c_void>(b"__cw_get_table_ptrs\0")?;
+            let signatures =
+                lib.get::<unsafe extern "C" fn() -> *const u32>(b"__cw_get_table_sigs\0")?;
+            (pointers(), signatures())
         };
 
         let mut exports = HashMap::with_capacity(parsed.exported_funcs.len());
@@ -666,6 +658,7 @@ impl LoadedModule {
             globals_ptr_fn,
             catch_boundary_fn,
             table,
+            table_sigs,
             table_len: parsed.table_len,
             start_fn,
             started: AtomicBool::new(false),
@@ -744,14 +737,16 @@ impl LoadedModule {
     /// Look up a function pointer and canonical type ID from the indirect table.
     #[must_use]
     pub fn table_entry(&self, idx: u32) -> Option<(*const c_void, u32)> {
-        if idx >= self.table_len || self.table.is_null() {
+        if idx >= self.table_len {
             return None;
         }
-        // SAFETY: `idx < self.table_len`.
-        let entry = unsafe { &*self.table.add(idx as usize) };
-        if entry.ptr.is_null() {
-            return None;
-        }
-        Some((entry.ptr, entry.sig as u32))
+        // SAFETY: both immutable arrays have at least table_len entries.
+        let (ptr, sig) = unsafe {
+            (
+                *self.table.add(idx as usize),
+                *self.table_sigs.add(idx as usize),
+            )
+        };
+        (!ptr.is_null()).then_some((ptr, sig))
     }
 }
