@@ -1,6 +1,6 @@
 //! Streaming chunked parallel Wasm → LLVM-23 AOT compiler and `ld.lld` shared-object linker.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_uint};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,21 +17,21 @@ use crate::llvm_sys::{
     LLVMBuildLandingPad, LLVMBuildLoad2, LLVMBuildMemMove, LLVMBuildRet, LLVMBuildRetVoid,
     LLVMBuildStore, LLVMCodeGenLevelAggressive, LLVMCodeGenLevelDefault, LLVMCodeGenLevelLess,
     LLVMCodeGenLevelNone, LLVMCodeModelDefault, LLVMConstArray2, LLVMConstInt, LLVMConstNull,
-    LLVMConstPointerNull, LLVMConstStructInContext, LLVMContextCreate, LLVMContextDispose,
-    LLVMCreateBuilderInContext, LLVMCreatePassBuilderOptions, LLVMCreateTargetMachine,
-    LLVMDisposeBuilder, LLVMDisposeModule, LLVMDisposePassBuilderOptions, LLVMDisposeTargetMachine,
-    LLVMFunctionType, LLVMGetDefaultTargetTriple, LLVMGetErrorMessage, LLVMGetHostCPUFeatures,
-    LLVMGetHostCPUName, LLVMGetNamedFunction, LLVMGetParam, LLVMGetTargetFromTriple,
-    LLVMHiddenVisibility, LLVMInitialExecTLSModel, LLVMInitializeX86AsmPrinter,
-    LLVMInitializeX86Target, LLVMInitializeX86TargetInfo, LLVMInitializeX86TargetMC,
-    LLVMInt32TypeInContext, LLVMInt64TypeInContext, LLVMLocalDynamicTLSModel,
-    LLVMModuleCreateWithNameInContext, LLVMObjectFile, LLVMParseCommandLineOptions,
-    LLVMPointerTypeInContext, LLVMPositionBuilderAtEnd, LLVMPrintModuleToString, LLVMRelocPIC,
-    LLVMReturnStatusAction, LLVMRunPasses, LLVMSetGlobalConstant, LLVMSetInitializer,
-    LLVMSetPersonalityFn, LLVMSetTailCallKind, LLVMSetTarget, LLVMSetThreadLocalMode,
-    LLVMSetVisibility, LLVMStructTypeInContext, LLVMTailCallKindMustTail,
-    LLVMTargetMachineEmitToFile, LLVMTargetMachineRef, LLVMTargetRef, LLVMTypeRef, LLVMValueRef,
-    LLVMVerifyModule, LLVMVoidTypeInContext, add_uwtable_attr, cstr, take_llvm_message,
+    LLVMConstPointerNull, LLVMContextCreate, LLVMContextDispose, LLVMCreateBuilderInContext,
+    LLVMCreatePassBuilderOptions, LLVMCreateTargetMachine, LLVMDisposeBuilder, LLVMDisposeModule,
+    LLVMDisposePassBuilderOptions, LLVMDisposeTargetMachine, LLVMFunctionType,
+    LLVMGetDefaultTargetTriple, LLVMGetErrorMessage, LLVMGetHostCPUFeatures, LLVMGetHostCPUName,
+    LLVMGetNamedFunction, LLVMGetParam, LLVMGetTargetFromTriple, LLVMHiddenVisibility,
+    LLVMInitialExecTLSModel, LLVMInitializeX86AsmPrinter, LLVMInitializeX86Target,
+    LLVMInitializeX86TargetInfo, LLVMInitializeX86TargetMC, LLVMInt32TypeInContext,
+    LLVMInt64TypeInContext, LLVMLocalDynamicTLSModel, LLVMModuleCreateWithNameInContext,
+    LLVMObjectFile, LLVMParseCommandLineOptions, LLVMPointerTypeInContext,
+    LLVMPositionBuilderAtEnd, LLVMPrintModuleToString, LLVMRelocPIC, LLVMReturnStatusAction,
+    LLVMRunPasses, LLVMSetGlobalConstant, LLVMSetInitializer, LLVMSetPersonalityFn,
+    LLVMSetTailCallKind, LLVMSetTarget, LLVMSetThreadLocalMode, LLVMSetVisibility,
+    LLVMStructTypeInContext, LLVMTailCallKindMustTail, LLVMTargetMachineEmitToFile,
+    LLVMTargetMachineRef, LLVMTargetRef, LLVMTypeRef, LLVMValueRef, LLVMVerifyModule,
+    LLVMVoidTypeInContext, add_uwtable_attr, cstr, take_llvm_message,
 };
 use crate::translate::{ChunkBuilder, llvm_func_type_in_ctx};
 use crate::wasm_mod::{FuncStats, ParsedModule};
@@ -126,32 +126,31 @@ pub struct CompileConfig {
     pub unchecked_indirect_calls: bool,
     /// Run `LLVMVerifyModule` on every generated chunk (useful in tests/debug).
     pub verify_ir: bool,
-    /// Maximum parallel LLVM worker threads (capped to keep peak compile RAM < 500 MB).
+    /// Maximum parallel LLVM worker threads.
     pub workers: usize,
 }
 
-/// Detect total system RAM in GiB (Linux `/proc/meminfo`) to cap LLVM parallel workers so
-/// compilation stays well within memory on 8 GiB laptops.
-fn system_ram_gib() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
-            return Some(kb / (1024 * 1024));
-        }
+/// Leave space for the desktop and filesystem cache when several large O3 chunks overlap.
+/// MemAvailable includes reclaimable cache and excludes memory already in use by other apps.
+fn worker_limit(meminfo: &str) -> usize {
+    let available_kib = meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+    });
+    match available_kib {
+        Some(kib) => (kib / (768 * 1024)).clamp(1, 8) as usize,
+        None => 4,
     }
-    None
 }
 
 impl Default for CompileConfig {
     fn default() -> Self {
         let cpus = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-        let max_workers = match system_ram_gib() {
-            Some(ram) if ram <= 9 => 2,
-            Some(ram) if ram <= 18 => 4,
-            Some(_) => 6,
-            None => 4,
-        };
+        let max_workers =
+            worker_limit(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default());
         Self {
             opt_all: false,
             hot_funcs: None,
@@ -237,7 +236,7 @@ struct ChunkSpec {
 enum OptTier {
     /// Full `-O3 -mcpu=native` + safe f32 fast-math + `.text.hot`.
     HotO3,
-    /// Fast register-allocated SSA (`function(sroa,early-cse,simplifycfg)` + `CodeGenLevelLess`).
+    /// Fast register-allocated SSA (`function(mem2reg,early-cse,simplifycfg)` + `CodeGenLevelLess`).
     /// Eliminates all `-O0` stack-spilled local allocas with minimal compile time/RAM.
     WarmO1,
     /// FastISel `-O0` for giant one-shot init functions (>15k ops without big br_tables).
@@ -256,10 +255,7 @@ pub fn compile_module_to_so(
     let num_defined = parsed.num_defined();
 
     // 1. Scan function complexity stats in parallel (~150 ms for 156k funcs).
-    let stats: Vec<FuncStats> = (0..num_defined)
-        .into_par_iter()
-        .map(|i| parsed.scan_func_stats(i))
-        .collect::<Result<Vec<_>>>()?;
+    let stats = parsed.scan_module_stats()?;
 
     // 2. Partition functions into HotO3 (.text.hot), WarmO1 (register-allocated SSA), and GiantO0.
     let hot_set: HashSet<usize> = select_hot_funcs(&stats, config);
@@ -313,22 +309,53 @@ pub fn select_hot_funcs(stats: &[FuncStats], config: &CompileConfig) -> HashSet<
             .filter(|&i| i < stats.len() && stats[i].op_count <= 100_000)
             .collect();
     }
-    // Static hot-code heuristic (used when no PGO profile is provided):
+    // Cross-build profile, in descending sample order. Matching only affects
+    // the tier, never the translated instructions or the function's ABI.
+    let ranks: HashMap<u64, usize> = include_str!("hot-opcodes.txt")
+        .split_whitespace()
+        .enumerate()
+        .map(|(rank, hash)| {
+            (
+                u64::from_str_radix(hash, 16).expect("valid opcode hash"),
+                rank,
+            )
+        })
+        .collect();
+    // Fill the remaining budget using static features:
     // - Big `br_table` dispatchers (Luau VM interpreters, up to 100k ops)
     // - SIMD-dense compute functions (physics PGS, math, skinning, rendering)
     // - FP loops and tight multi-loop compute kernels (particles, lighting, UI layout)
     // Excludes gigantic one-shot static constructors (>100k ops, e.g. `__wasm_call_ctors`).
     let mut scored: Vec<(u64, usize)> = Vec::new();
     for (i, s) in stats.iter().enumerate() {
-        let big_br = s.max_br_table >= 25 && s.op_count <= 100_000;
+        if s.op_count > 100_000 {
+            continue;
+        }
+        if let Some(&rank) = ranks.get(&s.opcode_hash) {
+            scored.push((u64::MAX - rank as u64, i));
+            continue;
+        }
+        let big_br = s.max_br_table >= 25;
         let simd_hot = s.simd_ops >= 8 && s.op_count <= 15_000;
         let fp_loop = s.loop_count >= 1 && s.fp_ops >= 8 && s.op_count <= 10_000;
         let int_loop = s.loop_count >= 2 && s.op_count <= 4_000;
-        if big_br || simd_hot || fp_loop || int_loop {
-            let score = u64::from(s.max_br_table) * 1_000
+        // The old raw counts favored huge unrolled bodies. Rank by work per
+        // compilation cost, with a fixed allowance for medium-sized kernels.
+        // Include shared helpers that have no loop of their own.
+        let shared = s.loop_call_sites >= 4 && (16..=4_000).contains(&s.op_count);
+        if big_br || simd_hot || fp_loop || int_loop || shared {
+            let score = u64::from(s.max_br_table.min(256)) * 100
                 + u64::from(s.simd_ops) * 50
                 + u64::from(s.fp_ops) * 10
-                + u64::from(s.loop_count) * 40;
+                + u64::from(s.loop_count) * 40
+                + u64::from(s.loop_call_sites.min(64)) * 100;
+            let score = score * 1024 / (512 + u64::from(s.op_count));
+            // Preserve large interpreter dispatch loops irrespective of body size.
+            let score = if big_br && s.loop_count > 0 {
+                score.max(10_000)
+            } else {
+                score
+            };
             scored.push((score, i));
         }
     }
@@ -410,7 +437,6 @@ fn compile_and_link(
     config: &CompileConfig,
 ) -> Result<()> {
     let meta_obj = tmp_dir.join("meta.o");
-    unsafe { emit_meta_object(parsed, target, &meta_obj, config)? };
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(config.workers.max(1))
@@ -419,27 +445,42 @@ fn compile_and_link(
 
     let done = AtomicUsize::new(0);
     let total = chunks.len();
-    let obj_paths: Vec<PathBuf> = pool.install(|| {
-        chunks
-            .par_iter()
-            .map(|chunk| {
-                let obj = tmp_dir.join(format!("chunk_{:05}.o", chunk.id));
-                unsafe { compile_chunk(parsed, stats, target, chunk, &obj, config)? };
-                let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if total >= 50 && (n.is_multiple_of(100) || n == total) {
-                    tracing::info!("charon-llvm: compiled {n}/{total} chunks");
-                }
-                Ok(obj)
-            })
-            .collect::<Result<Vec<_>>>()
-    })?;
+    // Start the largest optimizations first. Keep link order independent of scheduling.
+    let mut work: Vec<_> = chunks.iter().collect();
+    work.sort_by_cached_key(|chunk| {
+        let ops: u64 = chunk
+            .def_indices
+            .iter()
+            .map(|&i| u64::from(stats[i].op_count))
+            .sum();
+        std::cmp::Reverse((chunk.tier == OptTier::HotO3, ops))
+    });
+    let (meta, objects) = pool.install(|| {
+        rayon::join(
+            || unsafe { emit_meta_object(parsed, target, &meta_obj, config) },
+            || {
+                work.par_iter().with_max_len(1).try_for_each(|chunk| {
+                    let obj = tmp_dir.join(format!("chunk_{:05}.o", chunk.id));
+                    unsafe { compile_chunk(parsed, stats, target, chunk, &obj, config)? };
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if total >= 50 && (n.is_multiple_of(100) || n == total) {
+                        tracing::info!("charon-llvm: compiled {n}/{total} chunks");
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+            },
+        )
+    });
+    meta?;
+    objects?;
 
     // Write response file so linking hundreds of `.o` files never hits ARG_MAX.
     let rsp_path = tmp_dir.join("objects.rsp");
     let mut rsp = String::new();
     rsp.push_str(&meta_obj.to_string_lossy());
     rsp.push('\n');
-    for p in &obj_paths {
+    for chunk in chunks {
+        let p = tmp_dir.join(format!("chunk_{:05}.o", chunk.id));
         rsp.push_str(&p.to_string_lossy());
         rsp.push('\n');
     }
@@ -626,7 +667,7 @@ unsafe fn compile_chunk_once(
 
             let passes = match chunk.tier {
                 OptTier::HotO3 => Some(c"default<O3>".as_ptr()),
-                OptTier::WarmO1 => Some(c"function(sroa,early-cse,simplifycfg)".as_ptr()),
+                OptTier::WarmO1 => Some(c"function(mem2reg,early-cse,simplifycfg)".as_ptr()),
                 OptTier::GiantO0 => None,
             };
             if let Some(pass_str) = passes {
@@ -680,7 +721,7 @@ unsafe fn compile_chunk_once(
 
 /// Emit `meta.o` containing:
 /// - Hidden runtime globals (`__cw_mem_base`, `__cw_mem_bytes`, `__cw_mem_pages`, `__cw_globals`,
-///   `__cw_imports`, `__cw_table_ptrs`, `__cw_table_sigs`, `__cw_rt_*`)
+///   `__cw_imports`, `__cw_table`, `__cw_table_sigs`, `__cw_rt_*`)
 /// - Hidden helper trampolines (`__cw_trap`, `__cw_throw`, `__cw_throw_ref`, `__cw_eh_personality`,
 ///   `__cw_memory_init`, `__cw_data_drop`, `__cw_atomic_wait32/64`, `__cw_atomic_notify`)
 /// - Import thunks for any import referenced in the indirect table
@@ -877,105 +918,79 @@ unsafe fn emit_meta_object(
                 false,
             );
 
-            // Emit interleaved indirect function table (`__cw_table: [tlen x { ptr, i64 }]`) so
-            // `call_indirect` fetches both `sig` and `fn_ptr` from the same 16-byte cache-line slot.
+            // x86 can index a pointer array directly with scale 8. Keep signature IDs
+            // separate so unchecked calls never fetch them or need a scale-16 shift.
             let mut declared_table_funcs: std::collections::HashMap<u32, LLVMValueRef> =
                 std::collections::HashMap::new();
             let tlen = parsed.table_len.max(1) as usize;
-            let mut entry_fields = [ty_ptr, ty_i64];
-            let ty_table_entry = LLVMStructTypeInContext(ctx, entry_fields.as_mut_ptr(), 2, 0);
-            let mut entry_vals: Vec<LLVMValueRef> = Vec::with_capacity(tlen);
-
-            let make_entry = |p: LLVMValueRef, s: u32| {
-                let mut f = [p, LLVMConstInt(ty_i64, u64::from(s), 0)];
-                LLVMConstStructInContext(ctx, f.as_mut_ptr(), 2, 0)
-            };
-
-            if parsed.table_len == 0 {
-                entry_vals.push(make_entry(LLVMConstPointerNull(ty_ptr), u32::MAX));
-            } else {
-                for slot in &parsed.table_entries {
-                    match *slot {
-                        None => {
-                            entry_vals.push(make_entry(LLVMConstPointerNull(ty_ptr), u32::MAX));
-                        }
-                        Some(fidx) => {
-                            let sym = if let Some(&f) = declared_table_funcs.get(&fidx) {
-                                f
-                            } else if (fidx as usize) < parsed.num_imports() {
-                                // Emit a local thunk for an import referenced in the indirect table.
-                                let sig = parsed.func_sig(fidx);
-                                let fty = llvm_func_type_in_ctx(ctx, sig);
-                                let thunk = LLVMAddFunction(
-                                    module,
-                                    cstr(&format!("__cw_imp_thunk_{fidx}")).as_ptr(),
-                                    fty,
-                                );
-                                add_uwtable_attr(ctx, thunk);
-                                LLVMSetVisibility(thunk, LLVMHiddenVisibility);
-                                let bb = LLVMAppendBasicBlockInContext(ctx, thunk, EMPTY);
-                                LLVMPositionBuilderAtEnd(builder, bb);
-                                let mut idxs = [
-                                    LLVMConstInt(ty_i64, 0, 0),
-                                    LLVMConstInt(ty_i64, u64::from(fidx), 0),
-                                ];
-                                let slot_p = LLVMBuildGEP2(
-                                    builder,
-                                    ty_imports,
-                                    gv_imports,
-                                    idxs.as_mut_ptr(),
-                                    2,
-                                    EMPTY,
-                                );
-                                let fp = LLVMBuildLoad2(builder, ty_ptr, slot_p, EMPTY);
-                                let mut args: Vec<LLVMValueRef> = (0..sig.params.len())
-                                    .map(|i| LLVMGetParam(thunk, i as c_uint))
-                                    .collect();
-                                let call = LLVMBuildCall2(
-                                    builder,
-                                    fty,
-                                    fp,
-                                    args.as_mut_ptr(),
-                                    args.len() as c_uint,
-                                    EMPTY,
-                                );
-                                LLVMSetTailCallKind(call, LLVMTailCallKindMustTail);
-                                if sig.results.is_empty() {
-                                    LLVMBuildRetVoid(builder);
-                                } else {
-                                    LLVMBuildRet(builder, call);
-                                }
-                                declared_table_funcs.insert(fidx, thunk);
-                                thunk
-                            } else {
-                                let sig = parsed.func_sig(fidx);
-                                let fty = llvm_func_type_in_ctx(ctx, sig);
-                                let f = LLVMAddFunction(
-                                    module,
-                                    cstr(&format!("__cw_f{fidx}")).as_ptr(),
-                                    fty,
-                                );
-                                declared_table_funcs.insert(fidx, f);
-                                f
-                            };
-                            let canon = parsed.func_canon_type(fidx);
-                            entry_vals.push(make_entry(sym, canon));
-                        }
+            let mut pointers = vec![LLVMConstPointerNull(ty_ptr); tlen];
+            let mut signatures = vec![LLVMConstInt(ty_i32, u64::from(u32::MAX), 0); tlen];
+            for (index, &slot) in parsed.table_entries.iter().enumerate() {
+                let Some(fidx) = slot else { continue };
+                let sym = if let Some(&f) = declared_table_funcs.get(&fidx) {
+                    f
+                } else if (fidx as usize) < parsed.num_imports() {
+                    // Emit a local thunk for an import referenced in the indirect table.
+                    let sig = parsed.func_sig(fidx);
+                    let fty = llvm_func_type_in_ctx(ctx, sig);
+                    let thunk = LLVMAddFunction(
+                        module,
+                        cstr(&format!("__cw_imp_thunk_{fidx}")).as_ptr(),
+                        fty,
+                    );
+                    add_uwtable_attr(ctx, thunk);
+                    LLVMSetVisibility(thunk, LLVMHiddenVisibility);
+                    let bb = LLVMAppendBasicBlockInContext(ctx, thunk, EMPTY);
+                    LLVMPositionBuilderAtEnd(builder, bb);
+                    let mut idxs = [
+                        LLVMConstInt(ty_i64, 0, 0),
+                        LLVMConstInt(ty_i64, u64::from(fidx), 0),
+                    ];
+                    let slot_p =
+                        LLVMBuildGEP2(builder, ty_imports, gv_imports, idxs.as_mut_ptr(), 2, EMPTY);
+                    let fp = LLVMBuildLoad2(builder, ty_ptr, slot_p, EMPTY);
+                    let mut args: Vec<LLVMValueRef> = (0..sig.params.len())
+                        .map(|i| LLVMGetParam(thunk, i as c_uint))
+                        .collect();
+                    let call = LLVMBuildCall2(
+                        builder,
+                        fty,
+                        fp,
+                        args.as_mut_ptr(),
+                        args.len() as c_uint,
+                        EMPTY,
+                    );
+                    LLVMSetTailCallKind(call, LLVMTailCallKindMustTail);
+                    if sig.results.is_empty() {
+                        LLVMBuildRetVoid(builder);
+                    } else {
+                        LLVMBuildRet(builder, call);
                     }
-                }
+                    declared_table_funcs.insert(fidx, thunk);
+                    thunk
+                } else {
+                    let sig = parsed.func_sig(fidx);
+                    let fty = llvm_func_type_in_ctx(ctx, sig);
+                    let f = LLVMAddFunction(module, cstr(&format!("__cw_f{fidx}")).as_ptr(), fty);
+                    declared_table_funcs.insert(fidx, f);
+                    f
+                };
+                pointers[index] = sym;
+                signatures[index] =
+                    LLVMConstInt(ty_i32, u64::from(parsed.func_canon_type(fidx)), 0);
             }
-
-            let ty_table = LLVMArrayType2(ty_table_entry, entry_vals.len() as u64);
-            let gv_table = def_gv(
-                "__cw_table",
-                ty_table,
-                LLVMConstArray2(
-                    ty_table_entry,
-                    entry_vals.as_mut_ptr(),
-                    entry_vals.len() as u64,
-                ),
-            );
-            LLVMSetGlobalConstant(gv_table, 1);
+            let table_array = |name, ty, entries: &mut [LLVMValueRef]| {
+                let len = entries.len() as u64;
+                let gv = def_gv(
+                    name,
+                    LLVMArrayType2(ty, len),
+                    LLVMConstArray2(ty, entries.as_mut_ptr(), len),
+                );
+                LLVMSetGlobalConstant(gv, 1);
+                gv
+            };
+            let gv_table = table_array("__cw_table", ty_ptr, &mut pointers);
+            let gv_sigs = table_array("__cw_table_sigs", ty_i32, &mut signatures);
 
             // Exported `__cw_init_runtime(init: *const RuntimeInit)`
             // Must match `crate::runtime::RuntimeInit` exact layout!
@@ -1059,11 +1074,15 @@ unsafe fn emit_meta_object(
             LLVMPositionBuilderAtEnd(builder, bb);
             LLVMBuildRet(builder, gv_globals);
 
-            // Exported `__cw_get_table() -> *const TableEntry` (`{ ptr, u64 }`)
-            let fn_tbl = LLVMAddFunction(module, c"__cw_get_table".as_ptr(), fty_ptr_ret);
-            let bb = LLVMAppendBasicBlockInContext(ctx, fn_tbl, c"entry".as_ptr());
-            LLVMPositionBuilderAtEnd(builder, bb);
-            LLVMBuildRet(builder, gv_table);
+            for (name, array) in [
+                (c"__cw_get_table_ptrs", gv_table),
+                (c"__cw_get_table_sigs", gv_sigs),
+            ] {
+                let getter = LLVMAddFunction(module, name.as_ptr(), fty_ptr_ret);
+                let bb = LLVMAppendBasicBlockInContext(ctx, getter, c"entry".as_ptr());
+                LLVMPositionBuilderAtEnd(builder, bb);
+                LLVMBuildRet(builder, array);
+            }
 
             // Exported `__cw_catch_boundary(cb: fn(*mut c_void), arg: *mut c_void) -> *mut WasmExn`
             // Catches any uncaught Wasm exception (`CHARON_WASM_EXN_CLASS`) before it reaches

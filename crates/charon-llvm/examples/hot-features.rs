@@ -143,10 +143,7 @@ fn main() -> Result<()> {
         .unwrap_or(4_000);
     let m = ParsedModule::parse(std::fs::read(&path).with_context(|| format!("reading {path}"))?)?;
     let n = m.num_defined();
-    let stats = (0..n)
-        .into_par_iter()
-        .map(|i| m.scan_func_stats(i))
-        .collect::<Result<Vec<_>>>()?;
+    let stats = m.scan_module_stats()?;
     let extra = (0..n)
         .into_par_iter()
         .map(|i| scan_extra(&m, i))
@@ -172,12 +169,12 @@ fn main() -> Result<()> {
     }
 
     println!(
-        "def,op,simd,fp,loops,brt,eh,loads,stores,loads_in_loop,max_depth,calls,calls_in_loop,call_ind,import_calls,in_deg,in_loop_sites,sel"
+        "def,op,simd,fp,loops,brt,eh,loads,stores,loads_in_loop,max_depth,calls,calls_in_loop,call_ind,import_calls,in_deg,in_loop_sites,sel,opcode_hash"
     );
     for i in 0..n {
         let (s, e) = (&stats[i], &extra[i]);
         println!(
-            "{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{i},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:016x}",
             s.op_count,
             s.simd_ops,
             s.fp_ops,
@@ -195,6 +192,7 @@ fn main() -> Result<()> {
             callers[i].len(),
             sites_in_loop[i],
             u8::from(selected.contains(&i)),
+            s.opcode_hash,
         );
     }
     Ok(())
