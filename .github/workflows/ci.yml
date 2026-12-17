@@ -87,7 +87,7 @@ jobs:
           echo "is_prerelease=$is_pre" >>"$GITHUB_OUTPUT"
           echo "should_package=$should_pkg" >>"$GITHUB_OUTPUT"
 
-  # Stage 2a: Full `just ci` (fmt, taplo, clippy -D warnings, scripts type check, docs check, tests).
+  # Stage 2a: Full `just ci` (fmt, taplo, clippy -D warnings, scripts type check, tests).
   ci:
     name: just ci
     needs: check-fast

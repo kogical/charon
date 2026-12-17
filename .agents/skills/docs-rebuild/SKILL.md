@@ -22,7 +22,7 @@ metadata:
 
 Docs written as a project grows turn into a second codebase: long files that copy struct layouts, flag lists and call sequences, mixed with roadmaps, findings diaries and status tables, many of them no longer true. This skill replaces them with a small set of topic files, each saying what a part is for, where it lives and what would surprise someone reading the code, and adds a check that keeps them that way.
 
-In one rebuild this took a repo from 1,898 lines and 24k words to 19 files with 691 lines and about 7k words, each checked against the code.
+In one rebuild this took a repo from 1,898 lines to 19 files with 691 lines, each checked against the code.
 
 If the repo already has a `docs/WRITING.md`, it already follows this system: use `docs-upkeep` instead, and follow the repo's own rules where they differ from this skill.
 
@@ -84,7 +84,7 @@ Check each fact you keep against the code now. Old docs are often wrong; a rebui
 
 - Folders by part of the system, files by what a reader wants to do: `host/rendering.md`, `tofu/state.md`, `ansible/gotchas.md`.
 - Always `overview/architecture.md` (how the whole thing works and which folder does what) and `dev/setup.md` (machine setup and the everyday loop). Add `overview/decisions.md` when decisions or ruled-out options came out of step 2.
-- One topic per file, at most 100 lines and 900 words. Plan to split before you write, not after.
+- One topic per file, at most 100 lines. Plan to split before you write, not after.
 
 ### 4. Write `docs/WRITING.md`
 
@@ -109,7 +109,7 @@ Start from [references/index-template.md](references/index-template.md). The "Wh
 ### 7. Add the check
 
 - Copy [scripts/docs-check.py](scripts/docs-check.py) into the repo's tooling folder. If the repo writes its tooling in one language (for example TypeScript run by Bun), port it; keep the same checks.
-- Set `MAX_TOTAL_LINES` and `MAX_TOTAL_WORDS` to the rebuilt size plus about 30%, so the docs can grow a little but not drift back.
+- Set `MAX_TOTAL_LINES` to the rebuilt size plus about 30%, so the docs can grow a little but not drift back.
 - Add a `docs-check` task to the repo's task runner (`just`, `make`, `npm run`) and run it from the existing lint or CI task, so it runs on every PR.
 - It errors on size limits, a bad header, a covered path that doesn't exist, broken relative links, non-Markdown files in `docs/` and docs missing from the index. It warns (exit 0) on covered paths with commits after the `Verified` date.
 
@@ -143,9 +143,9 @@ The README is for users: what the project is, how to install or run it, and wher
 ```text
 docs: rebuild docs/ by topic, add a writing guide and docs-check
 
-The old docs had grown into a second codebase: <N> lines and <N>k words, with facts that no longer matched the code.
+The old docs had grown into a second codebase: <N> lines, with facts that no longer matched the code.
 
-- Rewrite docs/ by topic (<folders>): <N> short files, <N> lines and ~<N>k words, each checked against the code.
+- Rewrite docs/ by topic (<folders>): <N> short files, <N> lines, each checked against the code.
 - Drop <files>; open items are now issues #<a>-#<b>; decisions move to overview/decisions.md.
 - Add docs/WRITING.md and a docs-check task (in <lint/CI>): size limits, a "Verified · Covers" header, link and index checks, and warnings when covered code changed after a doc was verified.
 - Point code comments, scripts, READMEs and AGENTS.md at the new paths.

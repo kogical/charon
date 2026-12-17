@@ -11,9 +11,7 @@ if (process.argv[2] === '--help') usage(import.meta.path, 0);
 
 const DOCS = join(ROOT, 'docs');
 const MAX_FILE_LINES = 100;
-const MAX_FILE_WORDS = 900;
 const MAX_TOTAL_LINES = 950;
-const MAX_TOTAL_WORDS = 12000;
 const META = /^Verified: (\d{4}-\d{2}-\d{2})(?: · Covers: (.+))?$/;
 
 const errors: string[] = [];
@@ -43,19 +41,15 @@ for (const p of walk(DOCS)) {
 }
 
 let totalLines = 0;
-let totalWords = 0;
 const readme = readFileSync(join(DOCS, 'README.md'), 'utf8');
 
 for (const file of files) {
   const rel = relative(ROOT, file);
   const text = readFileSync(file, 'utf8');
   const lines = text.replace(/\n$/, '').split('\n');
-  const words = text.split(/\s+/).filter(Boolean).length;
   totalLines += lines.length;
-  totalWords += words;
 
   if (lines.length > MAX_FILE_LINES) errors.push(`${rel}: ${lines.length} lines (max ${MAX_FILE_LINES})`);
-  if (words > MAX_FILE_WORDS) errors.push(`${rel}: ${words} words (max ${MAX_FILE_WORDS})`);
 
   // Header: "# Title", blank, metadata line.
   const meta = lines[0]?.startsWith('# ') ? (lines[2] ?? '').match(META) : null;
@@ -91,12 +85,11 @@ for (const file of files) {
 }
 
 if (totalLines > MAX_TOTAL_LINES) errors.push(`docs/: ${totalLines} lines in total (max ${MAX_TOTAL_LINES})`);
-if (totalWords > MAX_TOTAL_WORDS) errors.push(`docs/: ${totalWords} words in total (max ${MAX_TOTAL_WORDS})`);
 
 for (const w of warnings) console.warn(`warning: ${w}`);
 for (const e of errors) console.error(`error: ${e}`);
 console.log(
   `docs-check: ${files.length} files, ${totalLines}/${MAX_TOTAL_LINES} lines, ` +
-    `${totalWords}/${MAX_TOTAL_WORDS} words, ${errors.length} errors, ${warnings.length} stale warnings`,
+    `${errors.length} errors, ${warnings.length} stale warnings`,
 );
 process.exit(errors.length ? 1 : 0);

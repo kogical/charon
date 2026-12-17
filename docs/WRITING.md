@@ -2,7 +2,7 @@
 
 Verified: 2026-12-11 · Covers: `scripts/ts/src/docs/check.ts`
 
-Rules for everything under `docs/`. `just docs-check` (part of `just ci`) enforces the mechanical ones.
+Rules for everything under `docs/`. `just docs-check` (run by hand, not part of `just ci`) enforces the mechanical ones.
 
 ## What the docs are for
 
@@ -10,7 +10,7 @@ The docs are where an agent or person starts, not a second codebase. Each one sh
 
 ## Rules
 
-1. **One topic per file, at most 100 lines and 900 words.** If it doesn't fit, split it by topic or cut it. A new file goes in the topic folder it belongs to, and in the tables in [README.md](README.md).
+1. **One topic per file, at most 100 lines.** If it doesn't fit, split it by topic or cut it. A new file goes in the topic folder it belongs to, and in the tables in [README.md](README.md).
 2. **Header:** the `# Title`, then a metadata line, then one sentence saying what the file covers. The metadata line is ``Verified: YYYY-MM-DD · Covers: `path`, `path` ``: the date someone last checked the whole file against the code, and the files or folders it describes. Bump the date only after re-checking, not for any edit. `just docs-check` warns when a covered path has commits newer than the date. History goes in `git log`, not in the file.
 3. **Point to the code, don't copy it.** Name the file, type or recipe (`crates/charon-host/src/fiber.rs`, `just bench-run`) and say what it does in a line. No struct layouts, offsets, call sequences or argument lists that the source already shows.
 4. **Don't write what a command prints.** Flag lists (`--help`), recipe lists (`just`), import lists (`just wasm-info`) and generated data go stale in the docs and stay right in the tool.

@@ -17,15 +17,15 @@
       "sourceType": "github"
     },
     "docs-rebuild": {
-      "commit": "ba0b59cb76895068021ef87a694916d585e5fee6",
-      "computedHash": "72957a88ef595faa62e672d7682f3c3028b14118083602e39037d4f7efa948c0",
+      "commit": "d67283f22c5cb6c06085077948777baac57b4073",
+      "computedHash": "585c91ae34dfd3dd0edbca9a116c1311b6cc427bbadd1c23728e4fd3c7f98bc6",
       "skillPath": "skills/docs-rebuild/SKILL.md",
       "source": "kogical/skills",
       "sourceType": "github"
     },
     "docs-upkeep": {
-      "commit": "ba0b59cb76895068021ef87a694916d585e5fee6",
-      "computedHash": "80d062fdd61b3d924d0581d62b0c27b8237e3eda137d7e4901f2e00c51f3f430",
+      "commit": "d67283f22c5cb6c06085077948777baac57b4073",
+      "computedHash": "eedad2dbfe31e34c8845bbf50fcbaa492c8ca5353f24696567db15a8d4f14756",
       "skillPath": "skills/docs-upkeep/SKILL.md",
       "source": "kogical/skills",
       "sourceType": "github"
