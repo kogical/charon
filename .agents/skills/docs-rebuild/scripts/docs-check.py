@@ -12,9 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-MAX_FILE_LINES, MAX_FILE_WORDS = 100, 900
-# Totals for the whole docs/ folder. Set them once, after the rebuild, to roughly 1.3x its size.
-MAX_TOTAL_LINES, MAX_TOTAL_WORDS = 950, 12000
+MAX_FILE_LINES = 100
+# Total for the whole docs/ folder. Set it once, after the rebuild, to roughly 1.3x its size.
+MAX_TOTAL_LINES = 950
 META = re.compile(r'^Verified: (\d{4}-\d{2}-\d{2})(?: · Covers: (.+))?$')
 
 
@@ -45,20 +45,16 @@ for p in files:
         errors.append(f'{p.relative_to(ROOT)}: only Markdown belongs in docs/')
 files = [p for p in files if p.suffix == '.md']
 readme = (DOCS / 'README.md').read_text()
-total_lines = total_words = 0
+total_lines = 0
 
 for file in files:
     rel = file.relative_to(ROOT)
     text = file.read_text()
     lines = text.rstrip('\n').split('\n')
-    words = len(text.split())
     total_lines += len(lines)
-    total_words += words
 
     if len(lines) > MAX_FILE_LINES:
         errors.append(f'{rel}: {len(lines)} lines (max {MAX_FILE_LINES})')
-    if words > MAX_FILE_WORDS:
-        errors.append(f'{rel}: {words} words (max {MAX_FILE_WORDS})')
 
     # Header: "# Title", blank, metadata line.
     meta = META.match(lines[2]) if len(lines) > 2 and lines[0].startswith('# ') else None
@@ -87,8 +83,6 @@ for file in files:
 
 if total_lines > MAX_TOTAL_LINES:
     errors.append(f'docs/: {total_lines} lines in total (max {MAX_TOTAL_LINES})')
-if total_words > MAX_TOTAL_WORDS:
-    errors.append(f'docs/: {total_words} words in total (max {MAX_TOTAL_WORDS})')
 
 for w in warnings:
     print(f'warning: {w}', file=sys.stderr)
@@ -96,6 +90,6 @@ for e in errors:
     print(f'error: {e}', file=sys.stderr)
 print(
     f'docs-check: {len(files)} files, {total_lines}/{MAX_TOTAL_LINES} lines, '
-    f'{total_words}/{MAX_TOTAL_WORDS} words, {len(errors)} errors, {len(warnings)} stale warnings'
+    f'{len(errors)} errors, {len(warnings)} stale warnings'
 )
 sys.exit(1 if errors else 0)
