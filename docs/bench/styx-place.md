@@ -48,7 +48,7 @@ Score: geometric mean of per-scene FPS over the render scenes; `replication` (bu
 
 ## Luau conventions
 
-Load the `roblox-modern-luau`, `roblox-rojo`, `roblox-replication` and `roblox-ui-guidelines` skills (`.agents/skills/`, from `kogical/roblox-skills`) before editing Luau. Where they disagree with this section, this section wins.
+Load the `roblox-modern-luau`, `roblox-rojo`, `roblox-replication` and `roblox-ui-guidelines` skills (`.agents/skills/`, from `kogical/skills`) before editing Luau. Where they disagree with this section, this section wins.
 
 - No Wally packages: the skills' library defaults (Trove, Tree, LemonSignal, Fusion, Blink) don't apply here.
 - Requires: `@self/...` from `init.client.luau`, relative `./` and `../` between modules in the same folder, `@game/ReplicatedStorage/Shared/...` for shared code. No `.luaurc` aliases.
