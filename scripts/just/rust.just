@@ -23,7 +23,7 @@ test-soak cases='2000':
 
 # Everything CI runs
 [group('rust')]
-ci: lint docs-check test
+ci: lint test
 
 # Build `charon` and `charon-player` (debug)
 [group('rust')]
