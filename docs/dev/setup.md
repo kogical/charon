@@ -18,7 +18,7 @@ Toolchain, everyday recipes, repo layout and lint policy.
 | Recipe | Does |
 |---|---|
 | `just fmt` | Format Rust, TOML and Luau |
-| `just ci` | The checks CI runs (CI also builds packages for releases): lint (clippy `-D warnings`, script type check), Luau checks, docs check, tests |
+| `just ci` | The checks CI runs (CI also builds packages for releases): lint (clippy `-D warnings`, script type check), Luau checks, tests |
 | `just run` | Build the player and open the desktop app |
 | `just play [place] [seconds]` | Run a game in a window |
 | `just engine [place] [seconds]` | Run a game headless (add `--stats` for import hit counts) |

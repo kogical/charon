@@ -52,7 +52,7 @@ Re-verify in a separate commit from feature work unless the feature changed that
 
 - Before adding: would an agent find this faster in the code or by running a command? Is it true for every build, or only today's? Will someone keep it current? If any answer is no, don't add it, or make it shorter.
 - A new file goes in the topic folder it belongs to, starts with `# Title`, a blank line, the `Verified · Covers` line and a one-sentence summary, and is added to both the "Where to look" table and the "All files" list in `docs/README.md`.
-- Over 100 lines or 900 words: split by topic, or cut. Don't raise the limit.
+- Over 100 lines: split by topic, or cut. Don't raise the limit.
 - When the docs' total limit is hit, cut before raising it, and raise it only with the user's agreement.
 - Deleting: remove the file, its index entries, and every link to it (`grep -rn "<file>.md" .`).
 
