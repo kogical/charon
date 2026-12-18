@@ -2,6 +2,15 @@
   "baseline": "version-1731910c86384bae",
   "versions": [
     {
+      "version": "version-d9ee426f8fd444d9",
+      "client_version": "0.751.11.7511593",
+      "status": "abi-changed",
+      "checked": "2026-12-18",
+      "against": "version-1731910c86384bae",
+      "summary": "26 breaking, 9 minor, EM_ASM +31/-19",
+      "issue": "https://github.com/kogical/charon/issues/41"
+    },
+    {
       "version": "version-1731910c86384bae",
       "status": "verified",
       "checked": "2026-12-13"
